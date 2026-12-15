@@ -1,14 +1,36 @@
 import * as THREE from 'three';
-import type { GameState } from '../sim/types';
+import { getBagCapacity, getBagUsedCount } from '../sim/tagEngine';
+import type { BagId, GameState } from '../sim/types';
 
-// Preallocated colors for zero-allocation glove/recoil updates
+// Preallocated colors & scratch transforms for zero-allocation update()
 const _skinColor = new THREE.Color('#e0ac69');
+const _shirtNormalColor = new THREE.Color('#0284c7');
+const _grimeTintColor = new THREE.Color('#5c462e');
 const _rubberGloveColor = new THREE.Color('#38bdf8');
 const _cutproofGloveColor = new THREE.Color('#f97316');
 const _apdGloveColor = new THREE.Color('#84cc16');
 const _vestNormalColor = new THREE.Color('#facc15');
 const _vestApdColor = new THREE.Color('#22c55e');
 const _recoilFlashColor = new THREE.Color('#ef4444');
+const _tmpColor = new THREE.Color();
+
+const _sPos = new THREE.Vector3();
+const _sQuat = new THREE.Quaternion();
+const _sScale = new THREE.Vector3();
+const _sMat = new THREE.Matrix4();
+
+const ACTIVE_BAG_SLOTS: ReadonlyArray<{
+  bagId: BagId;
+  color: string;
+  x: number;
+  y: number;
+  z: number;
+}> = [
+  { bagId: 'bag_plastic', color: '#38bdf8', x: -0.18, y: 1.06, z: -0.34 },
+  { bagId: 'bag_paper_textile', color: '#d4a373', x: 0.18, y: 1.06, z: -0.34 },
+  { bagId: 'bag_organic', color: '#52b788', x: -0.26, y: 0.78, z: -0.26 },
+  { bagId: 'bag_metal_glass', color: '#e63946', x: 0.26, y: 0.78, z: -0.26 },
+];
 
 export class PlayerCharacterMesh {
   public readonly group = new THREE.Group();
@@ -23,33 +45,48 @@ export class PlayerCharacterMesh {
   private readonly bootRight: THREE.Mesh;
   private readonly sortingHook: THREE.Group;
   private readonly handMagnet: THREE.Group;
-  private readonly backpackMesh: THREE.Mesh;
+  private readonly sacksInstanced: THREE.InstancedMesh;
+  private readonly starterBottle: THREE.Mesh;
   private readonly handcartGroup: THREE.Group;
+  private readonly handcartCargo: THREE.Group;
   private readonly motorCartGroup: THREE.Group;
+  private readonly motorCartCargo: THREE.Group;
 
   // Materials updated dynamically
   private readonly vestMat: THREE.MeshStandardMaterial;
+  private readonly shirtMat: THREE.MeshStandardMaterial;
   private readonly handMat: THREE.MeshStandardMaterial;
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
 
   private walkPhase = 0;
+  private animClock = 0;
   private pickupBobTimer = 0;
   private lastX = 0;
   private lastZ = 0;
 
   constructor() {
     this.group.name = 'PlayerScavenger';
+    // Start facing -Z (toward the Bantar Gebang mountain) so back faces the chase camera
+    this.group.rotation.y = Math.PI;
     this.group.add(this.bodyRoot);
 
     this.vestMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.65 }),
+      new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.62 }),
+    );
+    this.shirtMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.78 }),
     );
     this.handMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: '#e0ac69', roughness: 0.7 }),
     );
-    const shirtMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.78 }),
+    const stripeMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#f8fafc',
+        emissive: '#e2e8f0',
+        emissiveIntensity: 0.15,
+        roughness: 0.35,
+      }),
     );
     const pantsMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.85 }),
@@ -57,39 +94,56 @@ export class PlayerCharacterMesh {
     const skinMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: '#e0ac69', roughness: 0.72 }),
     );
-    const hatMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.82 }),
+    const capingMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.85 }),
+    );
+    const capingRimMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#92400e', roughness: 0.88 }),
     );
     const bootMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.5 }),
+      new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.48 }),
     );
     const metalMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.3, metalness: 0.8 }),
+      new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.28, metalness: 0.82 }),
+    );
+    const woodMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#92400e', roughness: 0.85 }),
     );
 
-    // Torso (hi-vis vest over tropical blue shirt)
-    const torsoGeo = this.trackGeo(new THREE.BoxGeometry(0.54, 0.64, 0.32));
+    // Torso (crisp hi-vis vest with reflective back stripes for strong back-view readability)
+    const torsoGeo = this.trackGeo(new THREE.BoxGeometry(0.56, 0.66, 0.34));
     const torso = new THREE.Mesh(torsoGeo, this.vestMat);
     torso.position.y = 1.02;
     torso.castShadow = true;
     this.bodyRoot.add(torso);
 
-    // Head + Sun Hat (Caping / Tropical Cap)
-    const headGeo = this.trackGeo(new THREE.SphereGeometry(0.24, 12, 10));
+    const stripeGeo = this.trackGeo(new THREE.BoxGeometry(0.58, 0.08, 0.36));
+    const backStripe = new THREE.Mesh(stripeGeo, stripeMat);
+    backStripe.position.y = 0.94;
+    this.bodyRoot.add(backStripe);
+
+    // Head + Recognizable Indonesian Caping (wide woven tropical sun hat)
+    const headGeo = this.trackGeo(new THREE.SphereGeometry(0.23, 12, 10));
     const head = new THREE.Mesh(headGeo, skinMat);
     head.position.y = 1.56;
     head.castShadow = true;
     this.bodyRoot.add(head);
 
-    const hatGeo = this.trackGeo(new THREE.ConeGeometry(0.42, 0.24, 12));
-    const hat = new THREE.Mesh(hatGeo, hatMat);
-    hat.position.y = 1.82;
-    hat.castShadow = true;
-    this.bodyRoot.add(hat);
+    const capingConeGeo = this.trackGeo(new THREE.ConeGeometry(0.54, 0.28, 16));
+    const capingCone = new THREE.Mesh(capingConeGeo, capingMat);
+    capingCone.position.y = 1.84;
+    capingCone.castShadow = true;
+    this.bodyRoot.add(capingCone);
 
-    // Legs + Safety Boots
+    const capingRimGeo = this.trackGeo(new THREE.TorusGeometry(0.53, 0.032, 6, 16));
+    capingRimGeo.rotateX(Math.PI / 2);
+    const capingRim = new THREE.Mesh(capingRimGeo, capingRimMat);
+    capingRim.position.y = 1.71;
+    this.bodyRoot.add(capingRim);
+
+    // Legs + Heavy Safety Boots
     const legGeo = this.trackGeo(new THREE.BoxGeometry(0.18, 0.62, 0.2));
-    const bootGeo = this.trackGeo(new THREE.BoxGeometry(0.22, 0.26, 0.28));
+    const bootGeo = this.trackGeo(new THREE.BoxGeometry(0.23, 0.28, 0.3));
 
     this.leftLegPivot.position.set(-0.15, 0.68, 0);
     const leftLeg = new THREE.Mesh(legGeo, pantsMat);
@@ -97,7 +151,7 @@ export class PlayerCharacterMesh {
     leftLeg.castShadow = true;
     this.leftLegPivot.add(leftLeg);
     this.bootLeft = new THREE.Mesh(bootGeo, bootMat);
-    this.bootLeft.position.set(0, -0.54, 0.04);
+    this.bootLeft.position.set(0, -0.53, 0.04);
     this.bootLeft.visible = false;
     this.leftLegPivot.add(this.bootLeft);
     this.bodyRoot.add(this.leftLegPivot);
@@ -108,17 +162,17 @@ export class PlayerCharacterMesh {
     rightLeg.castShadow = true;
     this.rightLegPivot.add(rightLeg);
     this.bootRight = new THREE.Mesh(bootGeo, bootMat);
-    this.bootRight.position.set(0, -0.54, 0.04);
+    this.bootRight.position.set(0, -0.53, 0.04);
     this.bootRight.visible = false;
     this.rightLegPivot.add(this.bootRight);
     this.bodyRoot.add(this.rightLegPivot);
 
     // Arms + Hands (Gloves)
     const armGeo = this.trackGeo(new THREE.BoxGeometry(0.15, 0.46, 0.16));
-    const handGeo = this.trackGeo(new THREE.SphereGeometry(0.1, 8, 8));
+    const handGeo = this.trackGeo(new THREE.SphereGeometry(0.105, 8, 8));
 
-    this.leftArmPivot.position.set(-0.36, 1.24, 0);
-    const leftArm = new THREE.Mesh(armGeo, shirtMat);
+    this.leftArmPivot.position.set(-0.37, 1.24, 0);
+    const leftArm = new THREE.Mesh(armGeo, this.shirtMat);
     leftArm.position.y = -0.22;
     leftArm.castShadow = true;
     this.leftArmPivot.add(leftArm);
@@ -127,8 +181,8 @@ export class PlayerCharacterMesh {
     this.leftArmPivot.add(leftHand);
     this.bodyRoot.add(this.leftArmPivot);
 
-    this.rightArmPivot.position.set(0.36, 1.24, 0);
-    const rightArm = new THREE.Mesh(armGeo, shirtMat);
+    this.rightArmPivot.position.set(0.37, 1.24, 0);
+    const rightArm = new THREE.Mesh(armGeo, this.shirtMat);
     rightArm.position.y = -0.22;
     rightArm.castShadow = true;
     this.rightArmPivot.add(rightArm);
@@ -137,65 +191,169 @@ export class PlayerCharacterMesh {
     this.rightArmPivot.add(rightHand);
     this.bodyRoot.add(this.rightArmPivot);
 
-    // Equipped Tool: Sorting Hook (right hand)
+    // Equipped Tool: Sorting Hook (right hand / side-belt)
     this.sortingHook = new THREE.Group();
-    this.sortingHook.position.set(0, -0.5, 0.15);
-    const hookShaft = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.03, 0.03, 0.75, 6)), metalMat);
-    hookShaft.rotation.x = Math.PI / 2;
-    hookShaft.position.z = 0.25;
+    this.sortingHook.position.set(0.04, -0.48, 0.12);
+    const hookShaft = new THREE.Mesh(
+      this.trackGeo(new THREE.CylinderGeometry(0.028, 0.032, 0.85, 6)),
+      woodMat,
+    );
+    hookShaft.rotation.x = Math.PI / 2 - 0.18;
+    hookShaft.position.z = 0.28;
     this.sortingHook.add(hookShaft);
+    const hookTip = new THREE.Mesh(
+      this.trackGeo(new THREE.TorusGeometry(0.09, 0.024, 6, 8, Math.PI * 1.2)),
+      metalMat,
+    );
+    hookTip.position.set(0, -0.05, 0.7);
+    hookTip.rotation.y = Math.PI / 2;
+    this.sortingHook.add(hookTip);
     this.sortingHook.visible = false;
     this.rightArmPivot.add(this.sortingHook);
 
-    // Equipped Tool: Hand Magnet (left hand)
+    // Equipped Tool: Hand Magnet (left hand / side-belt)
     this.handMagnet = new THREE.Group();
-    this.handMagnet.position.set(0, -0.5, 0.18);
-    const magMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#ef4444', roughness: 0.35, metalness: 0.5 }));
-    const magMesh = new THREE.Mesh(this.trackGeo(new THREE.TorusGeometry(0.14, 0.045, 6, 10, Math.PI)), magMat);
+    this.handMagnet.position.set(-0.04, -0.48, 0.16);
+    const magMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#ef4444', roughness: 0.35, metalness: 0.5 }),
+    );
+    const magMesh = new THREE.Mesh(
+      this.trackGeo(new THREE.TorusGeometry(0.14, 0.045, 6, 10, Math.PI)),
+      magMat,
+    );
     magMesh.rotation.x = Math.PI / 2;
     this.handMagnet.add(magMesh);
     this.handMagnet.visible = false;
     this.leftArmPivot.add(this.handMagnet);
 
-    // Equipped Bags: Colorful Woven Sack on back
-    const sackMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#22c55e', roughness: 0.85 }));
-    this.backpackMesh = new THREE.Mesh(this.trackGeo(new THREE.DodecahedronGeometry(0.34, 0)), sackMat);
-    this.backpackMesh.position.set(0, 1.04, -0.36);
-    this.backpackMesh.castShadow = true;
-    this.backpackMesh.visible = false;
-    this.bodyRoot.add(this.backpackMesh);
+    // Diegetic Back/Waist Colored Sacks (1 InstancedMesh = 1 draw call for all 4 group sacks!)
+    const sackGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.24, 0));
+    const sackMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82 }),
+    );
+    this.sacksInstanced = new THREE.InstancedMesh(sackGeo, sackMat, ACTIVE_BAG_SLOTS.length);
+    this.sacksInstanced.castShadow = true;
+    for (let i = 0; i < ACTIVE_BAG_SLOTS.length; i++) {
+      _tmpColor.set(ACTIVE_BAG_SLOTS[i].color);
+      this.sacksInstanced.setColorAt(i, _tmpColor);
+    }
+    if (this.sacksInstanced.instanceColor) {
+      this.sacksInstanced.instanceColor.needsUpdate = true;
+    }
+    this.bodyRoot.add(this.sacksInstanced);
 
-    // Equipped Vehicle 1: Push Handcart (Gerobak Dorong)
+    // Bare-hands starter indicator: held clear PET bottle when carrying 1 bottle with no bags yet
+    const petMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#38bdf8',
+        roughness: 0.2,
+        transparent: true,
+        opacity: 0.88,
+      }),
+    );
+    this.starterBottle = new THREE.Mesh(
+      this.trackGeo(new THREE.CylinderGeometry(0.08, 0.085, 0.32, 8)),
+      petMat,
+    );
+    this.starterBottle.position.set(0, -0.5, 0.14);
+    this.starterBottle.rotation.x = 0.35;
+    this.starterBottle.visible = false;
+    this.rightArmPivot.add(this.starterBottle);
+
+    // Equipped Vehicle 1: Push Handcart (Gerobak Dorong) with diegetic rising trash pile
     this.handcartGroup = new THREE.Group();
-    this.handcartGroup.position.set(0, 0, -1.35);
-    const cartMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#0ea5e9', roughness: 0.65 }));
-    const cartBox = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.95, 0.65, 1.15)), cartMat);
-    cartBox.position.y = 0.62;
+    this.handcartGroup.position.set(0, 0, -1.42);
+    const cartMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#0ea5e9', roughness: 0.6 }),
+    );
+    const cartBox = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.02, 0.56, 1.24)), cartMat);
+    cartBox.position.y = 0.58;
     cartBox.castShadow = true;
     this.handcartGroup.add(cartBox);
-    const wheelMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.8 }));
-    const cartWheelGeo = this.trackGeo(new THREE.CylinderGeometry(0.28, 0.28, 1.12, 10));
+
+    // Handle bars reaching toward player's waist
+    const handleGeo = this.trackGeo(new THREE.BoxGeometry(0.06, 0.06, 0.65));
+    const handleL = new THREE.Mesh(handleGeo, woodMat);
+    handleL.position.set(-0.36, 0.78, 0.84);
+    this.handcartGroup.add(handleL);
+    const handleR = new THREE.Mesh(handleGeo, woodMat);
+    handleR.position.set(0.36, 0.78, 0.84);
+    this.handcartGroup.add(handleR);
+
+    const wheelMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.8 }),
+    );
+    const cartWheelGeo = this.trackGeo(new THREE.CylinderGeometry(0.3, 0.3, 1.18, 10));
     cartWheelGeo.rotateZ(Math.PI / 2);
     const cartAxle = new THREE.Mesh(cartWheelGeo, wheelMat);
-    cartAxle.position.y = 0.28;
+    cartAxle.position.y = 0.3;
     this.handcartGroup.add(cartAxle);
+
+    this.handcartCargo = this.buildCartCargoPile(0.86, 1.05);
+    this.handcartCargo.position.set(0, 0.52, 0);
+    this.handcartGroup.add(this.handcartCargo);
+
     this.handcartGroup.visible = false;
     this.group.add(this.handcartGroup);
 
-    // Equipped Vehicle 2: Motorized Waste Cart (Gerobak Motor)
+    // Equipped Vehicle 2: Motorized Waste Cart (Gerobak Motor) with larger diegetic cargo pile
     this.motorCartGroup = new THREE.Group();
-    this.motorCartGroup.position.set(0, 0, -1.65);
-    const motorMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#f97316', roughness: 0.4, metalness: 0.35 }));
-    const motorBed = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.25, 0.82, 1.65)), motorMat);
-    motorBed.position.y = 0.72;
+    this.motorCartGroup.position.set(0, 0, -1.78);
+    const motorMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#f97316', roughness: 0.38, metalness: 0.35 }),
+    );
+    const motorBed = new THREE.Mesh(
+      this.trackGeo(new THREE.BoxGeometry(1.3, 0.72, 1.72)),
+      motorMat,
+    );
+    motorBed.position.y = 0.66;
     motorBed.castShadow = true;
     this.motorCartGroup.add(motorBed);
+
     const motorAxle = new THREE.Mesh(cartWheelGeo, wheelMat);
-    motorAxle.position.set(0, 0.3, -0.15);
+    motorAxle.position.set(0, 0.32, -0.15);
     motorAxle.scale.set(1.25, 1.25, 1.25);
     this.motorCartGroup.add(motorAxle);
+
+    this.motorCartCargo = this.buildCartCargoPile(1.12, 1.48);
+    this.motorCartCargo.position.set(0, 0.62, 0);
+    this.motorCartGroup.add(this.motorCartCargo);
+
     this.motorCartGroup.visible = false;
     this.group.add(this.motorCartGroup);
+  }
+
+  /** Builds a colorful multi-chunk cargo mound inside a cart bed (1 InstancedMesh = 1 draw call). */
+  private buildCartCargoPile(width: number, length: number): THREE.Group {
+    const g = new THREE.Group();
+    const chunkGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.24, 0));
+    const chunkMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.72 }),
+    );
+    const offsets: Array<[number, number, number, string, number]> = [
+      [-0.22 * width, 0.2, -0.22 * length, '#38bdf8', 1.1],
+      [0.2 * width, 0.22, -0.18 * length, '#d4a373', 1.05],
+      [0, 0.34, 0.02 * length, '#52b788', 1.2],
+      [-0.2 * width, 0.2, 0.22 * length, '#e63946', 1.0],
+      [0.22 * width, 0.24, 0.2 * length, '#facc15', 1.05],
+      [0.02 * width, 0.44, -0.08 * length, '#fb923c', 0.95],
+    ];
+    const inst = new THREE.InstancedMesh(chunkGeo, chunkMat, offsets.length);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < offsets.length; i++) {
+      const [ox, oy, oz, hex, sc] = offsets[i];
+      dummy.position.set(ox, oy, oz);
+      dummy.rotation.set(i * 0.6, i * 1.1, i * 0.4);
+      dummy.scale.set(sc * 1.15, sc * 0.85, sc * 1.15);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+      _tmpColor.set(hex);
+      inst.setColorAt(i, _tmpColor);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    g.add(inst);
+    return g;
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -212,18 +370,27 @@ export class PlayerCharacterMesh {
     this.pickupBobTimer = 0.26;
   }
 
+  public getFacingYaw(): number {
+    return this.group.rotation.y;
+  }
+
   /**
-   * Updates position, facing, walk cycle, recoil flash, and equipped gear visibility.
+   * Updates position (including mound elevation y), facing, walk cycle, meta animations
+   * (Sharp recoil, Dirty grime bobble, Exhausted slouch), and diegetic sacks/cart cargo fill.
    * Zero per-frame heap allocations!
    */
-  public update(state: GameState, x: number, z: number, dt: number): void {
+  public update(state: GameState, x: number, z: number, dt: number, y = 0): void {
+    this.animClock += dt;
     const dx = x - this.lastX;
     const dz = z - this.lastZ;
     const dist = Math.hypot(dx, dz);
     this.lastX = x;
     this.lastZ = z;
 
-    this.group.position.set(x, 0, z);
+    this.group.position.set(x, y, z);
+
+    const exhausted = state.player.exhaustedTimerSec > 0;
+    const dirtyTimer = state.player.dirtyFeedbackTimerSec ?? 0;
 
     // Smoothly turn to face movement direction
     if (dist > 0.004) {
@@ -233,15 +400,15 @@ export class PlayerCharacterMesh {
       while (diff < -Math.PI) diff += Math.PI * 2;
       this.group.rotation.y += diff * Math.min(1, dt * 14);
 
-      this.walkPhase += dist * 5.2;
-      const swing = Math.sin(this.walkPhase) * 0.65;
+      const cadence = exhausted ? 3.2 : dirtyTimer > 0 ? 4.0 : 5.4;
+      this.walkPhase += dist * cadence;
+      const swing = Math.sin(this.walkPhase) * (exhausted ? 0.42 : 0.65);
       this.leftLegPivot.rotation.x = swing;
       this.rightLegPivot.rotation.x = -swing;
       this.leftArmPivot.rotation.x = -swing * 0.8;
       this.rightArmPivot.rotation.x = swing * 0.8;
-      this.bodyRoot.position.y = Math.abs(Math.sin(this.walkPhase)) * 0.08;
+      this.bodyRoot.position.y = Math.abs(Math.sin(this.walkPhase)) * (exhausted ? 0.04 : 0.08);
     } else {
-      // Gently return limbs to idle
       const relax = Math.min(1, dt * 10);
       this.leftLegPivot.rotation.x *= 1 - relax;
       this.rightLegPivot.rotation.x *= 1 - relax;
@@ -250,19 +417,37 @@ export class PlayerCharacterMesh {
       this.bodyRoot.position.y *= 1 - relax;
     }
 
-    // Pickup bob dip
+    // Meta Animations: Pickup dip, Exhausted slouched panting, Dirty sweat bobble
+    let targetBodyPitch = 0;
+    let targetBodyRoll = 0;
+
     if (this.pickupBobTimer > 0) {
       this.pickupBobTimer = Math.max(0, this.pickupBobTimer - dt);
       const p = Math.sin((this.pickupBobTimer / 0.26) * Math.PI);
-      this.bodyRoot.rotation.x = p * 0.35;
-    } else {
-      this.bodyRoot.rotation.x = 0;
+      targetBodyPitch += p * 0.36;
     }
 
-    // Recoil red flash & shake on Sharp hazard hit
+    if (exhausted) {
+      // Slouched panting posture
+      const pant = Math.sin(this.animClock * 8.5);
+      targetBodyPitch += 0.34 + pant * 0.07;
+      this.bodyRoot.position.y -= 0.08 - pant * 0.025;
+      this.leftArmPivot.rotation.x += 0.25;
+      this.rightArmPivot.rotation.x += 0.25;
+    }
+
+    if (dirtyTimer > 0) {
+      // Subtle brownish/sweat bobble
+      targetBodyRoll = Math.sin(this.animClock * 16) * 0.08;
+    }
+
+    this.bodyRoot.rotation.x = targetBodyPitch;
+    this.bodyRoot.rotation.z = targetBodyRoll;
+
+    // Recoil red flash & jolt shake on Sharp hazard hit
     const recoil = state.player.recoilTimerSec;
     if (recoil > 0) {
-      this.bodyRoot.position.x = Math.sin(recoil * 48) * 0.14;
+      this.bodyRoot.position.x = Math.sin(recoil * 52) * 0.15;
       this.vestMat.color.copy(_recoilFlashColor);
       this.vestMat.emissive.copy(_recoilFlashColor);
       this.vestMat.emissiveIntensity = 0.65;
@@ -273,7 +458,7 @@ export class PlayerCharacterMesh {
       this.vestMat.emissiveIntensity = 0;
     }
 
-    // Equipped PPE / Tools visibility
+    // Gloves & Dirty grime tint on hands/arms
     if (state.tools.apd_full > 0) {
       this.handMat.color.copy(_apdGloveColor);
     } else if (state.tools.cutproof_gloves > 0) {
@@ -284,6 +469,13 @@ export class PlayerCharacterMesh {
       this.handMat.color.copy(_skinColor);
     }
 
+    this.shirtMat.color.copy(_shirtNormalColor);
+    if (dirtyTimer > 0) {
+      const grimeAlpha = Math.min(0.68, dirtyTimer * 0.55);
+      this.handMat.color.lerp(_grimeTintColor, grimeAlpha);
+      this.shirtMat.color.lerp(_grimeTintColor, grimeAlpha * 0.55);
+    }
+
     const showBoots = state.tools.safety_boots > 0 || state.tools.apd_full > 0;
     this.bootLeft.visible = showBoots;
     this.bootRight.visible = showBoots;
@@ -291,22 +483,70 @@ export class PlayerCharacterMesh {
     this.sortingHook.visible = state.tools.sorting_hook > 0;
     this.handMagnet.visible = state.tools.hand_magnet > 0;
 
-    const totalBagLevels =
-      state.bags.bag_organic +
-      state.bags.bag_paper_textile +
-      state.bags.bag_plastic +
-      state.bags.bag_metal_glass +
-      state.bags.bag_hazmat;
-    this.backpackMesh.visible = totalBagLevels > 0;
-    if (totalBagLevels > 0) {
-      const bagScale = 0.85 + Math.min(0.65, totalBagLevels * 0.045);
-      this.backpackMesh.scale.set(bagScale, bagScale, bagScale);
+    // Diegetic Back/Waist Colored Sacks: scale & bulge based on bag level + live fill ratio (0..1)
+    let totalUsed = 0;
+    let totalCap = 0;
+    let unlockedBagCount = 0;
+
+    for (let i = 0; i < ACTIVE_BAG_SLOTS.length; i++) {
+      const slot = ACTIVE_BAG_SLOTS[i];
+      const lvl = state.bags[slot.bagId] ?? 0;
+      const cap = getBagCapacity(state, slot.bagId);
+      const used = getBagUsedCount(state, slot.bagId);
+
+      totalUsed += used;
+      totalCap += cap;
+
+      if (lvl > 0) {
+        unlockedBagCount++;
+        const ratio = cap > 0 ? Math.min(1, used / cap) : 0;
+        const baseScale = 0.62 + Math.min(0.28, lvl * 0.045);
+        const bulgeXZ = baseScale * (0.85 + ratio * 0.65);
+        const bulgeY = baseScale * (0.9 + ratio * 0.55);
+        _sPos.set(slot.x, slot.y, slot.z - ratio * 0.08);
+        _sScale.set(bulgeXZ, bulgeY, bulgeXZ);
+        _sMat.compose(_sPos, _sQuat, _sScale);
+      } else {
+        _sPos.set(0, -10, 0);
+        _sScale.set(0, 0, 0);
+        _sMat.compose(_sPos, _sQuat, _sScale);
+      }
+      this.sacksInstanced.setMatrixAt(i, _sMat);
+    }
+    this.sacksInstanced.visible = unlockedBagCount > 0;
+    if (unlockedBagCount > 0) {
+      this.sacksInstanced.instanceMatrix.needsUpdate = true;
     }
 
+    // Bare-hands starter bottle visibility
+    this.starterBottle.visible = unlockedBagCount === 0 && totalUsed > 0;
+
+    // Diegetic Cart Cargo Pile: visibly rises & swells inside cart bed as inventory fills
+    const totalFillRatio = totalCap > 0 ? Math.min(1, totalUsed / totalCap) : 0;
     const hasMotorCart = state.tools.motor_cart > 0;
     const hasHandcart = state.tools.handcart > 0 && !hasMotorCart;
+
     this.handcartGroup.visible = hasHandcart;
+    if (hasHandcart) {
+      this.handcartCargo.visible = totalUsed > 0;
+      if (totalUsed > 0) {
+        const scY = 0.32 + totalFillRatio * 0.95;
+        const scXZ = 0.68 + totalFillRatio * 0.36;
+        this.handcartCargo.scale.set(scXZ, scY, scXZ);
+        this.handcartCargo.position.y = 0.44 + totalFillRatio * 0.24;
+      }
+    }
+
     this.motorCartGroup.visible = hasMotorCart;
+    if (hasMotorCart) {
+      this.motorCartCargo.visible = totalUsed > 0;
+      if (totalUsed > 0) {
+        const scY = 0.32 + totalFillRatio * 1.05;
+        const scXZ = 0.72 + totalFillRatio * 0.36;
+        this.motorCartCargo.scale.set(scXZ, scY, scXZ);
+        this.motorCartCargo.position.y = 0.54 + totalFillRatio * 0.28;
+      }
+    }
   }
 
   public dispose(): void {

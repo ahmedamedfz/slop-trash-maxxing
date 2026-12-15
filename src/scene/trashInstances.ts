@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { PHASE1_ACTIVE_WASTE } from '../sim/config/wasteCatalog';
+import { getHeapSurfaceY } from '../sim/heapLayout';
 import type { WorldTrashNode } from '../sim/types';
 import type { ProceduralTextureSet } from './textures';
 
@@ -279,8 +280,47 @@ export class TrashInstanceManager {
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
 
+  // Selection highlight beacon for the currently selected [F] scroll list item
+  private readonly highlightGroup = new THREE.Group();
+  private readonly highlightRing: THREE.Mesh;
+  private readonly highlightArrow: THREE.Mesh;
+  private highlightedUid: string | null = null;
+
   constructor(textures: ProceduralTextureSet) {
     this.group.name = 'TrashInstanceManager';
+
+    // Crisp glowing ground ring + bobbing pointer arrow for [F] target selection
+    const hlRingGeo = new THREE.RingGeometry(0.42, 0.58, 24);
+    hlRingGeo.rotateX(-Math.PI / 2);
+    const hlRingMat = new THREE.MeshBasicMaterial({
+      color: '#fde047',
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.geometries.push(hlRingGeo);
+    this.materials.push(hlRingMat);
+    this.highlightRing = new THREE.Mesh(hlRingGeo, hlRingMat);
+    this.highlightRing.position.y = 0.04;
+    this.highlightGroup.add(this.highlightRing);
+
+    const hlArrowGeo = new THREE.ConeGeometry(0.22, 0.42, 4);
+    hlArrowGeo.rotateX(Math.PI); // Point downward toward the trash item
+    const hlArrowMat = new THREE.MeshStandardMaterial({
+      color: '#facc15',
+      emissive: '#f59e0b',
+      emissiveIntensity: 0.85,
+      roughness: 0.25,
+    });
+    this.geometries.push(hlArrowGeo);
+    this.materials.push(hlArrowMat);
+    this.highlightArrow = new THREE.Mesh(hlArrowGeo, hlArrowMat);
+    this.highlightArrow.position.y = 1.05;
+    this.highlightGroup.add(this.highlightArrow);
+
+    this.highlightGroup.visible = false;
+    this.group.add(this.highlightGroup);
 
     for (const waste of PHASE1_ACTIVE_WASTE) {
       const built = buildPartsForWaste(waste.id, waste.colorHex, waste.accentHex, textures);
@@ -318,6 +358,14 @@ export class TrashInstanceManager {
     }
   }
 
+  /** Sets the UID of the item currently highlighted in the player's [F] scroll list. */
+  public setHighlightedUid(uid: string | null): void {
+    this.highlightedUid = uid;
+    if (!uid) {
+      this.highlightGroup.visible = false;
+    }
+  }
+
   /**
    * Synchronizes all visible WorldTrashNodes into GPU InstancedMesh buffers.
    * Zero per-frame heap allocations!
@@ -327,6 +375,8 @@ export class TrashInstanceManager {
     this.pools.forEach((pool) => {
       pool.activeCount = 0;
     });
+
+    let foundHighlighted = false;
 
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];
@@ -339,8 +389,10 @@ export class TrashInstanceManager {
       pool.instanceUids[idx] = node.uid;
       pool.activeCount = idx + 1;
 
+      const surfaceY = getHeapSurfaceY(node.x, node.z);
       const bob = pool.glints ? Math.sin(timeSec * 3.0 + node.x * 1.7 + node.z) * 0.03 : 0;
-      _pos.set(node.x, bob, node.z);
+      const itemY = surfaceY + 0.14 + bob;
+      _pos.set(node.x, itemY, node.z);
       _euler.set(0, node.rotY, 0);
       _quat.setFromEuler(_euler);
       const s = node.scale || 1;
@@ -353,6 +405,20 @@ export class TrashInstanceManager {
         _finalMat.multiplyMatrices(_baseMat, _localMat);
         part.mesh.setMatrixAt(idx, _finalMat);
       }
+
+      if (this.highlightedUid && node.uid === this.highlightedUid) {
+        foundHighlighted = true;
+        this.highlightGroup.visible = true;
+        this.highlightGroup.position.set(node.x, surfaceY + 0.14, node.z);
+        const pulse = 0.94 + Math.sin(timeSec * 6.5) * 0.12;
+        this.highlightRing.scale.set(pulse, pulse, pulse);
+        this.highlightArrow.position.y = 1.02 + Math.sin(timeSec * 5.2) * 0.16;
+        this.highlightArrow.rotation.y = timeSec * 2.4;
+      }
+    }
+
+    if (!foundHighlighted) {
+      this.highlightGroup.visible = false;
     }
 
     // Commit counts & dirty flags

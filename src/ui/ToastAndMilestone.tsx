@@ -70,7 +70,7 @@ export function ToastAndMilestone({
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="pointer-events-none fixed left-1/2 top-28 z-40 flex w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 flex-col items-center gap-1.5 sm:top-28"
+          className="pointer-events-none fixed left-1/2 top-16 z-40 flex w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 flex-col items-center gap-1.5 sm:top-16"
         >
           {toasts.slice(-4).map((toast) => (
             <div

@@ -136,52 +136,44 @@ All **23 items** exist in `src/sim/config/wasteCatalog.ts` from day 1. Each item
 
 Phase 1 delivers a complete, playable, polished, client-only 3D prototype of **TPA Bantar Gebang (Zona 1)** covering **Tier 1 (All Personal Tools, PPE & 5 Separate Group Bags)** and **Tier 2 (Value-Adding Processing Machines & Maxed Tool Tech Tree)** plus periodic **Orange Truck Inflow**.
 
-### 5.1 Camera, Controls & Stamina
-- **Zoomable 3D Diorama / Third-Person Camera:**
-  - Smooth orbit/pan/zoom camera following the player by default (with optional free-pan to inspect facilities and a 1-tap "Recenter" button).
-  - Zooms from close third-person (tiny scavenger vs. colossal mountain) to wide Zona 1 overview.
-  - Pitch clamped (`20°`–`75°`) so the camera never clips under terrain.
-- **Desktop + Mobile Input:**
-  - `Tap/Click-to-Move` on terrain, trash items, or facility pads + automatic trash pickup on contact.
-  - Full `WASD` / Arrow keys support on desktop (with optional mobile virtual thumbstick toggle).
-  - **Upgrade Shop Access:** Always accessible via a dedicated HUD Shop button (decoupled from the Lapak Loak selling pad so upgrading never accidentally triggers a sell).
-- **Stamina & Tag Penalty Feedback (Hazard-Driven, No Consumables in Phase 1):**
-  - Player has a lightweight **Stamina** bar that regenerates automatically when walking/resting (no consumable shop/items in Phase 1).
-  - Standard pickups of unlocked safe items cost minimal stamina; picking a `Sharp` item without `cutproof_gloves` deals a sharp stamina hit + comedic recoil animation + clear localized hint (*"Aduh kena beling/paku! Beli Sarung Tangan Anti-Sayat dulu!"*). Picking `Dirty` items without `rubber_gloves` increases stamina drain and slows walking speed slightly.
-  - At `0` stamina, the character briefly pauses/slows (~2 seconds) while stamina recovers rapidly (never hard-locks the player). Max Tier 2 gear (`APD Lengkap`) eliminates all tag-induced stamina drain and boosts recovery.
-  - Selling `Dirty` items directly at Lapak Loak shows the visible `-60% Kotor` deduction to strongly incentivize building the **Washer**.
+### 5.1 Camera, Controls, Manual `[F]` Sorting & Meta Feedback
+- **Locked Third-Person Chase Camera (Behind Character):**
+  - Camera locks behind the player character (`follow/chase camera`) looking over the character's back toward the towering Bantar Gebang trash mounds (gentle horizontal steering/orbit around back with clamped chase pitch `18°`–`48°` and zoom range `6.5`–`14`, never free-roaming diorama).
+  - **Back-View Character Design Priority:** Because the camera stays behind the character, facial expressions are deprioritized in favor of a rich, readable back silhouette: traditional woven sun hat (*caping*) / work cap, visibly filling sacks/compartments on the back/waist, equipped APD vest & gloves, hanging sorting hook/magnet, and towed/pushed handcart or motor-cart that physically piles up with colorful cargo.
+- **Manual Sorting Mechanic (`[F]` + Scrollable Proximity List — "Needle in a Haystack"):**
+  - **Walk-over auto-pickup is DISABLED.** Picking trash is an intentional manual act using **`[F]`** (desktop) or tapping the highlighted row (mobile).
+  - When near trash heaps, a **Spatial vertical loot list** (Genshin Impact style) floats to the right of the character showing **ALL** nearby trash items returned by pure-TS `getNearbyTrashItems(state, x, z, radius)`.
+  - **Critical Friction Rule:** Unpickable/locked/hazardous/bag-full items **MUST remain visible in the list** (never auto-filtered out), rendered dimmed with lock or hazard (`Sharp`/`Dirty`) badges. Pressing `[F]` on a locked item displays immediate localized feedback (and still triggers `Sharp` stamina injury if unprotected). Early on, players must actively scroll (Mouse Wheel / Arrow Up-Down / mobile swipe-tap) through dozens of locked items to fish out a single clear PET bottle!
+  - **QoL Upgrade Synergy:** Upgrading `Pengait Sortir` (Lv.2+) and `Magnet Tangan` elevates eligible pickable items / `Metallic` items to the top of the `[F]` list.
+- **Minimalist 2D HUD + Spatial, Diegetic & Meta UI:**
+  - **Ultra-Minimalist 2D HUD:** Removes all large top metric cards, the static bottom 5-bag bar, and the floating `Toko Upgrade` button. Retains ONLY a compact corner pill for **Rupiah (`Rp`)** + **Compact Progress** (`Total Olah` / `Sisa Gunung` + mini truck countdown) and minimal icon toggles (Language `ID/EN`, Quality, Audio, Reset).
+  - **Spatial UI (Anchored to Character):** Curved **Stamina Arc** floating beside the character (Genshin-style, auto-hidden when full and visible only while draining or recovering), plus the vertical **`[F]` proximity list** on the character's right.
+  - **Diegetic UI (In-World 3D):** Bag/cart fill levels appear physically on the character's backpack/sacks and handcart cargo pile (plus minimal world-space near-full indicator). Tier 2 machines display live processing progress and hopper fill gauges directly on/above their 3D bodies.
+  - **Meta UI (Character & Screen-Edge Status):** Subtle red pulse screen-edge vignette + recoil shake on `Sharp` injury; grime/sweat droplets + slowed walk cadence when handling `Dirty` without rubber gloves; panting/slouched posture + soft breathing vignette at `0` stamina exhaustion.
 
-### 5.2 Pre-Mapped TPA Spatial Layout (Zona 1)
-All stations occupy pre-mapped structured slots so the player focuses on absurd management, sorting, and value-processing rather than manual grid laying:
-1. **Kaki Gunung Bantar Gebang (North/Back — Deformable Mountain):**
-   - Towering landfill silhouette representing **55,000,000 tons**.
-   - **Deterministic Excavation Heightfield:** A `64×64` excavation-face heightmap recedes smoothly as a magnified visual function of monotonic `totalClearedKg` (visibly carving the slope during early play while the HUD honestly displays the absurd real percentage like `0.00000002%`). Individual clickable trash props spawn along the foot-slope across the 10 Phase 1 active items and disappear immediately at their exact `(x, z)` pickup location. Deeper `totalClearedKg` thresholds reveal subtle strata color transitions and glinting **#22 E-Waste** depth teaser props (*"Elektronik terkubur! Butuh Kontainer B3 & APD di update berikutnya!"*). Because heightfield recession is derived purely from `totalClearedKg`, truck dumps never re-bury exposed strata and Phase 2 requires zero heightmap blob storage in Postgres.
+### 5.2 Pre-Mapped TPA Spatial Layout & Dense Bantar Gebang Environment (Zona 1)
+All stations occupy pre-mapped structured zones integrated seamlessly into a dense, lively landfill environment:
+1. **Kaki Gunung Bantar Gebang & Layered Trash Heaps (North/Back — Dense Mound Environment):**
+   - Eliminates the sparse "props scattered on flat sand" look. A terraced, multi-tiered `64×64` Bantar Gebang landfill mountain rises behind the player, spilling **dense, overlapping merged trash heaps** right into the player's work zone.
+   - Interactive pickable items are embedded **on top of and nestled between** high-density `InstancedMesh` mixed clutter (crushed plastic, wet cardboard, organic mounds, rusty metal, glass shards) so the visual world matches the "needle in a haystack" `[F]` list while staying `< 80` draw calls and keeping a vibrant tropical semi-realism palette.
+   - **Deterministic Excavation Heightfield:** The `64×64` mountain face recedes smoothly as a deterministic visual function of monotonic `totalClearedKg`, revealing strata color transitions and glinting **#22 E-Waste** depth teaser props.
 2. **Jalur Truk Inflow (West Road → Dumping Edge):**
-   - Every **90 seconds** (tunable config), a bright orange **Truk Sampah DKI** drives in along a spline road, tips its bed, spawns a fresh visual burst of pickable surface trash props, adds **+8,000 kg (8 tons)** to the remaining TPA tonnage counter, and drives out with a satirical toast (*"Truk Oranye #04 baru menurunkan 8 ton sampah segar!"*).
-   - **Anti-Frustration Metric Split:** HUD clearly separates:
-     - **Total Kamu Olah:** Strictly monotonically increasing (kg → ton).
-     - **Sisa Gunung Bantar Gebang:** Live ~55,000,000-ton counter.
-     - **Laju Net TPA:** Live inflow vs. player clearing rate. In **Phase 1 (Tier 1–2)**, `Laju Net TPA` intentionally stays **net-negative**, motivating players toward Tier 2.5 (Workers/Bots) and Tier 3–4 (Industrial Automation).
+   - Every **90 seconds**, the vibrant orange **Truk Sampah DKI** drives in along the spline road, tips its bed, spawns a fresh dense burst of debris onto the foot-slope heaps, adds **+8,000 kg (8 tons)** to the remaining TPA counter, and drives out with a satirical toast.
+   - In **Phase 1 (Tier 1–2)**, `Laju Net TPA` intentionally remains **net-negative**, motivating Tier 2.5 (Workers/Bots) and Tier 3–4 (Industrial Automation).
 3. **Lapak Loak "Bang Udin" (South-West — Scrap Dealer & Scale):**
-   - Weathered corrugated-metal stall, hanging/floor scale (*timbangan*), vibrant blue tarp.
-   - **Tag-Driven Buying Rules:**
-     - **Accepts:** Any item carrying `Recyclable` (pays full `baseRawRpPerKg` if clean; applies `-60%` penalty if `Dirty`!).
-     - **Rejects:** Pure `Organic` (e.g. `Sisa Sayur`, `Tulang`), pure `Synthetic+Dirty` (`Kemasan Sachet`), and `Reusable` clothes (`Pakaian Bekas`) — showing a funny localized explanation pointing the player to the exact Tier 2 machine needed!
-   - **Smart Selective Sell Tray (Prevents Accidental `-60%` Dumps):**
-     - Before the Washer is unlocked, stepping onto the Lapak scale pad auto-sells eligible starter scrap smoothly (or 1-tap `Timbang & Jual`) so minute 1 feels ultra-snappy.
-     - Once carrying mixed/branchable items (e.g., `Dirty` bottles you intend to wash or `Kardus` for Press), stepping onto the pad opens a compact contextual bottom tray with **`Jual Bersih Saja (+Rp)`** (skips `Dirty` items), **`Jual Semua (+Rp)`**, and per-group quick-sell pills.
-   - Pays per kilogram in in-game currency (**Rupiah Loak / `Rp`**) with floating "+Rp" popups and scale animation. All Phase 1 upgrades cost **pure Rupiah (`Rp`)**.
-4. **Zona Pengolahan Value-Add (East — Tier 2 Structured Machine Slots):**
-   Five clearly marked build pads (locked signposts until unlocked in Tier 2). Stepping onto a machine pad opens a 1-tap **`Masukkan Item Cocok (N)`** contextual pill (or auto-deposits when only one matching group is carried and unambiguous), never touching incompatible bags. All stations **auto-sell finished outputs directly at the machine** (instant payout on cycle completion or 1-tap collect on output pad, floating `+Rp` — no extra player bag needed for processed goods):
-   - **Slot 1: Washer (Mesin Cuci Sampah — Generalized Cleaning & Optional Auto-Chain):** Accepts any `Dirty` item (`#10 Botol Kotor`, `#12 Sachet`, `#7 Pakaian Bekas`). Strips `Dirty` on cycle finish:
-     - If the item's downstream specialist station (`Press/RDF` for `#10`/`#12`, `Lapak Thrift` for `#7`) is **NOT yet unlocked**, Washer **auto-sells** the cleaned item directly at full clean value (removing the `-60%` penalty; `#12 Sachet` pays a modest washed-plastic rate).
-     - Once the downstream specialist station **IS unlocked**, Washer automatically forwards cleaned items into that station's input hopper via a single generalized `chainToMachineId` recipe link (zero extra manual carrying!) to earn the peak washed + processed payout!
-   - **Slot 2: Komposter Drum & Kandang Maggot BSF:** Accepts `Organic` (excluding `Toxic` & `Hard`; e.g., `#1 Sisa Sayur`, optional `#5 Kardus`): player selects mode between fast **Kompos** and higher-margin **Maggot Kering**.
-   - **Slot 3: Heavy Crusher (Mesin Penghancur Berat):** Accepts `Hard` items (`#2 Tulang` → **Tepung Tulang**, `#16 Besi Tua` → **Serpihan/Ingot Baja**, `#19 Beling` → **Kulit Kaca/Fiberglass**) for dramatic Rupiah multipliers! *(In Phase 2 Tier 3–4, Steel Ingots also serve as industrial crafting feedstock; in Phase 1 they auto-sell for pure Rp.)*
-   - **Slot 4: Lapak Thrift / Meja Servis:** Accepts `Reusable` items with Thrift/Repair recipes (`#7 Pakaian Bekas Layak` — accepted directly at base Thrift price, or via Washer chain for premium clean Thrift price; plus future `#4 Kayu`, `#11 Ember`, `#18 Botol Kaca`, `#22 E-Waste`).
-   - **Slot 5: Press & Pencacah RDF/Biji Plastik:** Accepts items with Press/Shredder recipes (`#9 Botol PET Bening` & washed `#10` → **Bijih Plastik Murni**, `#12 Sachet` — directly or via Washer chain → **Briket RDF / Paving Block**, `#5 Kardus` → **Bal Pulp**, `#15 Kaleng Aluminium` → **Bal/Ingot Aluminium**) for peak Tier 2 value!
-5. **Reserved Pad: Pos Pekerja / Bot (South-East — Locked Preview in Phase 1, Active in Tier 2.5):**
-   - Visible as a "Segera Hadir — Tier 2.5: Rekrut Pekerja & Bot" signpost pad so players see the spatial footprint and progression arc ahead.
+   - Weathered corrugated-metal stall, hanging scale, vibrant blue tarp.
+   - Stepping onto the scale pad displays a compact contextual **`[F]` Selective Sell** prompt (`Jual Bersih Saja` / `Jual Semua` / per-group) preventing accidental `-60%` dumps of `Dirty` items once Washer is unlocked. Pure Rupiah (`Rp`) economy in Phase 1.
+4. **Tempat Singgah / Pos Alat (South-West/Center — Diegetic Upgrade Hub):**
+   - Replaces the floating HUD `Toko Upgrade` button completely! A physical shaded bamboo/corrugated-tin shelter near the start & Lapak Loak displaying all personal equipment across **4 physical diegetic racks/bays**:
+     - **Rak 5 Tas Kelompok (`rack_bags`)**: Hanging sacks/buckets/crates physically showing unlocked/locked status and level.
+     - **Rak APD & Pelindung (`rack_ppe`)**: Rubber gloves, cut-proof gloves, safety boots, and Full Pro PPE suit displayed on hooks.
+     - **Meja Alat Sortir (`rack_tools`)**: Sorting hook and hand magnet laid out on a workbench.
+     - **Parkiran Gerobak (`rack_carts`)**: Physical parking bay displaying the Push Handcart and Motorized Waste Cart.
+   - Walking near any rack/bay opens a compact **in-world diegetic `[F]` upgrade prompt** showing current level, model preview, tag benefit, and Rupiah cost — purchasing immediately updates both the physical rack and the character's back-view model!
+5. **Zona Pengolahan Value-Add (East — Tier 2 Structured Machine Slots):**
+   Five pre-mapped build pads (`washer`, `composter`, `crusher`, `thrift`, `press_rdf`) with **diegetic world-space progress bars & hopper gauges** mounted directly on/above each machine body. Walking up allows `[F]` build/upgrade/deposit (and Composter `Kompos` vs `Maggot BSF` toggle). All stations auto-sell finished outputs directly (with generalized Washer `chainToMachineId` auto-forwarding into unlocked `thrift`/`press_rdf`).
+6. **Reserved Pad: Pos Pekerja / Bot (South-East — Locked Preview in Phase 1, Active in Tier 2.5):**
+   - Physical signpost pad previewing Tier 2.5 worker/bot hiring.
 
 ### 5.3 Exact Tier 1 → Tier 2 Progression Ladder
 
@@ -231,7 +223,7 @@ All stations occupy pre-mapped structured slots so the player focuses on absurd 
 ### 5.5 Bilingual Support (`i18n`) & Architecture Seams
 - **i18n:** `src/i18n/id.ts` (default) & `src/i18n/en.ts` toggleable live in HUD, including curated real Indonesian waste facts on loading/milestone screens.
 - **Pure Simulation Core (`src/sim/`):**
-  - Holds `GameState`, deterministic `step(state, dt)`, tag evaluator (`evaluatePickup`, `evaluateSell`, `evaluateMachineCompatibility`), action dispatcher (`PICK_TRASH`, `SELL_AT_LOAK`, `DEPOSIT_MACHINE`, `COLLECT_MACHINE`, `BUY_UPGRADE`, `TRIGGER_TRUCK_INFLOW`), and an `ActionBatch` delta log for Phase 2 server validation.
+  - Holds `GameState`, deterministic `step(state, dt)`, tag evaluator (`evaluatePickup`, `evaluateLapakSell`, `evaluateMachineCompatibility`), proximity query `getNearbyTrashItems(state, x, z, radius)` (returning ALL items in range with `canPick`, `blockReason`, `hazardWarning`, and `sorting_hook`/`hand_magnet` QoL priority), action dispatcher (`PICK_TRASH`, `SELL_AT_LOAK`, `DEPOSIT_MACHINE`, `COLLECT_MACHINE`, `BUY_BAG_UPGRADE`, `BUY_TOOL_UPGRADE`, `BUY_MACHINE_UPGRADE`, `TRIGGER_TRUCK_INFLOW`), and an `ActionBatch` delta log for Phase 2 server validation.
   - Zero imports from `three`, `react`, or browser DOM (enforced via ESLint/TS boundaries).
 - **Adapters (`src/adapters/`):**
   - `PersistenceAdapter` (`LocalStoragePersistenceAdapter` in Phase 1; `SupabaseBatchSyncAdapter` in Phase 2).
@@ -279,7 +271,7 @@ Documented now so Phase 1 lays exact architectural seams; **not implemented in P
 3. **Rigid Multi-Part `.glb` Contract for Instanced Entities:** Trash props and future Tier 2.5/Phase 2 instanced bots use rigid multi-part `InstancedMesh` transform animation (no `SkinnedMesh`), guaranteeing `< 80` draw calls on mobile when R2 `.glb` upgrades are added; hero entities (player, truck, machines) support `AnimationMixer` `.glb`s.
 4. **Two-Layer Tag + Recipe Engine:** Tags govern PPE/tool gates, penalties, default Lapak acceptance, and station tag constraints, while declarative per-item `recipes[]` specify exact station outputs and optional `chainToMachineId` links (`#7 Pakaian Bekas` carries `Dirty` so Washer cleans it before Thrift).
 5. **Generalized Washer Auto-Chain + Pure Rupiah in Phase 1:** Washer strips `Dirty` and either auto-sells at clean value (if the downstream station is locked) or auto-forwards cleanly into the unlocked downstream station (`Press/RDF` for `#10`/`#12`, `Lapak Thrift` for `#7`) with zero extra player bags. All Phase 1 upgrades cost **pure Rupiah (`Rp`)** (steel-ingot material crafting deferred to Phase 2 Tier 3–4).
-6. **Smart Contextual Sell/Deposit Tray & Hazard-Only Stamina:** Stepping on Lapak Loak offers 1-tap `Jual Bersih Saja` / `Jual Semua` (plus per-group pills) so players don't accidentally dump `Dirty` items at `-60%` once they own a Washer; Upgrade Shop lives in the HUD (separate from the sell pad). Stamina is a self-regenerating hazard bar driven by `Sharp`/`Dirty` PPE penalties — no consumable shop in Phase 1.
+6. **Diegetic Upgrade Hub (Tempat Singgah), Manual `[F]` Sorting & Hazard-Only Stamina:** All personal tool/bag/APD/cart upgrades happen in-world at the 4 physical racks inside **Tempat Singgah** (`rack_bags`, `rack_ppe`, `rack_tools`, `rack_carts`) via `[F]` (zero HUD Shop button). Trash pickup is strictly manual via `[F]` + scrollable Genshin-style proximity list showing ALL nearby items (including locked/hazardous ones). Stamina is a self-regenerating curved Spatial arc beside the character driven by `Sharp`/`Dirty` PPE penalties — no consumable shop in Phase 1.
 7. **Phase 1 `Toxic` / `Skor Lingkungan` Scoping:** All 11 tags live in `src/sim/` from day 1, while `Toxic` spawning & the `Skor Lingkungan` fine meter activate in Phase 1.5 with Group E (`#22 E-Waste` appears as a depth-layer teaser in Phase 1).
 
 ### Explicitly Left to the Builder

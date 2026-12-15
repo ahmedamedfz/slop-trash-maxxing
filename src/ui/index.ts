@@ -1,7 +1,8 @@
-export { TopHud, type TopHudProps } from './TopHud';
-export { BagBar, type BagBarProps } from './BagBar';
+export { CompactHud, type CompactHudProps } from './CompactHud';
+export { SpatialHud, type SpatialHudProps } from './SpatialHud';
+export { ToolRackPrompt, type ToolRackPromptProps } from './ToolRackPrompt';
+export { MetaEffects, type MetaEffectsProps } from './MetaEffects';
 export { ContextualTray, type ContextualTrayProps } from './ContextualTray';
-export { UpgradeShopModal, type UpgradeShopModalProps } from './UpgradeShopModal';
 export {
   ToastAndMilestone,
   type ToastAndMilestoneProps,

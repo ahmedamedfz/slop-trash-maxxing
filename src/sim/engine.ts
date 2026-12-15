@@ -7,6 +7,7 @@ import {
 } from './config/machines';
 import { BAG_DEFS, MILESTONES, TOOL_DEFS } from './config/upgrades';
 import { PHASE1_ACTIVE_WASTE, WASTE_BY_ID } from './config/wasteCatalog';
+import { TRASH_HEAPS, type TrashHeapDef } from './heapLayout';
 import { evaluateLapakSell, evaluateMachineCompatibility, evaluatePickup } from './tagEngine';
 import {
   INITIAL_MOUNTAIN_KG,
@@ -41,74 +42,126 @@ export interface SpawnTrashOptions {
   rng?: () => number;
 }
 
-const INITIAL_TRASH_COUNT = 65;
+const INITIAL_TRASH_COUNT = 120;
 const TRUCK_INTERVAL_SEC = 90;
 const TRUCK_DUMP_TONS = 8;
 const TRUCK_ANIMATION_SEC = 10;
-const TRUCK_SPAWN_COUNT = 18;
-const MIN_WORLD_TRASH = 35;
-const REPLENISH_BATCH_COUNT = 15;
-const MAX_WORLD_TRASH = 140;
+const TRUCK_SPAWN_COUNT = 24;
+const MIN_WORLD_TRASH = 75;
+const REPLENISH_TARGET_TRASH = 110;
+const MAX_WORLD_TRASH = 165;
 const MAX_ACTION_BATCH = 100;
 const BASE_STAMINA_REGEN_PER_SEC = 14;
 const EXHAUSTED_DURATION_SEC = 2.0;
 const RECOIL_DURATION_SEC = 0.45;
+const DIRTY_FEEDBACK_DURATION_SEC = 2.5;
+const SHARP_REJECT_STAMINA_HIT = 14;
 
 let trashUidCounter = 1;
 
 const PHASE1_SPAWN_WEIGHTS: ReadonlyArray<{ itemId: string; weight: number }> = [
-  { itemId: 'plastic_pet_clear', weight: 22 },
+  { itemId: 'plastic_pet_clear', weight: 20 },
   { itemId: 'paper_cardboard', weight: 14 },
-  { itemId: 'plastic_pet_dirty', weight: 13 },
+  { itemId: 'plastic_pet_dirty', weight: 14 },
   { itemId: 'organic_veg', weight: 12 },
   { itemId: 'plastic_sachet', weight: 10 },
   { itemId: 'textile_clothes', weight: 7 },
   { itemId: 'metal_aluminum', weight: 7 },
   { itemId: 'organic_bone', weight: 6 },
   { itemId: 'metal_iron', weight: 5 },
-  { itemId: 'glass_shards', weight: 4 },
+  { itemId: 'glass_shards', weight: 5 },
 ];
 
+const NON_PET_SPAWN_WEIGHTS = PHASE1_SPAWN_WEIGHTS.filter(
+  (entry) => entry.itemId !== 'plastic_pet_clear',
+);
 const TOTAL_SPAWN_WEIGHT = PHASE1_SPAWN_WEIGHTS.reduce((sum, entry) => sum + entry.weight, 0);
+const TOTAL_NON_PET_WEIGHT = NON_PET_SPAWN_WEIGHTS.reduce((sum, entry) => sum + entry.weight, 0);
 
-function pickWeightedPhase1ItemId(rng: () => number): string {
-  let roll = rng() * TOTAL_SPAWN_WEIGHT;
-  for (const entry of PHASE1_SPAWN_WEIGHTS) {
+const FRONT_HEAPS: readonly TrashHeapDef[] = TRASH_HEAPS.filter((h) =>
+  ['heap_center_front', 'heap_left_front', 'heap_right_front', 'heap_dump_spill'].includes(h.id),
+);
+
+const DUMP_HEAPS: readonly TrashHeapDef[] = (() => {
+  const spill = TRASH_HEAPS.find((h) => h.id === 'heap_dump_spill');
+  const left = TRASH_HEAPS.find((h) => h.id === 'heap_left_front');
+  const center = TRASH_HEAPS.find((h) => h.id === 'heap_center_front');
+  const list: TrashHeapDef[] = [];
+  if (spill) list.push(spill, spill);
+  if (left) list.push(left);
+  if (center) list.push(center);
+  return list.length > 0 ? list : TRASH_HEAPS;
+})();
+
+function pickWeightedItem(
+  table: ReadonlyArray<{ itemId: string; weight: number }>,
+  totalWeight: number,
+  rng: () => number,
+): string {
+  let roll = rng() * totalWeight;
+  for (const entry of table) {
     roll -= entry.weight;
     if (roll <= 0) return entry.itemId;
   }
   return PHASE1_ACTIVE_WASTE[0].id;
 }
 
+function pickWeightedPhase1ItemId(rng: () => number): string {
+  return pickWeightedItem(PHASE1_SPAWN_WEIGHTS, TOTAL_SPAWN_WEIGHT, rng);
+}
+
+function pickWeightedNonPetItemId(rng: () => number): string {
+  return pickWeightedItem(NON_PET_SPAWN_WEIGHTS, TOTAL_NON_PET_WEIGHT, rng);
+}
+
+function sampleHeapPosition(heap: TrashHeapDef, rng: () => number): { x: number; z: number } {
+  const angle = rng() * Math.PI * 2;
+  const radial = Math.pow(rng(), 0.6) * 1.05;
+  const x = heap.x + Math.cos(angle) * heap.radiusX * radial;
+  const z = heap.z + Math.sin(angle) * heap.radiusZ * radial;
+  return {
+    x: Math.round(x * 100) / 100,
+    z: Math.round(z * 100) / 100,
+  };
+}
+
 export function spawnTrashBatch(count: number, options: SpawnTrashOptions = {}): WorldTrashNode[] {
   const rng = options.rng ?? Math.random;
   const nodes: WorldTrashNode[] = [];
+  const frontQuota = Math.floor(count * 0.55);
 
   for (let i = 0; i < count; i++) {
     let itemId: string;
-    let x: number;
-    let z: number;
+    let heap: TrashHeapDef;
 
-    if (options.initial && i < 14) {
-      // Cluster starter clear PET bottles near the center front for immediate bare-hands fun
-      itemId = 'plastic_pet_clear';
-      x = -6 + rng() * 12;
-      z = -4.5 + rng() * 2.5;
-    } else if (options.edgeDump) {
+    if (options.edgeDump) {
       itemId = pickWeightedPhase1ItemId(rng);
-      x = -12 + rng() * 24;
-      z = -9.5 + rng() * 5.5;
+      heap = DUMP_HEAPS[Math.floor(rng() * DUMP_HEAPS.length) % DUMP_HEAPS.length];
+    } else if (options.initial) {
+      if (i < 25) {
+        // Guarantee ~20% clear PET mixed directly into front heaps among locked waste
+        itemId = i % 5 === 0 ? 'plastic_pet_clear' : pickWeightedNonPetItemId(rng);
+      } else {
+        itemId = pickWeightedPhase1ItemId(rng);
+      }
+
+      if (i < frontQuota && FRONT_HEAPS.length > 0) {
+        heap = FRONT_HEAPS[i % FRONT_HEAPS.length];
+      } else {
+        heap = TRASH_HEAPS[i % TRASH_HEAPS.length];
+      }
     } else {
       itemId = pickWeightedPhase1ItemId(rng);
-      x = -14 + rng() * 28;
-      z = -10 + rng() * 8;
+      heap = TRASH_HEAPS[Math.floor(rng() * TRASH_HEAPS.length) % TRASH_HEAPS.length];
     }
+
+    const pos = sampleHeapPosition(heap, rng);
 
     nodes.push({
       uid: `trash_${trashUidCounter++}`,
       itemId,
-      x: Math.round(x * 100) / 100,
-      z: Math.round(z * 100) / 100,
+      x: pos.x,
+      z: pos.z,
       rotY: rng() * Math.PI * 2,
       scale: 0.85 + rng() * 0.3,
     });
@@ -193,13 +246,15 @@ export function createInitialState(rng?: () => number): GameState {
     environmentScore: 100,
     player: {
       x: 0,
-      z: 5,
+      z: 4.5,
+      facingYaw: 0,
       targetX: null,
       targetZ: null,
       stamina: 100,
       maxStamina: 100,
       exhaustedTimerSec: 0,
       recoilTimerSec: 0,
+      dirtyFeedbackTimerSec: 0,
     },
     bags: createInitialBags(),
     tools: createInitialTools(),
@@ -311,12 +366,49 @@ export function dispatchAction(state: GameState, action: SimAction): SimStepResu
 
       const evaluation = evaluatePickup(state, item);
       if (!evaluation.allowed) {
+        const reason = evaluation.reason ?? 'BAG_LOCKED';
+        const hasCutproof = (state.tools.cutproof_gloves ?? 0) >= 1;
+        const hasFullApd = (state.tools.apd_full ?? 0) >= 1;
+        const sharpRejectHurt =
+          item.tags.includes('Sharp') &&
+          !hasCutproof &&
+          !hasFullApd &&
+          (reason === 'BAG_LOCKED' || reason === 'BARE_HANDS_ONLY_PET');
+
+        if (sharpRejectHurt) {
+          const nextStamina = Math.max(0, state.player.stamina - SHARP_REJECT_STAMINA_HIT);
+          const nextExhaustedTimerSec =
+            nextStamina <= 0
+              ? Math.max(state.player.exhaustedTimerSec, EXHAUSTED_DURATION_SEC)
+              : state.player.exhaustedTimerSec;
+          const nextRecoilTimerSec = Math.max(state.player.recoilTimerSec, RECOIL_DURATION_SEC);
+
+          return {
+            state: {
+              ...state,
+              player: {
+                ...state.player,
+                stamina: nextStamina,
+                exhaustedTimerSec: nextExhaustedTimerSec,
+                recoilTimerSec: nextRecoilTimerSec,
+              },
+            },
+            events: [
+              {
+                type: 'PICKUP_REJECTED',
+                reason,
+                itemId: item.id,
+              },
+            ],
+          };
+        }
+
         return {
           state,
           events: [
             {
               type: 'PICKUP_REJECTED',
-              reason: evaluation.reason ?? 'BAG_LOCKED',
+              reason,
               itemId: item.id,
             },
           ],
@@ -349,6 +441,13 @@ export function dispatchAction(state: GameState, action: SimAction): SimStepResu
       const nextRecoilTimerSec = evaluation.triggersRecoil
         ? Math.max(state.player.recoilTimerSec, RECOIL_DURATION_SEC)
         : state.player.recoilTimerSec;
+      const needsDirtyFeedback =
+        item.tags.includes('Dirty') &&
+        (state.tools.rubber_gloves ?? 0) === 0 &&
+        (state.tools.apd_full ?? 0) === 0;
+      const nextDirtyFeedbackTimerSec = needsDirtyFeedback
+        ? DIRTY_FEEDBACK_DURATION_SEC
+        : (state.player.dirtyFeedbackTimerSec ?? 0);
 
       const nextTotalClearedKg = state.totalClearedKg + item.unitWeightKg;
       const nextMountainRemainingKg = Math.max(0, state.mountainRemainingKg - item.unitWeightKg);
@@ -381,6 +480,7 @@ export function dispatchAction(state: GameState, action: SimAction): SimStepResu
           stamina: nextStamina,
           exhaustedTimerSec: nextExhaustedTimerSec,
           recoilTimerSec: nextRecoilTimerSec,
+          dirtyFeedbackTimerSec: nextDirtyFeedbackTimerSec,
         },
         inventory: nextInventory,
         worldTrash: nextWorldTrash,
@@ -811,6 +911,7 @@ export function stepSimulation(state: GameState, dtSec: number): SimStepResult {
   const nextStamina = Math.min(state.player.maxStamina, state.player.stamina + regenRate * dtSec);
   const nextExhaustedTimerSec = Math.max(0, state.player.exhaustedTimerSec - dtSec);
   const nextRecoilTimerSec = Math.max(0, state.player.recoilTimerSec - dtSec);
+  const nextDirtyFeedbackTimerSec = Math.max(0, (state.player.dirtyFeedbackTimerSec ?? 0) - dtSec);
 
   // Tick unlocked machines (washer runs first in MACHINE_IDS so chained items enter downstream)
   const nextMachines: Record<MachineId, MachineState> = {
@@ -929,6 +1030,7 @@ export function stepSimulation(state: GameState, dtSec: number): SimStepResult {
       stamina: nextStamina,
       exhaustedTimerSec: nextExhaustedTimerSec,
       recoilTimerSec: nextRecoilTimerSec,
+      dirtyFeedbackTimerSec: nextDirtyFeedbackTimerSec,
     },
     machines: nextMachines,
     truck: {
@@ -947,7 +1049,8 @@ export function stepSimulation(state: GameState, dtSec: number): SimStepResult {
 
   // Gentle world trash replenishment so the mountain slope never feels empty
   if (nextState.worldTrash.length < MIN_WORLD_TRASH) {
-    const replenishNodes = spawnTrashBatch(REPLENISH_BATCH_COUNT);
+    const needed = Math.max(1, REPLENISH_TARGET_TRASH - nextState.worldTrash.length);
+    const replenishNodes = spawnTrashBatch(needed);
     nextState = {
       ...nextState,
       worldTrash: [...nextState.worldTrash, ...replenishNodes],

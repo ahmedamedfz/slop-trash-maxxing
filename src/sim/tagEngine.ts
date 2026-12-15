@@ -5,7 +5,9 @@ import type {
   BagId,
   ComposterMode,
   GameState,
+  HazardWarning,
   MachineId,
+  NearbyTrashCandidate,
   PickupRejectReason,
   ProcessingRecipe,
   ToolId,
@@ -39,6 +41,9 @@ export interface LapakSellEvaluation {
 const BASE_MOVE_SPEED = 5.2;
 const EXHAUSTED_SPEED_MULTIPLIER = 0.35;
 const BASE_PICKUP_RADIUS = 2.1;
+const BASE_NEARBY_RADIUS = 3.2;
+const HOOK_NEARBY_RADIUS_STEP = 0.55;
+const MAGNET_NEARBY_RADIUS_STEP = 1.35;
 const DIRTY_SELL_MULTIPLIER = 0.4; // -60% penalty for unwashed Dirty items
 
 export function getVehicleCapacityMultiplier(tools: Record<ToolId, number>): number {
@@ -154,6 +159,71 @@ export function evaluatePickup(state: GameState, item: WasteItemDef): PickupEval
     staminaCost,
     triggersRecoil,
   };
+}
+
+export function getNearbyTrashItems(
+  state: GameState,
+  x: number,
+  z: number,
+  radius?: number,
+): NearbyTrashCandidate[] {
+  const sortingHookLv = state.tools.sorting_hook ?? 0;
+  const handMagnetLv = state.tools.hand_magnet ?? 0;
+  const hasHookPro = sortingHookLv >= 2;
+  const hasMagnet = handMagnetLv >= 1;
+  const hasCutproof = (state.tools.cutproof_gloves ?? 0) >= 1;
+  const hasRubber = (state.tools.rubber_gloves ?? 0) >= 1;
+  const hasFullApd = (state.tools.apd_full ?? 0) >= 1;
+
+  const baseRadius = radius ?? BASE_NEARBY_RADIUS + sortingHookLv * HOOK_NEARBY_RADIUS_STEP;
+  const candidates: NearbyTrashCandidate[] = [];
+
+  for (const node of state.worldTrash) {
+    const item = WASTE_BY_ID[node.itemId];
+    if (!item) continue;
+
+    const isMetallic = item.tags.includes('Metallic');
+    const effectiveRadius =
+      hasMagnet && isMetallic ? baseRadius + handMagnetLv * MAGNET_NEARBY_RADIUS_STEP : baseRadius;
+
+    const distance = Math.hypot(node.x - x, node.z - z);
+    if (distance > effectiveRadius) continue;
+
+    const evaluation = evaluatePickup(state, item);
+
+    let hazardWarning: HazardWarning = null;
+    if (item.tags.includes('Toxic')) {
+      hazardWarning = 'toxic';
+    } else if (item.tags.includes('Sharp') && !hasCutproof && !hasFullApd) {
+      hazardWarning = 'sharp';
+    } else if (item.tags.includes('Dirty') && !hasRubber && !hasFullApd) {
+      hazardWarning = 'dirty';
+    }
+
+    const prioritized = evaluation.allowed && (hasHookPro || (hasMagnet && isMetallic));
+
+    candidates.push({
+      node,
+      item,
+      distance,
+      canPick: evaluation.allowed,
+      ...(evaluation.reason ? { blockReason: evaluation.reason } : {}),
+      hazardWarning,
+      prioritized,
+    });
+  }
+
+  candidates.sort((a, b) => {
+    if (a.prioritized !== b.prioritized) {
+      return a.prioritized ? -1 : 1;
+    }
+    if (a.distance !== b.distance) {
+      return a.distance - b.distance;
+    }
+    return a.node.uid.localeCompare(b.node.uid);
+  });
+
+  return candidates;
 }
 
 export function evaluateLapakSell(

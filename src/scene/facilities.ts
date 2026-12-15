@@ -1,7 +1,32 @@
 import * as THREE from 'three';
-import { MACHINE_DEFS, MACHINE_IDS } from '../sim/config/machines';
-import { WORLD_ZONES, type GameState, type MachineId } from '../sim/types';
+import {
+  getMachineHopperCapacity,
+  MACHINE_DEFS,
+  MACHINE_IDS,
+} from '../sim/config/machines';
+import { WORLD_ZONES, type GameState, type MachineId, type PadId } from '../sim/types';
 import type { ProceduralTextureSet } from './textures';
+import { ToolHubManager } from './toolHub';
+
+const ALL_PAD_IDS = Object.keys(WORLD_ZONES) as PadId[];
+const _dummy = new THREE.Object3D();
+const _tmpCol = new THREE.Color();
+
+const MACHINE_SHORT_LABEL: Record<MachineId, string> = {
+  washer: 'WASHER',
+  composter: 'KOMPOSTER',
+  crusher: 'CRUSHER',
+  thrift: 'THRIFT',
+  press_rdf: 'PRESS RDF',
+};
+
+interface MachineGauge {
+  sprite: THREE.Sprite;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  texture: THREE.CanvasTexture;
+  lastKey: string;
+}
 
 interface MachineRig {
   id: MachineId;
@@ -10,25 +35,39 @@ interface MachineRig {
   activeGroup: THREE.Group;
   animatedPart: THREE.Object3D;
   beaconMat: THREE.MeshStandardMaterial;
-  ringMat: THREE.MeshStandardMaterial;
   baseAnimY: number;
+  gauge: MachineGauge | null;
 }
 
 export class FacilitiesManager {
   public readonly group = new THREE.Group();
+  private readonly toolHub: ToolHubManager;
   private readonly machines = new Map<MachineId, MachineRig>();
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
+  private readonly texturesToDispose: THREE.Texture[] = [];
   private scalePanPivot: THREE.Object3D | null = null;
-  private lapakRingMat: THREE.MeshStandardMaterial | null = null;
   private elapsed = 0;
 
   constructor(textures: ProceduralTextureSet) {
     this.group.name = 'FacilitiesManager';
+
+    // Single InstancedMesh for all 11 ground pad rings (1 draw call total!)
+    this.buildSharedPadRings();
+
+    // Lapak Loak "Bang Udin"
     this.buildLapakLoak(textures);
+
+    // Tempat Singgah / Pos Alat (4 physical diegetic upgrade racks)
+    this.toolHub = new ToolHubManager(textures);
+    this.group.add(this.toolHub.group);
+
+    // 5 Tier 2 Value-Add Machines with floating world-space gauges
     for (const id of MACHINE_IDS) {
       this.buildMachinePad(id, textures);
     }
+
+    // Tier 2.5 Pos Pekerja / Bot preview pad
     this.buildPosBotPreview(textures);
   }
 
@@ -42,28 +81,57 @@ export class FacilitiesManager {
     return m;
   }
 
+  private buildSharedPadRings(): void {
+    const unitRingGeo = this.trackGeo(new THREE.RingGeometry(0.88, 1.0, 28));
+    unitRingGeo.rotateX(-Math.PI / 2);
+    const ringMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: '#ffffff',
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+      }),
+    );
+
+    const ringInst = new THREE.InstancedMesh(unitRingGeo, ringMat, ALL_PAD_IDS.length);
+    for (let i = 0; i < ALL_PAD_IDS.length; i++) {
+      const id = ALL_PAD_IDS[i];
+      const zone = WORLD_ZONES[id];
+      _dummy.position.set(zone.x, 0.03, zone.z);
+      _dummy.rotation.set(0, 0, 0);
+      _dummy.scale.set(zone.radius, 1, zone.radius);
+      _dummy.updateMatrix();
+      ringInst.setMatrixAt(i, _dummy.matrix);
+
+      if (id === 'lapak_loak') {
+        _tmpCol.set('#38bdf8');
+      } else if (id === 'pos_bot_preview') {
+        _tmpCol.set('#facc15');
+      } else if (id === 'rack_bags') {
+        _tmpCol.set('#38bdf8');
+      } else if (id === 'rack_ppe') {
+        _tmpCol.set('#22c55e');
+      } else if (id === 'rack_tools') {
+        _tmpCol.set('#facc15');
+      } else if (id === 'rack_carts') {
+        _tmpCol.set('#f97316');
+      } else {
+        _tmpCol.set(MACHINE_DEFS[id].accentHex);
+      }
+      ringInst.setColorAt(i, _tmpCol);
+    }
+    ringInst.instanceMatrix.needsUpdate = true;
+    if (ringInst.instanceColor) {
+      ringInst.instanceColor.needsUpdate = true;
+    }
+    this.group.add(ringInst);
+  }
+
   private buildLapakLoak(textures: ProceduralTextureSet): void {
     const zone = WORLD_ZONES.lapak_loak;
     const root = new THREE.Group();
     root.position.set(zone.x, 0, zone.z);
     root.name = 'pad_lapak_loak';
-
-    // Ground glow ring
-    const ringGeo = this.trackGeo(new THREE.RingGeometry(zone.radius - 0.3, zone.radius, 32));
-    ringGeo.rotateX(-Math.PI / 2);
-    const ringMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#38bdf8',
-        emissive: '#0284c7',
-        emissiveIntensity: 0.45,
-        roughness: 0.4,
-        side: THREE.DoubleSide,
-      }),
-    );
-    this.lapakRingMat = ringMat;
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.position.y = 0.03;
-    root.add(ring);
 
     // Concrete / plank platform
     const baseGeo = this.trackGeo(new THREE.BoxGeometry(4.8, 0.24, 3.6));
@@ -115,7 +183,6 @@ export class FacilitiesManager {
       new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.85 }),
     );
     const poles = new THREE.InstancedMesh(poleGeo, poleMat, 4);
-    const dummy = new THREE.Object3D();
     const poleCoords: Array<[number, number, number]> = [
       [-2.1, 1.35, -1.7],
       [2.1, 1.35, -1.7],
@@ -123,9 +190,11 @@ export class FacilitiesManager {
       [2.1, 1.2, 1.3],
     ];
     for (let i = 0; i < poleCoords.length; i++) {
-      dummy.position.set(poleCoords[i][0], poleCoords[i][1], poleCoords[i][2]);
-      dummy.updateMatrix();
-      poles.setMatrixAt(i, dummy.matrix);
+      _dummy.position.set(poleCoords[i][0], poleCoords[i][1], poleCoords[i][2]);
+      _dummy.rotation.set(0, 0, 0);
+      _dummy.scale.set(1, 1, 1);
+      _dummy.updateMatrix();
+      poles.setMatrixAt(i, _dummy.matrix);
     }
     poles.castShadow = true;
     root.add(poles);
@@ -156,28 +225,112 @@ export class FacilitiesManager {
     this.group.add(root);
   }
 
+  private createMachineGauge(id: MachineId): MachineGauge | null {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 88;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    this.texturesToDispose.push(texture);
+
+    const mat = this.trackMat(
+      new THREE.SpriteMaterial({
+        map: texture,
+        transparent: true,
+        depthWrite: false,
+      }),
+    );
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(2.35, 0.82, 1);
+    sprite.position.set(0, 3.45, 0);
+    sprite.name = `gauge_${id}`;
+
+    return { sprite, canvas, ctx, texture, lastKey: '' };
+  }
+
+  private redrawMachineGauge(
+    gauge: MachineGauge,
+    id: MachineId,
+    level: number,
+    queueLen: number,
+    hopperCap: number,
+    progressRatio: number,
+    composterMode?: string,
+  ): void {
+    const { ctx, canvas, texture } = gauge;
+    const accent = MACHINE_DEFS[id].accentHex;
+    const w = canvas.width;
+    const h = canvas.height;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // Rounded dark card background
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.beginPath();
+    ctx.roundRect(4, 4, w - 8, h - 8, 12);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Header: Machine short name + Lv.X (+ mode for composter)
+    const label =
+      id === 'composter' && composterMode
+        ? `${composterMode === 'maggot' ? 'MAGGOT' : 'KOMPOS'} · LV.${level}`
+        : `${MACHINE_SHORT_LABEL[id]} · LV.${level}`;
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, 16, 26);
+
+    // Queue counter on top right
+    ctx.fillStyle = queueLen >= hopperCap && hopperCap > 0 ? '#f87171' : '#e2e8f0';
+    ctx.font = 'bold 19px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${queueLen}/${hopperCap}`, w - 16, 26);
+
+    // Progress bar track
+    const barX = 16;
+    const barY = 44;
+    const barW = w - 32;
+    const barH = 14;
+    ctx.fillStyle = '#334155';
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, barW, barH, 6);
+    ctx.fill();
+
+    // Progress bar fill
+    if (queueLen > 0) {
+      const fillW = Math.max(8, barW * Math.max(0, Math.min(1, progressRatio)));
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.roundRect(barX, barY, fillW, barH, 6);
+      ctx.fill();
+    }
+
+    // Hopper pips along bottom row (up to 12 pips)
+    const pipCount = Math.min(12, Math.max(1, hopperCap));
+    const filledPips = Math.round((queueLen / Math.max(1, hopperCap)) * pipCount);
+    const pipGap = 6;
+    const pipW = (barW - pipGap * (pipCount - 1)) / pipCount;
+    for (let i = 0; i < pipCount; i++) {
+      ctx.fillStyle = i < filledPips ? '#facc15' : '#475569';
+      ctx.fillRect(barX + i * (pipW + pipGap), 66, pipW, 8);
+    }
+
+    texture.needsUpdate = true;
+  }
+
   private buildMachinePad(id: MachineId, textures: ProceduralTextureSet): void {
     const zone = WORLD_ZONES[id];
     const def = MACHINE_DEFS[id];
     const root = new THREE.Group();
     root.position.set(zone.x, 0, zone.z);
     root.name = `pad_${id}`;
-
-    // Ground ring pad
-    const ringGeo = this.trackGeo(new THREE.RingGeometry(zone.radius - 0.25, zone.radius, 28));
-    ringGeo.rotateX(-Math.PI / 2);
-    const ringMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: def.accentHex,
-        emissive: def.accentHex,
-        emissiveIntensity: 0.2,
-        roughness: 0.5,
-        side: THREE.DoubleSide,
-      }),
-    );
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.position.y = 0.03;
-    root.add(ring);
 
     // ---- LOCKED GROUP (level === 0) ----
     const lockedGroup = new THREE.Group();
@@ -237,7 +390,6 @@ export class FacilitiesManager {
     let baseAnimY = 1.2;
 
     if (id === 'washer') {
-      // Blue-white washing machine housing + spinning front cylinder drum
       const bodyGeo = this.trackGeo(new THREE.BoxGeometry(2.3, 1.9, 1.9));
       const body = new THREE.Mesh(bodyGeo, accentMat);
       body.position.set(0, 1.15, -0.1);
@@ -252,7 +404,6 @@ export class FacilitiesManager {
       animatedPart = drum;
       baseAnimY = 1.15;
     } else if (id === 'composter') {
-      // Green rotating horizontal drum composter / BSF maggot bin
       const cradleGeo = this.trackGeo(new THREE.BoxGeometry(2.4, 0.9, 1.6));
       const cradle = new THREE.Mesh(cradleGeo, steelMat);
       cradle.position.set(0, 0.65, 0);
@@ -268,7 +419,6 @@ export class FacilitiesManager {
       animatedPart = bin;
       baseAnimY = 1.45;
     } else if (id === 'crusher') {
-      // Heavy orange steel gantry + bobbing hydraulic crusher ram
       const frameGeo = this.trackGeo(new THREE.BoxGeometry(2.5, 2.3, 2.0));
       const frame = new THREE.Mesh(frameGeo, accentMat);
       frame.position.set(0, 1.35, -0.15);
@@ -283,7 +433,6 @@ export class FacilitiesManager {
       animatedPart = ram;
       baseAnimY = 1.55;
     } else if (id === 'thrift') {
-      // Colorful Thrift boutique rack with coral awning
       const awningGeo = this.trackGeo(new THREE.BoxGeometry(2.8, 0.24, 2.2));
       const awning = new THREE.Mesh(awningGeo, accentMat);
       awning.position.set(0, 2.35, 0);
@@ -302,7 +451,6 @@ export class FacilitiesManager {
       animatedPart = rack;
       baseAnimY = 1.2;
     } else {
-      // press_rdf: Purple hydraulic press frame + compressing platen
       const pressGeo = this.trackGeo(new THREE.BoxGeometry(2.6, 2.4, 2.1));
       const press = new THREE.Mesh(pressGeo, accentMat);
       press.position.set(0, 1.4, -0.1);
@@ -319,10 +467,16 @@ export class FacilitiesManager {
     }
 
     // Activity beacon on top
-    const beaconGeo = this.trackGeo(new THREE.SphereGeometry(0.24, 10, 10));
+    const beaconGeo = this.trackGeo(new THREE.SphereGeometry(0.22, 8, 8));
     const beacon = new THREE.Mesh(beaconGeo, beaconMat);
     beacon.position.set(0, 2.75, 0);
     activeGroup.add(beacon);
+
+    // Diegetic world-space progress & hopper gauge mounted above unlocked machine
+    const gauge = this.createMachineGauge(id);
+    if (gauge) {
+      activeGroup.add(gauge.sprite);
+    }
 
     root.add(activeGroup);
     this.group.add(root);
@@ -334,8 +488,8 @@ export class FacilitiesManager {
       activeGroup,
       animatedPart,
       beaconMat,
-      ringMat,
       baseAnimY,
+      gauge,
     });
   }
 
@@ -344,21 +498,6 @@ export class FacilitiesManager {
     const root = new THREE.Group();
     root.position.set(zone.x, 0, zone.z);
     root.name = 'pad_pos_bot_preview';
-
-    const ringGeo = this.trackGeo(new THREE.RingGeometry(zone.radius - 0.25, zone.radius, 28));
-    ringGeo.rotateX(-Math.PI / 2);
-    const ringMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#facc15',
-        emissive: '#ca8a04',
-        emissiveIntensity: 0.25,
-        roughness: 0.5,
-        side: THREE.DoubleSide,
-      }),
-    );
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.position.y = 0.03;
-    root.add(ring);
 
     const slabGeo = this.trackGeo(new THREE.BoxGeometry(2.8, 0.18, 2.2));
     const slabMat = this.trackMat(
@@ -396,7 +535,8 @@ export class FacilitiesManager {
   }
 
   /**
-   * Synchronizes locked/unlocked machine visuals & live processing animations (zero allocations).
+   * Synchronizes Tempat Singgah, locked/unlocked machine visuals, live world-space gauges,
+   * and processing animations (zero per-frame heap allocations).
    */
   public syncFacilities(state: GameState, dt: number): void {
     this.elapsed += dt;
@@ -404,9 +544,9 @@ export class FacilitiesManager {
     if (this.scalePanPivot) {
       this.scalePanPivot.rotation.z = Math.sin(this.elapsed * 2.1) * 0.07;
     }
-    if (this.lapakRingMat) {
-      this.lapakRingMat.emissiveIntensity = 0.35 + Math.sin(this.elapsed * 2.6) * 0.15;
-    }
+
+    // Sync Tempat Singgah / Pos Alat physical racks & signboards
+    this.toolHub.sync(state);
 
     for (let i = 0; i < MACHINE_IDS.length; i++) {
       const id = MACHINE_IDS[i];
@@ -419,19 +559,16 @@ export class FacilitiesManager {
       rig.activeGroup.visible = unlocked;
 
       if (!unlocked) {
-        rig.ringMat.emissiveIntensity = 0.12;
         continue;
       }
 
-      const busy = mState.queue.length > 0;
+      const queueLen = mState.queue.length;
+      const busy = queueLen > 0;
       const speed = busy ? 4.5 + mState.level * 0.7 : 0.7;
 
       rig.beaconMat.emissiveIntensity = busy
         ? 0.9 + Math.sin(this.elapsed * 8.0) * 0.5
         : 0.18;
-      rig.ringMat.emissiveIntensity = busy
-        ? 0.55 + Math.sin(this.elapsed * 4.5) * 0.25
-        : 0.22;
 
       if (id === 'washer') {
         rig.animatedPart.rotation.z += dt * speed;
@@ -443,19 +580,47 @@ export class FacilitiesManager {
       } else if (id === 'thrift') {
         rig.animatedPart.rotation.y = Math.sin(this.elapsed * speed * 0.6) * (busy ? 0.28 : 0.06);
       } else {
-        // press_rdf
         rig.animatedPart.position.y =
           rig.baseAnimY + Math.sin(this.elapsed * speed * 1.2) * (busy ? 0.32 : 0.04);
+      }
+
+      // Update diegetic world-space gauge (throttled to ~5% progress buckets so canvas rarely redraws)
+      if (rig.gauge) {
+        const hopperCap = getMachineHopperCapacity(id, mState.level);
+        let progress = 0;
+        if (busy) {
+          const head = mState.queue[0];
+          progress = head.totalSec > 0 ? 1 - head.remainingSec / head.totalSec : 1;
+        }
+        const bucket = Math.round(Math.max(0, Math.min(1, progress)) * 20);
+        const modeStr = mState.mode ?? '';
+        const key = `${mState.level}|${queueLen}|${hopperCap}|${bucket}|${modeStr}`;
+        if (key !== rig.gauge.lastKey) {
+          rig.gauge.lastKey = key;
+          this.redrawMachineGauge(
+            rig.gauge,
+            id,
+            mState.level,
+            queueLen,
+            hopperCap,
+            progress,
+            mState.mode,
+          );
+        }
       }
     }
   }
 
   public dispose(): void {
+    this.toolHub.dispose();
     for (const g of this.geometries) {
       g.dispose();
     }
     for (const m of this.materials) {
       m.dispose();
+    }
+    for (const t of this.texturesToDispose) {
+      t.dispose();
     }
   }
 }

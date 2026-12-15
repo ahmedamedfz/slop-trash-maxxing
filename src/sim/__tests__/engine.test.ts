@@ -22,21 +22,24 @@ function withTrashNode(state: GameState, uid: string, itemId: string): GameState
 }
 
 describe('engine', () => {
-  it('initializes clean starter state with 65 trash nodes and front-loaded clear PET bottles', () => {
+  it('initializes clean starter state with 120 dense trash nodes mixed on TRASH_HEAPS', () => {
     const state = createInitialState(() => 0.5);
     expect(state.rupiah).toBe(0);
     expect(state.mountainRemainingKg).toBe(INITIAL_MOUNTAIN_KG);
     expect(state.player.x).toBe(0);
-    expect(state.player.z).toBe(5);
+    expect(state.player.z).toBe(4.5);
+    expect(state.player.facingYaw).toBe(0);
+    expect(state.player.dirtyFeedbackTimerSec).toBe(0);
     expect(state.truck.countdownSec).toBe(90);
     expect(state.truck.dumpTonPerArrival).toBe(8);
-    expect(state.worldTrash).toHaveLength(65);
+    expect(state.worldTrash).toHaveLength(120);
     expect(state.machines.composter.mode).toBe('compost');
 
+    // First 25 front-heap nodes mix 20% clear PET directly among locked waste
     const frontPets = state.worldTrash
-      .slice(0, 14)
+      .slice(0, 25)
       .filter((n) => n.itemId === 'plastic_pet_clear');
-    expect(frontPets).toHaveLength(14);
+    expect(frontPets).toHaveLength(5);
   });
 
   it('Review Focus 1: SELL_AT_LOAK clean_only preserves Dirty items in inventory', () => {
@@ -127,6 +130,50 @@ describe('engine', () => {
 
     const canPickAgain = dispatchAction(recovered.state, { type: 'PICK_TRASH', uid: 'shards_1' });
     expect(canPickAgain.events[0]).toMatchObject({ type: 'PICKED_TRASH', itemId: 'glass_shards' });
+  });
+
+  it('triggers minor recoil and -14 stamina hit when pressing PICK_TRASH on Sharp item with locked bag', () => {
+    let state = createInitialState();
+    // bag_metal_glass is Lv.0 (locked) and cutproof_gloves is Lv.0
+    state = withTrashNode(state, 'locked_iron', 'metal_iron');
+
+    const res = dispatchAction(state, { type: 'PICK_TRASH', uid: 'locked_iron' });
+    expect(res.events).toEqual([
+      { type: 'PICKUP_REJECTED', reason: 'BAG_LOCKED', itemId: 'metal_iron' },
+    ]);
+    expect(res.state.inventory.metal_iron).toBeUndefined();
+    expect(res.state.worldTrash.some((n) => n.uid === 'locked_iron')).toBe(true);
+    expect(res.state.player.stamina).toBe(86);
+    expect(res.state.player.recoilTimerSec).toBeGreaterThan(0);
+  });
+
+  it('sets dirtyFeedbackTimerSec > 0 on Dirty pickup without rubber gloves and decays in stepSimulation', () => {
+    let state = createInitialState();
+    state = {
+      ...state,
+      bags: { ...state.bags, bag_plastic: 1 },
+    };
+    state = withTrashNode(state, 'dirty_pet_1', 'plastic_pet_dirty');
+
+    const picked = dispatchAction(state, { type: 'PICK_TRASH', uid: 'dirty_pet_1' });
+    expect(picked.state.player.dirtyFeedbackTimerSec).toBeCloseTo(2.5, 5);
+
+    const mid = stepSimulation(picked.state, 1.0);
+    expect(mid.state.player.dirtyFeedbackTimerSec).toBeCloseTo(1.5, 5);
+
+    const done = stepSimulation(mid.state, 2.0);
+    expect(done.state.player.dirtyFeedbackTimerSec).toBe(0);
+
+    // With rubber_gloves, dirtyFeedbackTimerSec is not triggered
+    let gloved = createInitialState();
+    gloved = {
+      ...gloved,
+      bags: { ...gloved.bags, bag_plastic: 1 },
+      tools: { ...gloved.tools, rubber_gloves: 1 },
+    };
+    gloved = withTrashNode(gloved, 'dirty_pet_2', 'plastic_pet_dirty');
+    const glovedPick = dispatchAction(gloved, { type: 'PICK_TRASH', uid: 'dirty_pet_2' });
+    expect(glovedPick.state.player.dirtyFeedbackTimerSec).toBe(0);
   });
 
   describe('Review Focus 4: Washer auto-chain vs fallback auto-sell', () => {
@@ -305,13 +352,13 @@ describe('engine', () => {
     expect(offline).toEqual({ earnedRp: 0, clearedKg: 0, cappedSec: 4 * 3600 });
   });
 
-  it('replenishes world trash gently when active nodes drop below 35', () => {
+  it('replenishes world trash up to 110 when active nodes drop below 75', () => {
     const state = createInitialState();
     const depleted: GameState = {
       ...state,
-      worldTrash: state.worldTrash.slice(0, 20),
+      worldTrash: state.worldTrash.slice(0, 60),
     };
     const stepped = stepSimulation(depleted, 0.5);
-    expect(stepped.state.worldTrash.length).toBeGreaterThanOrEqual(35);
+    expect(stepped.state.worldTrash.length).toBe(110);
   });
 });

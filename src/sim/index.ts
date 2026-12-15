@@ -1,4 +1,5 @@
 export * from './types';
+export * from './heapLayout';
 export * from './config/wasteCatalog';
 export * from './config/machines';
 export * from './config/upgrades';

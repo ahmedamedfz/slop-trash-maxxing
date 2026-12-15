@@ -38,14 +38,33 @@ export type QualityPreset = 'low' | 'medium' | 'high';
 
 export type Language = 'id' | 'en';
 
+export type ToolRackId = 'rack_bags' | 'rack_ppe' | 'rack_tools' | 'rack_carts';
+
 export type PadId =
   | 'lapak_loak'
+  | 'rack_bags'
+  | 'rack_ppe'
+  | 'rack_tools'
+  | 'rack_carts'
   | 'washer'
   | 'composter'
   | 'crusher'
   | 'thrift'
   | 'press_rdf'
   | 'pos_bot_preview';
+
+export type HazardWarning = 'sharp' | 'dirty' | 'toxic' | null;
+
+export interface NearbyTrashCandidate {
+  node: WorldTrashNode;
+  item: WasteItemDef;
+  distance: number;
+  canPick: boolean;
+  blockReason?: PickupRejectReason;
+  hazardWarning: HazardWarning;
+  /** True when elevated by Sorting Hook Pro or Hand Magnet QoL. */
+  prioritized: boolean;
+}
 
 export interface ProcessingRecipe {
   machineId: MachineId;
@@ -126,12 +145,16 @@ export interface ActionBatchEntry {
 export interface PlayerState {
   x: number;
   z: number;
+  /** Character facing yaw in radians (0 = facing -Z toward the trash mountain). */
+  facingYaw?: number;
   targetX: number | null;
   targetZ: number | null;
   stamina: number;
   maxStamina: number;
   exhaustedTimerSec: number;
   recoilTimerSec: number;
+  /** > 0 briefly after touching Dirty waste without rubber gloves (Meta UI). */
+  dirtyFeedbackTimerSec?: number;
 }
 
 export interface TruckState {
@@ -211,13 +234,20 @@ export interface ZoneLayout {
 }
 
 export const WORLD_ZONES: Record<PadId, ZoneLayout> = {
-  lapak_loak: { id: 'lapak_loak', x: -11, z: 9, radius: 3.4 },
-  washer: { id: 'washer', x: 9, z: 4, radius: 2.8 },
-  composter: { id: 'composter', x: 14, z: 4, radius: 2.8 },
-  crusher: { id: 'crusher', x: 9, z: 10, radius: 2.8 },
-  thrift: { id: 'thrift', x: 14, z: 10, radius: 2.8 },
-  press_rdf: { id: 'press_rdf', x: 11.5, z: 15.5, radius: 3.0 },
-  pos_bot_preview: { id: 'pos_bot_preview', x: -3, z: 15, radius: 2.8 },
+  lapak_loak: { id: 'lapak_loak', x: -11.5, z: 8.5, radius: 3.3 },
+  // Tempat Singgah / Pos Alat (Diegetic Upgrade Hub — 4 physical racks/bays near Lapak Loak)
+  rack_bags: { id: 'rack_bags', x: -5.5, z: 10.5, radius: 2.2 },
+  rack_ppe: { id: 'rack_ppe', x: -2.0, z: 10.5, radius: 2.2 },
+  rack_tools: { id: 'rack_tools', x: 1.5, z: 10.5, radius: 2.2 },
+  rack_carts: { id: 'rack_carts', x: 5.0, z: 10.5, radius: 2.4 },
+  // Tier 2 Value-Add Machines (East)
+  washer: { id: 'washer', x: 10.5, z: 3.5, radius: 2.8 },
+  composter: { id: 'composter', x: 15.5, z: 3.5, radius: 2.8 },
+  crusher: { id: 'crusher', x: 10.5, z: 9.5, radius: 2.8 },
+  thrift: { id: 'thrift', x: 15.5, z: 9.5, radius: 2.8 },
+  press_rdf: { id: 'press_rdf', x: 13.0, z: 15.0, radius: 3.0 },
+  // Tier 2.5 Preview
+  pos_bot_preview: { id: 'pos_bot_preview', x: -9.0, z: 15.5, radius: 2.8 },
 };
 
 export const INITIAL_MOUNTAIN_KG = 55_000_000_000; // 55,000,000 tons

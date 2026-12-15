@@ -1,4 +1,10 @@
-import type { PickupRejectReason, QualityPreset, WasteGroup, WasteTag } from '../sim/types';
+import type {
+  PickupRejectReason,
+  QualityPreset,
+  ToolRackId,
+  WasteGroup,
+  WasteTag,
+} from '../sim/types';
 
 export interface Translations {
   // General & App
@@ -36,6 +42,21 @@ export interface Translations {
 
   // Quality presets
   quality: Record<QualityPreset, string>;
+  qualityShort: Record<QualityPreset, string>;
+
+  // Compact HUD & Spatial / Diegetic / Meta UI
+  compactClearedShort: string;
+  compactMountainShort: string;
+  pickupScrollHint: string;
+  nearFullBagBadge: string;
+  rackHubBadge: string;
+  rackTitles: Record<ToolRackId, string>;
+  rackScrollHint: string;
+  rackBareHandCap: string;
+  machineUpgradeShort: string;
+  metaSharpWarning: string;
+  metaDirtyWarning: string;
+  metaExhaustedWarning: string;
 
   // Bag Bar
   bareHandsTitle: string;
@@ -154,6 +175,29 @@ export const id: Translations = {
     medium: 'Sedang',
     high: 'Tinggi',
   },
+  qualityShort: {
+    low: 'L',
+    medium: 'M',
+    high: 'H',
+  },
+
+  compactClearedShort: 'Olah',
+  compactMountainShort: 'Gunung',
+  pickupScrollHint: 'Scroll / ↑↓ pilih · [F] pungut',
+  nearFullBagBadge: 'Tas Hampir Penuh!',
+  rackHubBadge: 'Tempat Singgah · Pos Alat',
+  rackTitles: {
+    rack_bags: 'Rak 5 Tas Kelompok',
+    rack_ppe: 'Rak APD & Pelindung',
+    rack_tools: 'Meja Alat Sortir',
+    rack_carts: 'Parkiran Gerobak',
+  },
+  rackScrollHint: 'Scroll / ↑↓ pilih · [F] beli/upgrade',
+  rackBareHandCap: 'Tangan: 1',
+  machineUpgradeShort: 'Upgrade',
+  metaSharpWarning: 'Terkena benda tajam!',
+  metaDirtyWarning: 'Kotor tanpa sarung tangan',
+  metaExhaustedWarning: 'Kelelahan — pulihkan stamina',
 
   bareHandsTitle: 'Tangan Kosong',
   bareHandsHint: 'Cuma muat 1 Botol PET',
@@ -183,10 +227,10 @@ export const id: Translations = {
   },
 
   rejectReasons: {
-    BAG_LOCKED: 'Tas kelompok ini belum dibuka! Beli dulu di Toko Upgrade.',
+    BAG_LOCKED: 'Tas kelompok ini belum dibuka! Beli di Rak Tas (Tempat Singgah).',
     BAG_FULL: 'Tas kelompok ini sudah penuh! Setor ke Lapak Loak atau Mesin.',
-    BARE_HANDS_ONLY_PET: 'Tangan kosong cuma bisa ambil 1 Botol PET Bening! Beli Karung Plastik dulu.',
-    SHARP_INJURY: 'Aduh kena beling/paku karatan! Beli Sarung Tangan Anti-Sayat dulu!',
+    BARE_HANDS_ONLY_PET: 'Tangan kosong cuma muat 1 Botol PET Bening! Beli Karung Plastik di Tempat Singgah.',
+    SHARP_INJURY: 'Aduh kena beling/paku karatan! Beli Sarung Tangan Anti-Sayat di Rak APD!',
     TOXIC_BLOCKED: 'Limbah B3 beracun! Butuh Kontainer B3 & APD di Fase 1.5.',
     EXHAUSTED: 'Napas ngos-ngosan! Tunggu sebentar biar stamina pulih.',
     ITEM_NOT_FOUND: 'Sampah sudah keburu diambil.',

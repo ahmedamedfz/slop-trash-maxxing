@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getHeapSurfaceY } from '../sim/heapLayout';
 import { WORLD_ZONES, type GameState, type PadId, type QualityPreset } from '../sim/types';
 import { FacilitiesManager } from './facilities';
 import { BantarGebangMountain } from './mountain';
@@ -8,10 +9,17 @@ import { TrashInstanceManager } from './trashInstances';
 import { OrangeGarbageTruck } from './truck';
 
 export interface GameSceneCallbacks {
-  onRequestPickTrash: (uid: string) => void;
+  /** Kept optional for backwards compatibility; walk-over auto-pickup is strictly disabled. */
+  onRequestPickTrash?: (uid: string) => void;
   onPlayerMove: (x: number, z: number) => void;
   onActivePadChange: (padId: PadId | null) => void;
   onInspectDepthTeaser: () => void;
+}
+
+export interface PlayerScreenAnchor {
+  x: number;
+  y: number;
+  visible: boolean;
 }
 
 const PAD_IDS = Object.keys(WORLD_ZONES) as PadId[];
@@ -19,17 +27,17 @@ const PAD_IDS = Object.keys(WORLD_ZONES) as PadId[];
 // Playable yard bounds
 const MIN_X = -18.0;
 const MAX_X = 18.0;
-const MIN_Z = -8.8;
+const MIN_Z = -9.6;
 const MAX_Z = 19.5;
 
-// Camera defaults & limits
-const DEFAULT_CAM_DIST = 19;
-const MIN_CAM_DIST = 8;
-const MAX_CAM_DIST = 38;
-const DEFAULT_CAM_YAW = 0.0;
-const DEFAULT_CAM_PITCH = 0.68; // ~39 deg
-const MIN_CAM_PITCH = (20 * Math.PI) / 180;
-const MAX_CAM_PITCH = (75 * Math.PI) / 180;
+// Locked Third-Person Chase Camera defaults & limits
+const DEFAULT_CAM_DIST = 9.5;
+const MIN_CAM_DIST = 6.5;
+const MAX_CAM_DIST = 14.0;
+const DEFAULT_CAM_YAW = 0.0; // Camera behind character (+Z) looking north (-Z) toward Bantar Gebang
+const DEFAULT_CAM_PITCH = (26 * Math.PI) / 180;
+const MIN_CAM_PITCH = (18 * Math.PI) / 180;
+const MAX_CAM_PITCH = (48 * Math.PI) / 180;
 
 // Pooled particle burst system (1 InstancedMesh = 1 draw call, zero per-frame allocations)
 const MAX_PARTICLES = 96;
@@ -53,6 +61,7 @@ const _raycaster = new THREE.Raycaster();
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const _hitPoint = new THREE.Vector3();
 const _camDesiredTarget = new THREE.Vector3();
+const _anchorVec = new THREE.Vector3();
 const _pPos = new THREE.Vector3();
 const _pQuat = new THREE.Quaternion();
 const _pScale = new THREE.Vector3();
@@ -87,22 +96,21 @@ export class GameScene {
   private readonly particles: ParticleSlot[] = [];
   private particleCursor = 0;
 
-  // Camera orbit/follow state
+  // Locked third-person chase camera state
   private camYaw = DEFAULT_CAM_YAW;
   private camPitch = DEFAULT_CAM_PITCH;
   private camDist = DEFAULT_CAM_DIST;
-  private readonly camTarget = new THREE.Vector3(0, 0.9, 6);
+  private readonly camTarget = new THREE.Vector3(0, 1.35, 6);
+  private wheelCapturedByUi = false;
 
   // Player locomotion state
   private playerX = 0;
   private playerZ = 6;
   private targetX: number | null = null;
   private targetZ: number | null = null;
-  private pendingPickUid: string | null = null;
   private lastReportedX = 0;
   private lastReportedZ = 6;
   private moveReportAccum = 0;
-  private autoPickCooldown = 0;
   private activePadId: PadId | null = null;
 
   // Input state
@@ -151,14 +159,14 @@ export class GameScene {
     // Scene & vibrant sunlit tropical atmosphere
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#9ad4f5');
-    this.scene.fog = new THREE.Fog('#c8e6f7', 44, 130);
+    this.scene.fog = new THREE.Fog('#c8e6f7', 42, 128);
 
     // Camera
     const aspect = Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(46, aspect, 0.5, 220);
+    this.camera = new THREE.PerspectiveCamera(48, aspect, 0.4, 220);
 
     // Sunlit tropical lighting
-    const hemi = new THREE.HemisphereLight('#87CEEB', '#A67B5B', 0.92);
+    const hemi = new THREE.HemisphereLight('#87CEEB', '#A67B5B', 0.94);
     this.scene.add(hemi);
 
     this.sunLight = new THREE.DirectionalLight('#FFF3D6', 2.25);
@@ -197,14 +205,16 @@ export class GameScene {
     this.scene.add(this.truck.group);
 
     this.playerMesh = new PlayerCharacterMesh();
-    this.playerMesh.group.position.set(this.playerX, 0, this.playerZ);
+    const initY = getHeapSurfaceY(this.playerX, this.playerZ);
+    this.playerMesh.group.position.set(this.playerX, initY, this.playerZ);
     this.scene.add(this.playerMesh.group);
 
     // Pooled particle burst InstancedMesh
     this.particleMesh = this.buildParticlePool();
     this.scene.add(this.particleMesh);
 
-    // Position camera initially
+    // Position camera initially behind character facing the Bantar Gebang mountain
+    this.camTarget.set(this.playerX, initY + 1.35, this.playerZ);
     this.updateCameraTransform();
 
     // Bind events & resize observer
@@ -293,7 +303,7 @@ export class GameScene {
     this.scene.add(palmTrunks);
     this.scene.add(palmCrowns);
 
-    // Click-to-move destination ring marker
+    // Click/tap-to-move destination ring marker
     const markerGeo = new THREE.RingGeometry(0.32, 0.48, 20);
     markerGeo.rotateX(-Math.PI / 2);
     const markerMat = new THREE.MeshBasicMaterial({
@@ -305,7 +315,7 @@ export class GameScene {
     this.envGeometries.push(markerGeo);
     this.envMaterials.push(markerMat);
     const moveMarker = new THREE.Mesh(markerGeo, markerMat);
-    moveMarker.position.y = 0.05;
+    moveMarker.position.y = 0.06;
     moveMarker.visible = false;
     this.scene.add(moveMarker);
 
@@ -351,15 +361,51 @@ export class GameScene {
       this.playerZ = state.player.z;
       this.lastReportedX = this.playerX;
       this.lastReportedZ = this.playerZ;
-      this.camTarget.set(this.playerX, 0.9, this.playerZ);
+      const py = getHeapSurfaceY(this.playerX, this.playerZ);
+      this.camTarget.set(this.playerX, py + 1.35, this.playerZ);
     }
 
     this.mountain.updateDeformation(state.totalClearedKg);
     this.trashManager.syncTrash(state.worldTrash, this.elapsedSec);
   }
 
+  /**
+   * Projects character torso/shoulder into viewport pixel coordinates (0..width, 0..height)
+   * for anchoring Genshin-style Spatial UI (Stamina Arc & [F] proximity list).
+   */
+  public getPlayerScreenAnchor(): PlayerScreenAnchor {
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    if (w <= 0 || h <= 0) {
+      return { x: 0, y: 0, visible: false };
+    }
+
+    const playerY = getHeapSurfaceY(this.playerX, this.playerZ);
+    _anchorVec.set(this.playerX, playerY + 1.55, this.playerZ);
+    _anchorVec.project(this.camera);
+
+    const inFront = _anchorVec.z >= -1 && _anchorVec.z <= 1;
+    const x = (_anchorVec.x * 0.5 + 0.5) * w;
+    const y = (-_anchorVec.y * 0.5 + 0.5) * h;
+    const visible = inFront && x >= -80 && x <= w + 80 && y >= -80 && y <= h + 80;
+
+    return { x, y, visible };
+  }
+
+  /** Highlights the item currently selected in the player's [F] scroll list in 3D. */
+  public setHighlightedTrashUid(uid: string | null): void {
+    this.trashManager.setHighlightedUid(uid);
+  }
+
+  /** When true, plain mouse wheel scrolls the [F] UI list instead of zooming the camera. */
+  public setWheelCapturedByUi(captured: boolean): void {
+    this.wheelCapturedByUi = captured;
+  }
+
   public setQuality(preset: QualityPreset): void {
     const dpr = window.devicePixelRatio || 1;
+    this.mountain.setQuality(preset);
+
     if (preset === 'low') {
       this.renderer.setPixelRatio(Math.min(dpr, 1));
       this.renderer.shadowMap.enabled = false;
@@ -398,11 +444,12 @@ export class GameScene {
   }
 
   /**
-   * Spawns a pooled particle burst at (x, z) with zero heap allocations.
+   * Spawns a pooled particle burst at (x, z) on the mound surface with zero heap allocations.
    */
   public triggerPickupBurst(x: number, z: number, colorHex: string): void {
     this.playerMesh.triggerPickupBob();
     _pColor.set(colorHex);
+    const baseY = getHeapSurfaceY(x, z) + 0.35;
 
     const count = 10;
     for (let i = 0; i < count; i++) {
@@ -417,7 +464,7 @@ export class GameScene {
       slot.life = 0;
       slot.maxLife = 0.45 + ((idx * 13) % 7) * 0.04;
       slot.x = x;
-      slot.y = 0.35;
+      slot.y = baseY;
       slot.z = z;
       slot.vx = Math.cos(angle) * speed;
       slot.vy = 2.6 + ((idx * 19) % 8) * 0.28;
@@ -456,20 +503,18 @@ export class GameScene {
     this.mountain.update(this.elapsedSec);
 
     if (this.latestState) {
+      const playerY = getHeapSurfaceY(this.playerX, this.playerZ);
       this.trashManager.syncTrash(this.latestState.worldTrash, this.elapsedSec);
       this.facilities.syncFacilities(this.latestState, dt);
       this.truck.update(this.latestState.truck, this.handleTruckDumpBurst);
-      this.playerMesh.update(this.latestState, this.playerX, this.playerZ, dt);
+      this.playerMesh.update(this.latestState, this.playerX, this.playerZ, dt, playerY);
     }
   }
 
   private updatePlayerMovement(dt: number): void {
     const state = this.latestState;
-    if (this.autoPickCooldown > 0) {
-      this.autoPickCooldown = Math.max(0, this.autoPickCooldown - dt);
-    }
 
-    // Calculate speed with gear modifiers and exhaustion slowdown
+    // Calculate speed with gear modifiers, dirty drag, and exhaustion slowdown
     let speed = 7.2;
     if (state) {
       if (state.tools.safety_boots > 0 || state.tools.apd_full > 0) {
@@ -480,22 +525,27 @@ export class GameScene {
       }
       if (state.player.exhaustedTimerSec > 0) {
         speed *= 0.35;
+      } else if ((state.player.dirtyFeedbackTimerSec ?? 0) > 0) {
+        speed *= 0.72;
       }
     }
 
-    // Keyboard WASD / Arrow input relative to camera yaw
+    // Keyboard WASD (plus Arrow keys when not scrolling the [F] UI list) relative to chase camera yaw
     let inputForward = 0;
     let inputRight = 0;
-    if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) inputForward += 1;
-    if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) inputForward -= 1;
+    if (this.keysDown.has('KeyW') || (!this.wheelCapturedByUi && this.keysDown.has('ArrowUp'))) {
+      inputForward += 1;
+    }
+    if (this.keysDown.has('KeyS') || (!this.wheelCapturedByUi && this.keysDown.has('ArrowDown'))) {
+      inputForward -= 1;
+    }
     if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) inputRight += 1;
     if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) inputRight -= 1;
 
     if (inputForward !== 0 || inputRight !== 0) {
-      // Cancel click-to-move when user drives with keyboard
+      // Cancel tap-to-move when user drives with keyboard
       this.targetX = null;
       this.targetZ = null;
-      this.pendingPickUid = null;
       this.moveMarker.visible = false;
 
       const len = Math.hypot(inputForward, inputRight);
@@ -509,40 +559,13 @@ export class GameScene {
 
       this.playerX = Math.max(MIN_X, Math.min(MAX_X, this.playerX + vx * dt));
       this.playerZ = Math.max(MIN_Z, Math.min(MAX_Z, this.playerZ + vz * dt));
-
-      // Contact auto-pickup while walking with WASD/Arrows
-      if (state && this.autoPickCooldown <= 0) {
-        const contactReach =
-          state.tools.sorting_hook > 0 || state.tools.hand_magnet > 0 ? 1.85 : 1.25;
-        const reachSq = contactReach * contactReach;
-        const trash = state.worldTrash;
-        for (let i = 0; i < trash.length; i++) {
-          const node = trash[i];
-          const tdx = node.x - this.playerX;
-          const tdz = node.z - this.playerZ;
-          if (tdx * tdx + tdz * tdz <= reachSq) {
-            this.autoPickCooldown = 0.35;
-            this.callbacks.onRequestPickTrash(node.uid);
-            break;
-          }
-        }
-      }
+      // NOTE: Walk-over auto-pickup is intentionally DISABLED! Picking is strictly manual via [F] / UI.
     } else if (this.targetX !== null && this.targetZ !== null) {
       const dx = this.targetX - this.playerX;
       const dz = this.targetZ - this.playerZ;
       const dist = Math.hypot(dx, dz);
 
-      const pickReach =
-        state && (state.tools.sorting_hook > 0 || state.tools.hand_magnet > 0) ? 2.1 : 1.45;
-
-      if (this.pendingPickUid && dist <= pickReach) {
-        const uid = this.pendingPickUid;
-        this.pendingPickUid = null;
-        this.targetX = null;
-        this.targetZ = null;
-        this.moveMarker.visible = false;
-        this.callbacks.onRequestPickTrash(uid);
-      } else if (dist <= 0.2) {
+      if (dist <= 0.22) {
         this.playerX = this.targetX;
         this.playerZ = this.targetZ;
         this.targetX = null;
@@ -552,6 +575,15 @@ export class GameScene {
         const step = Math.min(dist, speed * dt);
         this.playerX = Math.max(MIN_X, Math.min(MAX_X, this.playerX + (dx / dist) * step));
         this.playerZ = Math.max(MIN_Z, Math.min(MAX_Z, this.playerZ + (dz / dist) * step));
+
+        // Gently swing chase camera behind character during tap-to-move (when not manually dragging)
+        if (!this.isOrbitDragging) {
+          const desiredCamYaw = Math.atan2(-dx, -dz);
+          let diff = desiredCamYaw - this.camYaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          this.camYaw += diff * Math.min(1, dt * 1.8);
+        }
       }
     }
 
@@ -563,27 +595,29 @@ export class GameScene {
 
     // Throttled position sync back to simulation
     this.moveReportAccum += dt;
-    if (this.moveReportAccum >= 0.1) {
+    if (this.moveReportAccum >= 0.08) {
       this.moveReportAccum = 0;
       const movedSq =
         (this.playerX - this.lastReportedX) ** 2 + (this.playerZ - this.lastReportedZ) ** 2;
-      if (movedSq > 0.02) {
+      if (movedSq > 0.015) {
         this.lastReportedX = this.playerX;
         this.lastReportedZ = this.playerZ;
         this.callbacks.onPlayerMove(this.playerX, this.playerZ);
       }
     }
 
-    // Check facility pad proximity
+    // Check facility / Tempat Singgah rack pad proximity
     let foundPad: PadId | null = null;
+    let bestDistSq = Infinity;
     for (let i = 0; i < PAD_IDS.length; i++) {
       const id = PAD_IDS[i];
       const zone = WORLD_ZONES[id];
       const dx = this.playerX - zone.x;
       const dz = this.playerZ - zone.z;
-      if (dx * dx + dz * dz <= zone.radius * zone.radius) {
+      const distSq = dx * dx + dz * dz;
+      if (distSq <= zone.radius * zone.radius && distSq < bestDistSq) {
+        bestDistSq = distSq;
         foundPad = id;
-        break;
       }
     }
 
@@ -594,8 +628,9 @@ export class GameScene {
   }
 
   private updateCameraFollow(dt: number): void {
-    _camDesiredTarget.set(this.playerX, 0.9, this.playerZ);
-    const lerpAlpha = 1 - Math.exp(-dt * 6.5);
+    const playerY = getHeapSurfaceY(this.playerX, this.playerZ);
+    _camDesiredTarget.set(this.playerX, playerY + 1.35, this.playerZ);
+    const lerpAlpha = 1 - Math.exp(-dt * 8.5);
     this.camTarget.lerp(_camDesiredTarget, lerpAlpha);
     this.updateCameraTransform();
   }
@@ -664,35 +699,24 @@ export class GameScene {
       return;
     }
 
-    // 2. Check clickable trash instances
-    const hitUid = this.trashManager.raycastTrash(_raycaster);
-    if (hitUid && this.latestState) {
-      const node = this.latestState.worldTrash.find((n) => n.uid === hitUid);
-      if (node) {
-        const dist = Math.hypot(node.x - this.playerX, node.z - this.playerZ);
-        const reach =
-          this.latestState.tools.sorting_hook > 0 || this.latestState.tools.hand_magnet > 0
-            ? 2.1
-            : 1.45;
-        if (dist <= reach) {
-          this.callbacks.onRequestPickTrash(hitUid);
-        } else {
-          this.pendingPickUid = hitUid;
-          this.targetX = Math.max(MIN_X, Math.min(MAX_X, node.x));
-          this.targetZ = Math.max(MIN_Z, Math.min(MAX_Z, node.z));
-          this.moveMarker.position.set(this.targetX, 0.05, this.targetZ);
-          this.moveMarker.visible = true;
-        }
-        return;
-      }
+    // 2. Raycast foreground trash heaps first so tapping a mound walks accurately onto it
+    const heapHits = _raycaster.intersectObject(this.mountain.heapMesh, false);
+    if (heapHits.length > 0) {
+      const pt = heapHits[0].point;
+      this.targetX = Math.max(MIN_X, Math.min(MAX_X, pt.x));
+      this.targetZ = Math.max(MIN_Z, Math.min(MAX_Z, pt.z));
+      const markerY = getHeapSurfaceY(this.targetX, this.targetZ) + 0.08;
+      this.moveMarker.position.set(this.targetX, markerY, this.targetZ);
+      this.moveMarker.visible = true;
+      return;
     }
 
-    // 3. Fallback: intersect ground plane to walk there
+    // 3. Fallback: intersect flat yard ground plane to walk there (mobile & click-to-move)
     if (_raycaster.ray.intersectPlane(_groundPlane, _hitPoint)) {
-      this.pendingPickUid = null;
       this.targetX = Math.max(MIN_X, Math.min(MAX_X, _hitPoint.x));
       this.targetZ = Math.max(MIN_Z, Math.min(MAX_Z, _hitPoint.z));
-      this.moveMarker.position.set(this.targetX, 0.05, this.targetZ);
+      const markerY = getHeapSurfaceY(this.targetX, this.targetZ) + 0.08;
+      this.moveMarker.position.set(this.targetX, markerY, this.targetZ);
       this.moveMarker.visible = true;
     }
   }
@@ -727,7 +751,7 @@ export class GameScene {
       const pts = Array.from(this.activePointers.values());
       const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
       if (this.lastPinchDist > 0) {
-        const delta = (this.lastPinchDist - dist) * 0.06;
+        const delta = (this.lastPinchDist - dist) * 0.04;
         this.camDist = Math.max(MIN_CAM_DIST, Math.min(MAX_CAM_DIST, this.camDist + delta));
       }
       this.lastPinchDist = dist;
@@ -743,7 +767,7 @@ export class GameScene {
       this.camYaw -= dx * 0.0065;
       this.camPitch = Math.max(
         MIN_CAM_PITCH,
-        Math.min(MAX_CAM_PITCH, this.camPitch + dy * 0.0055),
+        Math.min(MAX_CAM_PITCH, this.camPitch + dy * 0.0048),
       );
     }
   };
@@ -755,7 +779,12 @@ export class GameScene {
     this.activePointers.delete(e.pointerId);
 
     if (this.activePointers.size === 0) {
-      if (!this.isOrbitDragging && this.pointerDownPos && this.pointerMovedDist <= 9 && e.button === 0) {
+      if (
+        !this.isOrbitDragging &&
+        this.pointerDownPos &&
+        this.pointerMovedDist <= 9 &&
+        e.button === 0
+      ) {
         this.handleTapOrClick(e.clientX, e.clientY);
       }
       this.pointerDownPos = null;
@@ -765,8 +794,12 @@ export class GameScene {
   };
 
   private readonly onWheel = (e: WheelEvent): void => {
+    // Plain mouse wheel is reserved for scrolling the [F] pickup list when candidates are present
+    if (this.wheelCapturedByUi && !e.shiftKey && !e.ctrlKey) {
+      return;
+    }
     e.preventDefault();
-    const delta = e.deltaY * 0.015;
+    const delta = e.deltaY * 0.012;
     this.camDist = Math.max(MIN_CAM_DIST, Math.min(MAX_CAM_DIST, this.camDist + delta));
   };
 

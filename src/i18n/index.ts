@@ -74,6 +74,17 @@ export function formatMountainTons(kg: number, lang: Language = 'id'): string {
   return `${tons.toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ${unit}`;
 }
 
+export function formatCompactMountainTons(kg: number): string {
+  const tons = kg / 1_000;
+  if (tons >= 1_000_000) {
+    return `${(tons / 1_000_000).toFixed(1)}M t`;
+  }
+  if (tons >= 1_000) {
+    return `${(tons / 1_000).toFixed(1)}K t`;
+  }
+  return `${tons.toFixed(1)} t`;
+}
+
 /**
  * Formats the absurdly tiny percentage of the 55,000,000-ton mountain cleared so far
  * (e.g. "0.00000018%").

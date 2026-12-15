@@ -7,6 +7,7 @@ import {
   evaluatePickup,
   getBagCapacity,
   getBagUsedCount,
+  getNearbyTrashItems,
   getPickupRadius,
   getPlayerMoveSpeed,
   getVehicleCapacityMultiplier,
@@ -220,6 +221,99 @@ describe('tagEngine', () => {
 
       // Toxic excluded from all machines
       expect(evaluateMachineCompatibility(ewaste, 'thrift')).toBeNull();
+    });
+  });
+
+  describe('getNearbyTrashItems (Needle in a Haystack & QoL Upgrade Synergy)', () => {
+    it('returns ALL nearby items including locked/unpickable ones sorted purely by distance at Lv.0', () => {
+      const state = createInitialState();
+      state.worldTrash = [
+        { uid: 'n_iron', itemId: 'metal_iron', x: 0.6, z: 0, rotY: 0, scale: 1 },
+        { uid: 'n_dirty', itemId: 'plastic_pet_dirty', x: 1.2, z: 0, rotY: 0, scale: 1 },
+        { uid: 'n_pet', itemId: 'plastic_pet_clear', x: 2.0, z: 0, rotY: 0, scale: 1 },
+        { uid: 'n_card', itemId: 'paper_cardboard', x: 2.5, z: 0, rotY: 0, scale: 1 },
+        { uid: 'n_toxic', itemId: 'hazmat_ewaste', x: 3.0, z: 0, rotY: 0, scale: 1 },
+        { uid: 'n_far', itemId: 'plastic_pet_clear', x: 4.5, z: 0, rotY: 0, scale: 1 },
+      ];
+
+      const nearby = getNearbyTrashItems(state, 0, 0);
+      // Base radius at Lv.0 is 3.2 -> excludes n_far (4.5), includes all 5 within 3.2
+      expect(nearby.map((c) => c.node.uid)).toEqual([
+        'n_iron',
+        'n_dirty',
+        'n_pet',
+        'n_card',
+        'n_toxic',
+      ]);
+
+      // Locked/unpickable items MUST NOT be filtered out
+      expect(nearby[0].canPick).toBe(false);
+      expect(nearby[0].blockReason).toBe('BAG_LOCKED');
+      expect(nearby[0].hazardWarning).toBe('sharp');
+      expect(nearby[0].prioritized).toBe(false);
+
+      expect(nearby[1].canPick).toBe(false);
+      expect(nearby[1].blockReason).toBe('BARE_HANDS_ONLY_PET');
+      expect(nearby[1].hazardWarning).toBe('dirty');
+      expect(nearby[1].prioritized).toBe(false);
+
+      expect(nearby[2].canPick).toBe(true);
+      expect(nearby[2].blockReason).toBeUndefined();
+      expect(nearby[2].hazardWarning).toBeNull();
+      expect(nearby[2].prioritized).toBe(false);
+
+      expect(nearby[4].canPick).toBe(false);
+      expect(nearby[4].blockReason).toBe('TOXIC_BLOCKED');
+      expect(nearby[4].hazardWarning).toBe('toxic');
+    });
+
+    it('elevates all canPick items with prioritized: true when sorting_hook >= 2', () => {
+      const state = createInitialState();
+      state.tools.sorting_hook = 2; // radius = 3.2 + 1.1 = 4.3
+      state.worldTrash = [
+        { uid: 'n_card_close', itemId: 'paper_cardboard', x: 0.5, z: 0, rotY: 0, scale: 1 },
+        { uid: 'n_pet_far', itemId: 'plastic_pet_clear', x: 3.8, z: 0, rotY: 0, scale: 1 },
+        { uid: 'n_veg_mid', itemId: 'organic_veg', x: 1.5, z: 0, rotY: 0, scale: 1 },
+        { uid: 'n_pet_mid', itemId: 'plastic_pet_clear', x: 2.2, z: 0, rotY: 0, scale: 1 },
+      ];
+
+      const nearby = getNearbyTrashItems(state, 0, 0);
+      expect(nearby.map((c) => c.node.uid)).toEqual([
+        'n_pet_mid',
+        'n_pet_far',
+        'n_card_close',
+        'n_veg_mid',
+      ]);
+      expect(nearby[0].prioritized).toBe(true);
+      expect(nearby[1].prioritized).toBe(true);
+      expect(nearby[2].prioritized).toBe(false);
+      expect(nearby[3].prioritized).toBe(false);
+    });
+
+    it('extends Metallic range and elevates pickable Metallic items when hand_magnet >= 1', () => {
+      const state = createInitialState();
+      state.bags.bag_metal_glass = 1;
+      state.tools.hand_magnet = 1; // base 3.2, Metallic 4.55
+      state.tools.cutproof_gloves = 1;
+      state.worldTrash = [
+        { uid: 'n_card_close', itemId: 'paper_cardboard', x: 0.8, z: 0, rotY: 0, scale: 1 },
+        { uid: 'n_pet_close', itemId: 'plastic_pet_clear', x: 1.0, z: 0, rotY: 0, scale: 1 },
+        { uid: 'n_can_far', itemId: 'metal_aluminum', x: 4.2, z: 0, rotY: 0, scale: 1 },
+        { uid: 'n_iron_mid', itemId: 'metal_iron', x: 2.4, z: 0, rotY: 0, scale: 1 },
+      ];
+
+      const nearby = getNearbyTrashItems(state, 0, 0);
+      expect(nearby.map((c) => c.node.uid)).toEqual([
+        'n_iron_mid',
+        'n_can_far',
+        'n_card_close',
+        'n_pet_close',
+      ]);
+      expect(nearby[0].prioritized).toBe(true);
+      expect(nearby[0].hazardWarning).toBeNull(); // cutproof_gloves clears sharp warning
+      expect(nearby[1].prioritized).toBe(true);
+      expect(nearby[2].prioritized).toBe(false);
+      expect(nearby[3].prioritized).toBe(false);
     });
   });
 });

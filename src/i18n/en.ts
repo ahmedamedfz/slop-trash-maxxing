@@ -37,6 +37,29 @@ export const en: Translations = {
     medium: 'Med',
     high: 'High',
   },
+  qualityShort: {
+    low: 'L',
+    medium: 'M',
+    high: 'H',
+  },
+
+  compactClearedShort: 'Cleared',
+  compactMountainShort: 'Landfill',
+  pickupScrollHint: 'Scroll / ↑↓ select · [F] pick',
+  nearFullBagBadge: 'Bag Almost Full!',
+  rackHubBadge: 'Tool Shelter · Gear Hub',
+  rackTitles: {
+    rack_bags: '5 Group Bags Rack',
+    rack_ppe: 'PPE & Safety Gear Rack',
+    rack_tools: 'Sorting Tools Bench',
+    rack_carts: 'Cart Parking Bay',
+  },
+  rackScrollHint: 'Scroll / ↑↓ select · [F] buy/upgrade',
+  rackBareHandCap: 'Hands: 1',
+  machineUpgradeShort: 'Upgrade',
+  metaSharpWarning: 'Cut by sharp scrap!',
+  metaDirtyWarning: 'Grimy without gloves',
+  metaExhaustedWarning: 'Exhausted — recover stamina',
 
   bareHandsTitle: 'Bare Hands',
   bareHandsHint: 'Only holds 1 PET Bottle',
@@ -66,10 +89,10 @@ export const en: Translations = {
   },
 
   rejectReasons: {
-    BAG_LOCKED: 'This waste group bag is locked! Buy it first in the Upgrade Shop.',
+    BAG_LOCKED: 'This group bag is locked! Buy it at the Bags Rack (Tool Shelter).',
     BAG_FULL: 'This group bag is full! Sell at Lapak Loak or deposit into a Machine.',
-    BARE_HANDS_ONLY_PET: 'Bare hands can only carry 1 Clear PET Bottle! Buy the Plastic Sack first.',
-    SHARP_INJURY: 'Ouch, rusty iron/glass cut! Buy Cut-Proof Gloves first!',
+    BARE_HANDS_ONLY_PET: 'Bare hands only hold 1 Clear PET Bottle! Buy the Plastic Sack at the Tool Shelter.',
+    SHARP_INJURY: 'Ouch, rusty iron/glass cut! Buy Cut-Proof Gloves at the PPE Rack!',
     TOXIC_BLOCKED: 'Toxic B3 hazard! Requires Hazmat Container & PPE in Phase 1.5.',
     EXHAUSTED: 'Out of breath! Wait a moment for stamina to recover.',
     ITEM_NOT_FOUND: 'Trash item was already picked up.',
