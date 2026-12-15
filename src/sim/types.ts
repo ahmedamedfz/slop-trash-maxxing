@@ -1,0 +1,224 @@
+export type WasteTag =
+  | 'Organic'
+  | 'Combustible'
+  | 'Recyclable'
+  | 'Reusable'
+  | 'Dirty'
+  | 'Sharp'
+  | 'Toxic'
+  | 'Metallic'
+  | 'Precious'
+  | 'Hard'
+  | 'Synthetic';
+
+export type WasteGroup = 'A' | 'B' | 'C' | 'D' | 'E';
+
+export type BagId =
+  | 'bag_organic'
+  | 'bag_paper_textile'
+  | 'bag_plastic'
+  | 'bag_metal_glass'
+  | 'bag_hazmat';
+
+export type ToolId =
+  | 'rubber_gloves'
+  | 'cutproof_gloves'
+  | 'safety_boots'
+  | 'sorting_hook'
+  | 'hand_magnet'
+  | 'handcart'
+  | 'motor_cart'
+  | 'apd_full';
+
+export type MachineId = 'washer' | 'composter' | 'crusher' | 'thrift' | 'press_rdf';
+
+export type ComposterMode = 'compost' | 'maggot';
+
+export type QualityPreset = 'low' | 'medium' | 'high';
+
+export type Language = 'id' | 'en';
+
+export type PadId =
+  | 'lapak_loak'
+  | 'washer'
+  | 'composter'
+  | 'crusher'
+  | 'thrift'
+  | 'press_rdf'
+  | 'pos_bot_preview';
+
+export interface ProcessingRecipe {
+  machineId: MachineId;
+  /** Optional sub-mode (e.g. composter 'compost' vs 'maggot'). */
+  mode?: ComposterMode;
+  outputId: string;
+  outputNameId: string;
+  outputNameEn: string;
+  /** Multiplier applied to baseRawRpPerKg * unitWeightKg. */
+  rpMultiplier: number;
+  /** Base cycle duration in seconds at machine Lv.1. */
+  durationSec: number;
+  /** Optional downstream machine auto-forwarding when unlocked (used by Washer). */
+  chainToMachineId?: MachineId;
+  /** Bonus multiplier applied when arriving washed from Washer. */
+  washedSynergyMultiplier?: number;
+}
+
+export interface WasteItemDef {
+  id: string;
+  catalogNumber: number;
+  group: WasteGroup;
+  bagId: BagId;
+  nameId: string;
+  nameEn: string;
+  tags: readonly WasteTag[];
+  unitWeightKg: number;
+  baseRawRpPerKg: number;
+  enabledInPhase1: boolean;
+  /** Visual color hex for procedural stylized-PBR rendering and UI badges. */
+  colorHex: string;
+  accentHex: string;
+  recipes: readonly ProcessingRecipe[];
+}
+
+export interface InventoryEntry {
+  itemId: string;
+  count: number;
+  /** Tracked for items cleaned in Washer or clean pickups. */
+  washedCount: number;
+}
+
+export interface MachineQueueItem {
+  itemId: string;
+  washed: boolean;
+  remainingSec: number;
+  totalSec: number;
+  recipeOutputId: string;
+  payoutRp: number;
+  chainToMachineId?: MachineId;
+}
+
+export interface MachineState {
+  id: MachineId;
+  level: number; // 0 = locked, 1..5 = active
+  mode?: ComposterMode;
+  queue: MachineQueueItem[];
+  pendingPayoutRp: number;
+  totalProcessedCount: number;
+}
+
+export interface WorldTrashNode {
+  uid: string;
+  itemId: string;
+  x: number;
+  z: number;
+  rotY: number;
+  scale: number;
+}
+
+export interface ActionBatchEntry {
+  ts: number;
+  type: SimAction['type'];
+  deltaRp: number;
+  deltaKg: number;
+}
+
+export interface PlayerState {
+  x: number;
+  z: number;
+  targetX: number | null;
+  targetZ: number | null;
+  stamina: number;
+  maxStamina: number;
+  exhaustedTimerSec: number;
+  recoilTimerSec: number;
+}
+
+export interface TruckState {
+  countdownSec: number;
+  intervalSec: number;
+  dumpTonPerArrival: number;
+  arrivalCount: number;
+  activeAnimationSec: number; // > 0 while truck is driving/tipping
+}
+
+export interface GameState {
+  saveVersion: number;
+  rupiah: number;
+  totalEarnedRp: number;
+  /** Strictly monotonic cleared weight (kg). Drives deterministic mountain recession. */
+  totalClearedKg: number;
+  /** Live TPA remaining weight in kg (~55,000,000,000 kg = 55M tons). */
+  mountainRemainingKg: number;
+  /** Rolling cleared kg over recent 60s window for Laju Net TPA calculation. */
+  recentClearedSamples: Array<{ t: number; kg: number }>;
+  elapsedSec: number;
+  /** Stubbed in Phase 1 (activates in Phase 1.5 with Group E Toxic items). */
+  environmentScore: number;
+  player: PlayerState;
+  /** Level per BagId: 0 = locked (bare hands allows 1 plastic bottle), 1..maxLevel. */
+  bags: Record<BagId, number>;
+  /** Level per ToolId: 0 = locked, 1..maxLevel. */
+  tools: Record<ToolId, number>;
+  /** Carried items grouped by itemId. */
+  inventory: Record<string, InventoryEntry>;
+  machines: Record<MachineId, MachineState>;
+  worldTrash: WorldTrashNode[];
+  truck: TruckState;
+  claimedMilestonesKg: number[];
+  /** Action delta log ready for Phase 2 Cloudflare Workers batched sync. */
+  actionBatch: ActionBatchEntry[];
+}
+
+export type SimAction =
+  | { type: 'PICK_TRASH'; uid: string }
+  | { type: 'SELL_AT_LOAK'; mode: 'clean_only' | 'all' | 'group'; group?: WasteGroup }
+  | { type: 'DEPOSIT_MACHINE'; machineId: MachineId; itemId?: string }
+  | { type: 'COLLECT_MACHINE'; machineId: MachineId }
+  | { type: 'SET_COMPOSTER_MODE'; mode: ComposterMode }
+  | { type: 'BUY_BAG_UPGRADE'; bagId: BagId }
+  | { type: 'BUY_TOOL_UPGRADE'; toolId: ToolId }
+  | { type: 'BUY_MACHINE_UPGRADE'; machineId: MachineId }
+  | { type: 'TRIGGER_TRUCK_INFLOW' }
+  | { type: 'SET_PLAYER_POS'; x: number; z: number }
+  | { type: 'RESET_SAVE' };
+
+export type SimEvent =
+  | { type: 'PICKED_TRASH'; itemId: string; uid: string; kg: number; staminaHit?: number }
+  | { type: 'PICKUP_REJECTED'; reason: PickupRejectReason; itemId: string }
+  | { type: 'SOLD_AT_LOAK'; rp: number; kg: number; dirtyPenaltyApplied: boolean; rejectedOrganicCount: number }
+  | { type: 'DEPOSITED_MACHINE'; machineId: MachineId; count: number }
+  | { type: 'MACHINE_PAYOUT'; machineId: MachineId; rp: number; outputNameId: string; outputNameEn: string }
+  | { type: 'MACHINE_CHAINED'; from: MachineId; to: MachineId; itemId: string }
+  | { type: 'UPGRADE_PURCHASED'; kind: 'bag' | 'tool' | 'machine'; id: string; level: number }
+  | { type: 'TRUCK_ARRIVED'; arrivalCount: number; tonsAdded: number }
+  | { type: 'MILESTONE_REACHED'; kg: number; factId: string };
+
+export type PickupRejectReason =
+  | 'BAG_LOCKED'
+  | 'BAG_FULL'
+  | 'BARE_HANDS_ONLY_PET'
+  | 'SHARP_INJURY'
+  | 'TOXIC_BLOCKED'
+  | 'EXHAUSTED'
+  | 'ITEM_NOT_FOUND';
+
+export interface ZoneLayout {
+  id: PadId;
+  x: number;
+  z: number;
+  radius: number;
+}
+
+export const WORLD_ZONES: Record<PadId, ZoneLayout> = {
+  lapak_loak: { id: 'lapak_loak', x: -11, z: 9, radius: 3.4 },
+  washer: { id: 'washer', x: 9, z: 4, radius: 2.8 },
+  composter: { id: 'composter', x: 14, z: 4, radius: 2.8 },
+  crusher: { id: 'crusher', x: 9, z: 10, radius: 2.8 },
+  thrift: { id: 'thrift', x: 14, z: 10, radius: 2.8 },
+  press_rdf: { id: 'press_rdf', x: 11.5, z: 15.5, radius: 3.0 },
+  pos_bot_preview: { id: 'pos_bot_preview', x: -3, z: 15, radius: 2.8 },
+};
+
+export const INITIAL_MOUNTAIN_KG = 55_000_000_000; // 55,000,000 tons
+export const SAVE_VERSION = 1;
