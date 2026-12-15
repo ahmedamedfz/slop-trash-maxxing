@@ -1,0 +1,266 @@
+import { MACHINE_DEFS } from './config/machines';
+import { BAG_DEFS } from './config/upgrades';
+import { WASTE_BY_ID } from './config/wasteCatalog';
+import type {
+  BagId,
+  ComposterMode,
+  GameState,
+  MachineId,
+  PickupRejectReason,
+  ProcessingRecipe,
+  ToolId,
+  WasteGroup,
+  WasteItemDef,
+} from './types';
+
+export interface PickupEvaluation {
+  allowed: boolean;
+  reason?: PickupRejectReason;
+  staminaCost: number;
+  triggersRecoil: boolean;
+}
+
+export interface SoldItemBreakdown {
+  itemId: string;
+  count: number;
+  rp: number;
+  kg: number;
+  dirtyPenalty: boolean;
+}
+
+export interface LapakSellEvaluation {
+  totalRp: number;
+  totalKg: number;
+  soldItems: SoldItemBreakdown[];
+  dirtyPenaltyApplied: boolean;
+  rejectedOrganicCount: number;
+}
+
+const BASE_MOVE_SPEED = 5.2;
+const EXHAUSTED_SPEED_MULTIPLIER = 0.35;
+const BASE_PICKUP_RADIUS = 2.1;
+const DIRTY_SELL_MULTIPLIER = 0.4; // -60% penalty for unwashed Dirty items
+
+export function getVehicleCapacityMultiplier(tools: Record<ToolId, number>): number {
+  if ((tools.motor_cart ?? 0) >= 1) return 5;
+  if ((tools.handcart ?? 0) >= 1) return 2.5;
+  return 1;
+}
+
+export function getBagCapacity(state: GameState, bagId: BagId): number {
+  const level = state.bags[bagId] ?? 0;
+  if (level <= 0) {
+    return bagId === 'bag_plastic' ? 1 : 0;
+  }
+  const def = BAG_DEFS[bagId];
+  const idx = Math.min(level - 1, def.capacitiesByLevel.length - 1);
+  return Math.floor(def.capacitiesByLevel[idx] * getVehicleCapacityMultiplier(state.tools));
+}
+
+export function getBagUsedCount(state: GameState, bagId: BagId): number {
+  let used = 0;
+  for (const entry of Object.values(state.inventory)) {
+    if (entry.count <= 0) continue;
+    const item = WASTE_BY_ID[entry.itemId];
+    if (item && item.bagId === bagId) {
+      used += entry.count;
+    }
+  }
+  return used;
+}
+
+export function getPlayerMoveSpeed(state: GameState): number {
+  const bootsBonus = (state.tools.safety_boots ?? 0) * 0.25;
+  const motorBonus = (state.tools.motor_cart ?? 0) >= 1 ? 0.5 : 0;
+  let speed = BASE_MOVE_SPEED * (1 + bootsBonus + motorBonus);
+  if (state.player.exhaustedTimerSec > 0) {
+    speed *= EXHAUSTED_SPEED_MULTIPLIER;
+  }
+  return speed;
+}
+
+export function getPickupRadius(state: GameState, item?: WasteItemDef): number {
+  let radius = BASE_PICKUP_RADIUS + (state.tools.sorting_hook ?? 0) * 0.6;
+  if (item && item.tags.includes('Metallic')) {
+    radius += (state.tools.hand_magnet ?? 0) * 1.4;
+  }
+  return radius;
+}
+
+export function evaluatePickup(state: GameState, item: WasteItemDef): PickupEvaluation {
+  if (state.player.exhaustedTimerSec > 0) {
+    return {
+      allowed: false,
+      reason: 'EXHAUSTED',
+      staminaCost: 0,
+      triggersRecoil: false,
+    };
+  }
+
+  if (item.tags.includes('Toxic')) {
+    return {
+      allowed: false,
+      reason: 'TOXIC_BLOCKED',
+      staminaCost: 0,
+      triggersRecoil: false,
+    };
+  }
+
+  // Bare-hands rule: when bag_plastic is Lv.0, only #9 plastic_pet_clear can be held (max 1)
+  if (item.bagId === 'bag_plastic' && (state.bags.bag_plastic ?? 0) === 0) {
+    if (item.id !== 'plastic_pet_clear') {
+      return {
+        allowed: false,
+        reason: 'BARE_HANDS_ONLY_PET',
+        staminaCost: 0,
+        triggersRecoil: false,
+      };
+    }
+  } else if ((state.bags[item.bagId] ?? 0) <= 0) {
+    return {
+      allowed: false,
+      reason: 'BAG_LOCKED',
+      staminaCost: 0,
+      triggersRecoil: false,
+    };
+  }
+
+  const capacity = getBagCapacity(state, item.bagId);
+  const used = getBagUsedCount(state, item.bagId);
+  if (used >= capacity) {
+    return {
+      allowed: false,
+      reason: 'BAG_FULL',
+      staminaCost: 0,
+      triggersRecoil: false,
+    };
+  }
+
+  const hasFullApd = (state.tools.apd_full ?? 0) >= 1;
+  let staminaCost = 0;
+  let triggersRecoil = false;
+
+  if (item.tags.includes('Sharp') && !hasFullApd && (state.tools.cutproof_gloves ?? 0) === 0) {
+    staminaCost += 28;
+    triggersRecoil = true;
+  }
+
+  if (item.tags.includes('Dirty') && !hasFullApd) {
+    staminaCost += (state.tools.rubber_gloves ?? 0) >= 1 ? 2 : 8;
+  }
+
+  return {
+    allowed: true,
+    staminaCost,
+    triggersRecoil,
+  };
+}
+
+export function evaluateLapakSell(
+  state: GameState,
+  mode: 'clean_only' | 'all' | 'group',
+  group?: WasteGroup,
+): LapakSellEvaluation {
+  let totalRp = 0;
+  let totalKg = 0;
+  let dirtyPenaltyApplied = false;
+  let rejectedOrganicCount = 0;
+  const soldItems: SoldItemBreakdown[] = [];
+
+  for (const entry of Object.values(state.inventory)) {
+    if (entry.count <= 0) continue;
+    const item = WASTE_BY_ID[entry.itemId];
+    if (!item) continue;
+
+    if (mode === 'group' && group && item.group !== group) {
+      continue;
+    }
+
+    if (!item.tags.includes('Recyclable')) {
+      if (item.tags.includes('Organic')) {
+        rejectedOrganicCount += entry.count;
+      }
+      continue;
+    }
+
+    const isDirtyItem = item.tags.includes('Dirty');
+    const washedCount = isDirtyItem ? Math.min(Math.max(0, entry.washedCount), entry.count) : entry.count;
+    const unwashedCount = entry.count - washedCount;
+
+    let sellCleanCount = 0;
+    let sellUnwashedCount = 0;
+
+    if (mode === 'clean_only') {
+      if (isDirtyItem) {
+        if (washedCount <= 0) continue;
+        sellCleanCount = washedCount;
+      } else {
+        sellCleanCount = entry.count;
+      }
+    } else {
+      sellCleanCount = washedCount;
+      sellUnwashedCount = unwashedCount;
+    }
+
+    const sellCount = sellCleanCount + sellUnwashedCount;
+    if (sellCount <= 0) continue;
+
+    const unitBaseRp = item.baseRawRpPerKg * item.unitWeightKg;
+    const itemRp = Math.round(
+      sellCleanCount * unitBaseRp + sellUnwashedCount * unitBaseRp * DIRTY_SELL_MULTIPLIER,
+    );
+    const itemKg = sellCount * item.unitWeightKg;
+    const dirtyPenalty = sellUnwashedCount > 0;
+
+    if (dirtyPenalty) {
+      dirtyPenaltyApplied = true;
+    }
+
+    soldItems.push({
+      itemId: item.id,
+      count: sellCount,
+      rp: itemRp,
+      kg: itemKg,
+      dirtyPenalty,
+    });
+
+    totalRp += itemRp;
+    totalKg += itemKg;
+  }
+
+  return {
+    totalRp,
+    totalKg,
+    soldItems,
+    dirtyPenaltyApplied,
+    rejectedOrganicCount,
+  };
+}
+
+export function evaluateMachineCompatibility(
+  item: WasteItemDef,
+  machineId: MachineId,
+  composterMode?: ComposterMode,
+): ProcessingRecipe | null {
+  const def = MACHINE_DEFS[machineId];
+  if (!def) return null;
+
+  // Layer 1: Tag constraints
+  const hasRequiredTag = def.requireAnyTags.some((tag) => item.tags.includes(tag));
+  if (!hasRequiredTag) return null;
+
+  const hasExcludedTag = def.excludeTags.some((tag) => item.tags.includes(tag));
+  if (hasExcludedTag) return null;
+
+  // Layer 2: Declarative item recipe lookup
+  const targetMode = machineId === 'composter' ? (composterMode ?? 'compost') : undefined;
+  const recipe = item.recipes.find((r) => {
+    if (r.machineId !== machineId) return false;
+    if (machineId === 'composter') {
+      return r.mode === undefined || r.mode === targetMode;
+    }
+    return true;
+  });
+
+  return recipe ?? null;
+}

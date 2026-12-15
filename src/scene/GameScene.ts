@@ -1,0 +1,863 @@
+import * as THREE from 'three';
+import { WORLD_ZONES, type GameState, type PadId, type QualityPreset } from '../sim/types';
+import { FacilitiesManager } from './facilities';
+import { BantarGebangMountain } from './mountain';
+import { PlayerCharacterMesh } from './playerMesh';
+import { createProceduralTextures, type ProceduralTextureSet } from './textures';
+import { TrashInstanceManager } from './trashInstances';
+import { OrangeGarbageTruck } from './truck';
+
+export interface GameSceneCallbacks {
+  onRequestPickTrash: (uid: string) => void;
+  onPlayerMove: (x: number, z: number) => void;
+  onActivePadChange: (padId: PadId | null) => void;
+  onInspectDepthTeaser: () => void;
+}
+
+const PAD_IDS = Object.keys(WORLD_ZONES) as PadId[];
+
+// Playable yard bounds
+const MIN_X = -18.0;
+const MAX_X = 18.0;
+const MIN_Z = -8.8;
+const MAX_Z = 19.5;
+
+// Camera defaults & limits
+const DEFAULT_CAM_DIST = 19;
+const MIN_CAM_DIST = 8;
+const MAX_CAM_DIST = 38;
+const DEFAULT_CAM_YAW = 0.0;
+const DEFAULT_CAM_PITCH = 0.68; // ~39 deg
+const MIN_CAM_PITCH = (20 * Math.PI) / 180;
+const MAX_CAM_PITCH = (75 * Math.PI) / 180;
+
+// Pooled particle burst system (1 InstancedMesh = 1 draw call, zero per-frame allocations)
+const MAX_PARTICLES = 96;
+
+interface ParticleSlot {
+  active: boolean;
+  life: number;
+  maxLife: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  scale: number;
+}
+
+// Preallocated scratch objects for zero-allocation update()
+const _ndc = new THREE.Vector2();
+const _raycaster = new THREE.Raycaster();
+const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const _hitPoint = new THREE.Vector3();
+const _camDesiredTarget = new THREE.Vector3();
+const _pPos = new THREE.Vector3();
+const _pQuat = new THREE.Quaternion();
+const _pScale = new THREE.Vector3();
+const _pMat = new THREE.Matrix4();
+const _pColor = new THREE.Color();
+
+export class GameScene {
+  private readonly container: HTMLElement;
+  private readonly callbacks: GameSceneCallbacks;
+
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly sunLight: THREE.DirectionalLight;
+
+  private readonly textures: ProceduralTextureSet;
+  private readonly mountain: BantarGebangMountain;
+  private readonly trashManager: TrashInstanceManager;
+  private readonly facilities: FacilitiesManager;
+  private readonly truck: OrangeGarbageTruck;
+  private readonly playerMesh: PlayerCharacterMesh;
+
+  // Environment meshes tracked for disposal
+  private readonly envGeometries: THREE.BufferGeometry[] = [];
+  private readonly envMaterials: THREE.Material[] = [];
+  private readonly palmTrunksMesh: THREE.InstancedMesh;
+  private readonly palmCrownsMesh: THREE.InstancedMesh;
+  private readonly moveMarker: THREE.Mesh;
+
+  // Pooled particle burst InstancedMesh
+  private readonly particleMesh: THREE.InstancedMesh;
+  private readonly particles: ParticleSlot[] = [];
+  private particleCursor = 0;
+
+  // Camera orbit/follow state
+  private camYaw = DEFAULT_CAM_YAW;
+  private camPitch = DEFAULT_CAM_PITCH;
+  private camDist = DEFAULT_CAM_DIST;
+  private readonly camTarget = new THREE.Vector3(0, 0.9, 6);
+
+  // Player locomotion state
+  private playerX = 0;
+  private playerZ = 6;
+  private targetX: number | null = null;
+  private targetZ: number | null = null;
+  private pendingPickUid: string | null = null;
+  private lastReportedX = 0;
+  private lastReportedZ = 6;
+  private moveReportAccum = 0;
+  private autoPickCooldown = 0;
+  private activePadId: PadId | null = null;
+
+  // Input state
+  private readonly keysDown = new Set<string>();
+  private readonly activePointers = new Map<number, { x: number; y: number }>();
+  private pointerDownPos: { x: number; y: number } | null = null;
+  private pointerMovedDist = 0;
+  private isOrbitDragging = false;
+  private lastPinchDist = 0;
+
+  // Latest game state snapshot
+  private latestState: GameState | null = null;
+
+  // Animation loop state
+  private rafId = 0;
+  private lastFrameMs = 0;
+  private elapsedSec = 0;
+  private disposed = false;
+  private resizeObserver: ResizeObserver | null = null;
+
+  constructor(container: HTMLElement, callbacks: GameSceneCallbacks) {
+    this.container = container;
+    this.callbacks = callbacks;
+
+    // Renderer
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(
+      Math.max(1, container.clientWidth),
+      Math.max(1, container.clientHeight),
+    );
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.touchAction = 'none';
+    container.appendChild(this.renderer.domElement);
+
+    // Scene & vibrant sunlit tropical atmosphere
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#9ad4f5');
+    this.scene.fog = new THREE.Fog('#c8e6f7', 44, 130);
+
+    // Camera
+    const aspect = Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight);
+    this.camera = new THREE.PerspectiveCamera(46, aspect, 0.5, 220);
+
+    // Sunlit tropical lighting
+    const hemi = new THREE.HemisphereLight('#87CEEB', '#A67B5B', 0.92);
+    this.scene.add(hemi);
+
+    this.sunLight = new THREE.DirectionalLight('#FFF3D6', 2.25);
+    this.sunLight.position.set(22, 34, 20);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.camera.near = 5;
+    this.sunLight.shadow.camera.far = 95;
+    this.sunLight.shadow.camera.left = -28;
+    this.sunLight.shadow.camera.right = 28;
+    this.sunLight.shadow.camera.top = 28;
+    this.sunLight.shadow.camera.bottom = -28;
+    this.sunLight.shadow.bias = -0.0008;
+    this.scene.add(this.sunLight);
+
+    // Procedural PBR textures
+    this.textures = createProceduralTextures();
+
+    // Yard ground, west road, tropical palms, and move marker
+    const env = this.buildEnvironment();
+    this.palmTrunksMesh = env.palmTrunks;
+    this.palmCrownsMesh = env.palmCrowns;
+    this.moveMarker = env.moveMarker;
+
+    // World sub-systems
+    this.mountain = new BantarGebangMountain(this.textures);
+    this.scene.add(this.mountain.group);
+
+    this.trashManager = new TrashInstanceManager(this.textures);
+    this.scene.add(this.trashManager.group);
+
+    this.facilities = new FacilitiesManager(this.textures);
+    this.scene.add(this.facilities.group);
+
+    this.truck = new OrangeGarbageTruck();
+    this.scene.add(this.truck.group);
+
+    this.playerMesh = new PlayerCharacterMesh();
+    this.playerMesh.group.position.set(this.playerX, 0, this.playerZ);
+    this.scene.add(this.playerMesh.group);
+
+    // Pooled particle burst InstancedMesh
+    this.particleMesh = this.buildParticlePool();
+    this.scene.add(this.particleMesh);
+
+    // Position camera initially
+    this.updateCameraTransform();
+
+    // Bind events & resize observer
+    this.bindEvents();
+
+    // Start render loop
+    this.lastFrameMs = performance.now();
+    this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  private buildEnvironment(): {
+    palmTrunks: THREE.InstancedMesh;
+    palmCrowns: THREE.InstancedMesh;
+    moveMarker: THREE.Mesh;
+  } {
+    // Sunlit tropical yard ground
+    const groundGeo = new THREE.PlaneGeometry(140, 140);
+    groundGeo.rotateX(-Math.PI / 2);
+    const groundMat = new THREE.MeshStandardMaterial({
+      map: this.textures.groundAlbedo,
+      bumpMap: this.textures.groundBump,
+      bumpScale: 0.14,
+      roughness: 0.92,
+    });
+    this.envGeometries.push(groundGeo);
+    this.envMaterials.push(groundMat);
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.receiveShadow = true;
+    this.scene.add(ground);
+
+    // West asphalt truck inflow road
+    const roadGeo = new THREE.PlaneGeometry(6.2, 46);
+    roadGeo.rotateX(-Math.PI / 2);
+    const roadMat = new THREE.MeshStandardMaterial({
+      map: this.textures.asphaltAlbedo,
+      roughness: 0.85,
+    });
+    this.envGeometries.push(roadGeo);
+    this.envMaterials.push(roadMat);
+    const road = new THREE.Mesh(roadGeo, roadMat);
+    road.position.set(-20.5, 0.02, 8);
+    road.receiveShadow = true;
+    this.scene.add(road);
+
+    // Decorative tropical palm trees framing the TPA perimeter (2 InstancedMeshes = 2 draw calls)
+    const palmCoords: Array<[number, number, number]> = [
+      [-26, -4, 1.05],
+      [-28, 8, 0.95],
+      [-26, 20, 1.15],
+      [-14, 24, 0.9],
+      [-2, 25, 1.1],
+      [10, 24, 1.0],
+      [22, 21, 1.15],
+      [24, 10, 0.95],
+      [23, -2, 1.05],
+      [25, -10, 1.2],
+      [-27, -14, 1.1],
+      [18, 25, 0.88],
+    ];
+    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 4.4, 7);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: '#8d6e63', roughness: 0.9 });
+    const crownGeo = new THREE.DodecahedronGeometry(1.55, 0);
+    const crownMat = new THREE.MeshStandardMaterial({ color: '#4ade80', roughness: 0.72 });
+    this.envGeometries.push(trunkGeo, crownGeo);
+    this.envMaterials.push(trunkMat, crownMat);
+
+    const palmTrunks = new THREE.InstancedMesh(trunkGeo, trunkMat, palmCoords.length);
+    const palmCrowns = new THREE.InstancedMesh(crownGeo, crownMat, palmCoords.length);
+    const dummy = new THREE.Object3D();
+
+    for (let i = 0; i < palmCoords.length; i++) {
+      const [px, pz, sc] = palmCoords[i];
+      dummy.position.set(px, 2.2 * sc, pz);
+      dummy.rotation.set(0.06 * ((i % 3) - 1), i * 0.9, 0.05 * ((i % 2) - 0.5));
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      palmTrunks.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(px, 4.6 * sc, pz);
+      dummy.scale.set(sc * 1.15, sc * 0.65, sc * 1.15);
+      dummy.updateMatrix();
+      palmCrowns.setMatrixAt(i, dummy.matrix);
+    }
+    palmTrunks.castShadow = true;
+    palmCrowns.castShadow = true;
+    this.scene.add(palmTrunks);
+    this.scene.add(palmCrowns);
+
+    // Click-to-move destination ring marker
+    const markerGeo = new THREE.RingGeometry(0.32, 0.48, 20);
+    markerGeo.rotateX(-Math.PI / 2);
+    const markerMat = new THREE.MeshBasicMaterial({
+      color: '#facc15',
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+    });
+    this.envGeometries.push(markerGeo);
+    this.envMaterials.push(markerMat);
+    const moveMarker = new THREE.Mesh(markerGeo, markerMat);
+    moveMarker.position.y = 0.05;
+    moveMarker.visible = false;
+    this.scene.add(moveMarker);
+
+    return { palmTrunks, palmCrowns, moveMarker };
+  }
+
+  private buildParticlePool(): THREE.InstancedMesh {
+    const geo = new THREE.BoxGeometry(0.18, 0.18, 0.18);
+    const mat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      roughness: 0.4,
+    });
+    this.envGeometries.push(geo);
+    this.envMaterials.push(mat);
+
+    const mesh = new THREE.InstancedMesh(geo, mat, MAX_PARTICLES);
+    mesh.count = 0;
+    mesh.frustumCulled = false;
+
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      this.particles.push({
+        active: false,
+        life: 0,
+        maxLife: 0.6,
+        x: 0,
+        y: -10,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        scale: 1,
+      });
+    }
+    return mesh;
+  }
+
+  public syncState(state: GameState): void {
+    const firstSync = this.latestState === null;
+    this.latestState = state;
+
+    if (firstSync) {
+      this.playerX = state.player.x;
+      this.playerZ = state.player.z;
+      this.lastReportedX = this.playerX;
+      this.lastReportedZ = this.playerZ;
+      this.camTarget.set(this.playerX, 0.9, this.playerZ);
+    }
+
+    this.mountain.updateDeformation(state.totalClearedKg);
+    this.trashManager.syncTrash(state.worldTrash, this.elapsedSec);
+  }
+
+  public setQuality(preset: QualityPreset): void {
+    const dpr = window.devicePixelRatio || 1;
+    if (preset === 'low') {
+      this.renderer.setPixelRatio(Math.min(dpr, 1));
+      this.renderer.shadowMap.enabled = false;
+      this.sunLight.castShadow = false;
+      this.palmTrunksMesh.visible = false;
+      this.palmCrownsMesh.visible = false;
+    } else if (preset === 'medium') {
+      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
+      this.renderer.shadowMap.enabled = true;
+      this.sunLight.castShadow = true;
+      this.sunLight.shadow.mapSize.set(1024, 1024);
+      this.palmTrunksMesh.visible = true;
+      this.palmCrownsMesh.visible = true;
+    } else {
+      this.renderer.setPixelRatio(Math.min(dpr, 2));
+      this.renderer.shadowMap.enabled = true;
+      this.sunLight.castShadow = true;
+      this.sunLight.shadow.mapSize.set(2048, 2048);
+      this.palmTrunksMesh.visible = true;
+      this.palmCrownsMesh.visible = true;
+    }
+    if (this.sunLight.shadow.map) {
+      this.sunLight.shadow.map.dispose();
+      this.sunLight.shadow.map = null;
+    }
+  }
+
+  public recenterCamera(): void {
+    this.camYaw = DEFAULT_CAM_YAW;
+    this.camPitch = DEFAULT_CAM_PITCH;
+    this.camDist = DEFAULT_CAM_DIST;
+  }
+
+  public getDrawCalls(): number {
+    return this.renderer.info.render.calls;
+  }
+
+  /**
+   * Spawns a pooled particle burst at (x, z) with zero heap allocations.
+   */
+  public triggerPickupBurst(x: number, z: number, colorHex: string): void {
+    this.playerMesh.triggerPickupBob();
+    _pColor.set(colorHex);
+
+    const count = 10;
+    for (let i = 0; i < count; i++) {
+      const idx = this.particleCursor;
+      this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
+
+      const slot = this.particles[idx];
+      const angle = (i / count) * Math.PI * 2 + (idx % 5) * 0.2;
+      const speed = 1.6 + ((idx * 37) % 10) * 0.22;
+
+      slot.active = true;
+      slot.life = 0;
+      slot.maxLife = 0.45 + ((idx * 13) % 7) * 0.04;
+      slot.x = x;
+      slot.y = 0.35;
+      slot.z = z;
+      slot.vx = Math.cos(angle) * speed;
+      slot.vy = 2.6 + ((idx * 19) % 8) * 0.28;
+      slot.vz = Math.sin(angle) * speed;
+      slot.scale = 0.9 + ((idx * 11) % 5) * 0.14;
+
+      this.particleMesh.setColorAt(idx, _pColor);
+    }
+
+    if (this.particleMesh.instanceColor) {
+      this.particleMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private readonly handleTruckDumpBurst = (x: number, z: number): void => {
+    this.triggerPickupBurst(x, z, '#FF6B1A');
+    this.triggerPickupBurst(x + 1.2, z - 0.5, '#d4a373');
+  };
+
+  private readonly loop = (nowMs: number): void => {
+    if (this.disposed) return;
+    this.rafId = requestAnimationFrame(this.loop);
+
+    const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    this.lastFrameMs = nowMs;
+    this.elapsedSec += dt;
+
+    this.update(dt);
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  private update(dt: number): void {
+    this.updatePlayerMovement(dt);
+    this.updateCameraFollow(dt);
+    this.updateParticles(dt);
+    this.mountain.update(this.elapsedSec);
+
+    if (this.latestState) {
+      this.trashManager.syncTrash(this.latestState.worldTrash, this.elapsedSec);
+      this.facilities.syncFacilities(this.latestState, dt);
+      this.truck.update(this.latestState.truck, this.handleTruckDumpBurst);
+      this.playerMesh.update(this.latestState, this.playerX, this.playerZ, dt);
+    }
+  }
+
+  private updatePlayerMovement(dt: number): void {
+    const state = this.latestState;
+    if (this.autoPickCooldown > 0) {
+      this.autoPickCooldown = Math.max(0, this.autoPickCooldown - dt);
+    }
+
+    // Calculate speed with gear modifiers and exhaustion slowdown
+    let speed = 7.2;
+    if (state) {
+      if (state.tools.safety_boots > 0 || state.tools.apd_full > 0) {
+        speed *= 1.25;
+      }
+      if (state.tools.motor_cart > 0) {
+        speed *= 1.5;
+      }
+      if (state.player.exhaustedTimerSec > 0) {
+        speed *= 0.35;
+      }
+    }
+
+    // Keyboard WASD / Arrow input relative to camera yaw
+    let inputForward = 0;
+    let inputRight = 0;
+    if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) inputForward += 1;
+    if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) inputForward -= 1;
+    if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) inputRight += 1;
+    if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) inputRight -= 1;
+
+    if (inputForward !== 0 || inputRight !== 0) {
+      // Cancel click-to-move when user drives with keyboard
+      this.targetX = null;
+      this.targetZ = null;
+      this.pendingPickUid = null;
+      this.moveMarker.visible = false;
+
+      const len = Math.hypot(inputForward, inputRight);
+      const nf = inputForward / len;
+      const nr = inputRight / len;
+
+      const sinY = Math.sin(this.camYaw);
+      const cosY = Math.cos(this.camYaw);
+      const vx = (-sinY * nf + cosY * nr) * speed;
+      const vz = (-cosY * nf - sinY * nr) * speed;
+
+      this.playerX = Math.max(MIN_X, Math.min(MAX_X, this.playerX + vx * dt));
+      this.playerZ = Math.max(MIN_Z, Math.min(MAX_Z, this.playerZ + vz * dt));
+
+      // Contact auto-pickup while walking with WASD/Arrows
+      if (state && this.autoPickCooldown <= 0) {
+        const contactReach =
+          state.tools.sorting_hook > 0 || state.tools.hand_magnet > 0 ? 1.85 : 1.25;
+        const reachSq = contactReach * contactReach;
+        const trash = state.worldTrash;
+        for (let i = 0; i < trash.length; i++) {
+          const node = trash[i];
+          const tdx = node.x - this.playerX;
+          const tdz = node.z - this.playerZ;
+          if (tdx * tdx + tdz * tdz <= reachSq) {
+            this.autoPickCooldown = 0.35;
+            this.callbacks.onRequestPickTrash(node.uid);
+            break;
+          }
+        }
+      }
+    } else if (this.targetX !== null && this.targetZ !== null) {
+      const dx = this.targetX - this.playerX;
+      const dz = this.targetZ - this.playerZ;
+      const dist = Math.hypot(dx, dz);
+
+      const pickReach =
+        state && (state.tools.sorting_hook > 0 || state.tools.hand_magnet > 0) ? 2.1 : 1.45;
+
+      if (this.pendingPickUid && dist <= pickReach) {
+        const uid = this.pendingPickUid;
+        this.pendingPickUid = null;
+        this.targetX = null;
+        this.targetZ = null;
+        this.moveMarker.visible = false;
+        this.callbacks.onRequestPickTrash(uid);
+      } else if (dist <= 0.2) {
+        this.playerX = this.targetX;
+        this.playerZ = this.targetZ;
+        this.targetX = null;
+        this.targetZ = null;
+        this.moveMarker.visible = false;
+      } else {
+        const step = Math.min(dist, speed * dt);
+        this.playerX = Math.max(MIN_X, Math.min(MAX_X, this.playerX + (dx / dist) * step));
+        this.playerZ = Math.max(MIN_Z, Math.min(MAX_Z, this.playerZ + (dz / dist) * step));
+      }
+    }
+
+    // Pulse move marker if active
+    if (this.moveMarker.visible) {
+      const s = 0.92 + Math.sin(this.elapsedSec * 7) * 0.14;
+      this.moveMarker.scale.set(s, s, s);
+    }
+
+    // Throttled position sync back to simulation
+    this.moveReportAccum += dt;
+    if (this.moveReportAccum >= 0.1) {
+      this.moveReportAccum = 0;
+      const movedSq =
+        (this.playerX - this.lastReportedX) ** 2 + (this.playerZ - this.lastReportedZ) ** 2;
+      if (movedSq > 0.02) {
+        this.lastReportedX = this.playerX;
+        this.lastReportedZ = this.playerZ;
+        this.callbacks.onPlayerMove(this.playerX, this.playerZ);
+      }
+    }
+
+    // Check facility pad proximity
+    let foundPad: PadId | null = null;
+    for (let i = 0; i < PAD_IDS.length; i++) {
+      const id = PAD_IDS[i];
+      const zone = WORLD_ZONES[id];
+      const dx = this.playerX - zone.x;
+      const dz = this.playerZ - zone.z;
+      if (dx * dx + dz * dz <= zone.radius * zone.radius) {
+        foundPad = id;
+        break;
+      }
+    }
+
+    if (foundPad !== this.activePadId) {
+      this.activePadId = foundPad;
+      this.callbacks.onActivePadChange(foundPad);
+    }
+  }
+
+  private updateCameraFollow(dt: number): void {
+    _camDesiredTarget.set(this.playerX, 0.9, this.playerZ);
+    const lerpAlpha = 1 - Math.exp(-dt * 6.5);
+    this.camTarget.lerp(_camDesiredTarget, lerpAlpha);
+    this.updateCameraTransform();
+  }
+
+  private updateCameraTransform(): void {
+    const horizDist = Math.cos(this.camPitch) * this.camDist;
+    const camX = this.camTarget.x + Math.sin(this.camYaw) * horizDist;
+    const camY = this.camTarget.y + Math.sin(this.camPitch) * this.camDist;
+    const camZ = this.camTarget.z + Math.cos(this.camYaw) * horizDist;
+
+    this.camera.position.set(camX, camY, camZ);
+    this.camera.lookAt(this.camTarget);
+  }
+
+  private updateParticles(dt: number): void {
+    let activeCount = 0;
+
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const p = this.particles[i];
+      if (!p.active) continue;
+
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        _pPos.set(0, -100, 0);
+        _pScale.set(0, 0, 0);
+        _pMat.compose(_pPos, _pQuat, _pScale);
+        this.particleMesh.setMatrixAt(i, _pMat);
+        continue;
+      }
+
+      p.vy -= 9.8 * dt;
+      p.x += p.vx * dt;
+      p.y = Math.max(0.05, p.y + p.vy * dt);
+      p.z += p.vz * dt;
+
+      const t = 1 - p.life / p.maxLife;
+      const sc = p.scale * t;
+      _pPos.set(p.x, p.y, p.z);
+      _pScale.set(sc, sc, sc);
+      _pMat.compose(_pPos, _pQuat, _pScale);
+      this.particleMesh.setMatrixAt(i, _pMat);
+      activeCount++;
+    }
+
+    this.particleMesh.count = activeCount > 0 ? MAX_PARTICLES : 0;
+    if (activeCount > 0) {
+      this.particleMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  private handleTapOrClick(clientX: number, clientY: number): void {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    _ndc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    _raycaster.setFromCamera(_ndc, this.camera);
+
+    // 1. Check #22 E-Waste depth teaser props on the mountain face
+    const teaserHits = _raycaster.intersectObjects(this.mountain.teaserMeshes, true);
+    if (teaserHits.length > 0 && teaserHits[0].object.userData?.isDepthTeaser) {
+      this.callbacks.onInspectDepthTeaser();
+      return;
+    }
+
+    // 2. Check clickable trash instances
+    const hitUid = this.trashManager.raycastTrash(_raycaster);
+    if (hitUid && this.latestState) {
+      const node = this.latestState.worldTrash.find((n) => n.uid === hitUid);
+      if (node) {
+        const dist = Math.hypot(node.x - this.playerX, node.z - this.playerZ);
+        const reach =
+          this.latestState.tools.sorting_hook > 0 || this.latestState.tools.hand_magnet > 0
+            ? 2.1
+            : 1.45;
+        if (dist <= reach) {
+          this.callbacks.onRequestPickTrash(hitUid);
+        } else {
+          this.pendingPickUid = hitUid;
+          this.targetX = Math.max(MIN_X, Math.min(MAX_X, node.x));
+          this.targetZ = Math.max(MIN_Z, Math.min(MAX_Z, node.z));
+          this.moveMarker.position.set(this.targetX, 0.05, this.targetZ);
+          this.moveMarker.visible = true;
+        }
+        return;
+      }
+    }
+
+    // 3. Fallback: intersect ground plane to walk there
+    if (_raycaster.ray.intersectPlane(_groundPlane, _hitPoint)) {
+      this.pendingPickUid = null;
+      this.targetX = Math.max(MIN_X, Math.min(MAX_X, _hitPoint.x));
+      this.targetZ = Math.max(MIN_Z, Math.min(MAX_Z, _hitPoint.z));
+      this.moveMarker.position.set(this.targetX, 0.05, this.targetZ);
+      this.moveMarker.visible = true;
+    }
+  }
+
+  // ---- Event Listeners ----
+
+  private readonly onPointerDown = (e: PointerEvent): void => {
+    this.renderer.domElement.setPointerCapture(e.pointerId);
+    this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (this.activePointers.size === 1) {
+      this.pointerDownPos = { x: e.clientX, y: e.clientY };
+      this.pointerMovedDist = 0;
+      this.isOrbitDragging = e.button === 2 || e.button === 1;
+    } else if (this.activePointers.size === 2) {
+      const pts = Array.from(this.activePointers.values());
+      this.lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      this.isOrbitDragging = true;
+    }
+  };
+
+  private readonly onPointerMove = (e: PointerEvent): void => {
+    const prev = this.activePointers.get(e.pointerId);
+    if (!prev) return;
+
+    const dx = e.clientX - prev.x;
+    const dy = e.clientY - prev.y;
+    prev.x = e.clientX;
+    prev.y = e.clientY;
+
+    if (this.activePointers.size === 2) {
+      const pts = Array.from(this.activePointers.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      if (this.lastPinchDist > 0) {
+        const delta = (this.lastPinchDist - dist) * 0.06;
+        this.camDist = Math.max(MIN_CAM_DIST, Math.min(MAX_CAM_DIST, this.camDist + delta));
+      }
+      this.lastPinchDist = dist;
+      return;
+    }
+
+    this.pointerMovedDist += Math.hypot(dx, dy);
+    if (this.pointerMovedDist > 9) {
+      this.isOrbitDragging = true;
+    }
+
+    if (this.isOrbitDragging) {
+      this.camYaw -= dx * 0.0065;
+      this.camPitch = Math.max(
+        MIN_CAM_PITCH,
+        Math.min(MAX_CAM_PITCH, this.camPitch + dy * 0.0055),
+      );
+    }
+  };
+
+  private readonly onPointerUp = (e: PointerEvent): void => {
+    if (this.renderer.domElement.hasPointerCapture(e.pointerId)) {
+      this.renderer.domElement.releasePointerCapture(e.pointerId);
+    }
+    this.activePointers.delete(e.pointerId);
+
+    if (this.activePointers.size === 0) {
+      if (!this.isOrbitDragging && this.pointerDownPos && this.pointerMovedDist <= 9 && e.button === 0) {
+        this.handleTapOrClick(e.clientX, e.clientY);
+      }
+      this.pointerDownPos = null;
+      this.isOrbitDragging = false;
+      this.lastPinchDist = 0;
+    }
+  };
+
+  private readonly onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    const delta = e.deltaY * 0.015;
+    this.camDist = Math.max(MIN_CAM_DIST, Math.min(MAX_CAM_DIST, this.camDist + delta));
+  };
+
+  private readonly onContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
+  };
+
+  private readonly onKeyDown = (e: KeyboardEvent): void => {
+    if (
+      e.code === 'KeyW' ||
+      e.code === 'KeyA' ||
+      e.code === 'KeyS' ||
+      e.code === 'KeyD' ||
+      e.code === 'ArrowUp' ||
+      e.code === 'ArrowDown' ||
+      e.code === 'ArrowLeft' ||
+      e.code === 'ArrowRight'
+    ) {
+      this.keysDown.add(e.code);
+    }
+  };
+
+  private readonly onKeyUp = (e: KeyboardEvent): void => {
+    this.keysDown.delete(e.code);
+  };
+
+  private readonly onResize = (): void => {
+    if (this.disposed) return;
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+
+  private bindEvents(): void {
+    const dom = this.renderer.domElement;
+    dom.addEventListener('pointerdown', this.onPointerDown);
+    dom.addEventListener('pointermove', this.onPointerMove);
+    dom.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('pointercancel', this.onPointerUp);
+    dom.addEventListener('wheel', this.onWheel, { passive: false });
+    dom.addEventListener('contextmenu', this.onContextMenu);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('resize', this.onResize);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(this.onResize);
+      this.resizeObserver.observe(this.container);
+    }
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    cancelAnimationFrame(this.rafId);
+
+    const dom = this.renderer.domElement;
+    dom.removeEventListener('pointerdown', this.onPointerDown);
+    dom.removeEventListener('pointermove', this.onPointerMove);
+    dom.removeEventListener('pointerup', this.onPointerUp);
+    dom.removeEventListener('pointercancel', this.onPointerUp);
+    dom.removeEventListener('wheel', this.onWheel);
+    dom.removeEventListener('contextmenu', this.onContextMenu);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('resize', this.onResize);
+
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
+
+    this.mountain.dispose();
+    this.trashManager.dispose();
+    this.facilities.dispose();
+    this.truck.dispose();
+    this.playerMesh.dispose();
+    this.textures.dispose();
+
+    for (const g of this.envGeometries) {
+      g.dispose();
+    }
+    for (const m of this.envMaterials) {
+      m.dispose();
+    }
+
+    this.renderer.dispose();
+    if (dom.parentElement === this.container) {
+      this.container.removeChild(dom);
+    }
+  }
+}
