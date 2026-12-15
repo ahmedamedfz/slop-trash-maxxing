@@ -2,6 +2,8 @@
 
 A vibrant semi-realistic Three.js web game about tackling Indonesia's colossal landfill crisis — starting bare-handed picking one clear PET bottle at a time in front of a 55-million-ton mountain, sorting by an **11-Tag × 23-Item** solid waste system, and upgrading into value-multiplying processing machines.
 
+- **Live URL:** https://slop-trash-maxxing.ahmadfariz11.workers.dev
+
 ## Local Development
 
 ```bash
@@ -12,13 +14,10 @@ pnpm lint      # Run ESLint (enforces pure headless src/sim/ boundary)
 pnpm build     # Type-check & build production bundle into dist/
 ```
 
-## Cloudflare Pages Deployment (Free-Tier First)
+## Deployment (Cloudflare Workers with Static Assets)
 
-1. Create a Cloudflare Pages project named `slop-trash-maxxing` (or connect this GitHub repo directly in Cloudflare Dashboard → Workers & Pages → Create → Pages).
-2. Add two GitHub Repository Secrets (`Settings → Secrets and variables → Actions`):
-   - `CLOUDFLARE_API_TOKEN` (Cloudflare API token with **Cloudflare Pages: Edit** permission)
-   - `CLOUDFLARE_ACCOUNT_ID` (your Cloudflare Account ID)
-3. Every push to `main` automatically runs CI (`lint` + `test` + `build`) and deploys `dist/` to Cloudflare Pages.
+- Configured via `wrangler.jsonc` (`assets.directory = "./dist"`, SPA routing, Workers Logs & Traces enabled).
+- Connected natively to **Cloudflare Workers Builds** on branch `main` (`pnpm run build` → `npx wrangler deploy`). Every push to `main` runs GitHub Actions CI (`lint` + `test` + `build`) and automatically deploys live to Cloudflare.
 
 ## Docs
 
