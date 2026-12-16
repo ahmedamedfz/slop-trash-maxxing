@@ -32,6 +32,14 @@ export const DEFAULT_WORLD_TUNING: WorldTuningConfig = {
   particleRadius: 0.36,
   sleepVelocityThreshold: 0.045,
   activePileTargetCount: 550000,
+  enableFrustumCulling: false,
+  enableOcclusionCulling: false,
+  enableDistanceCulling: false,
+  enableBackfaceCulling: false,
+  enablePhysicsCulling: false,
+  enableTickThrottling: false,
+  distanceCullRadius: 160,
+  physicsCullRadius: 52,
 };
 
 export const DEFAULT_GAME_CONFIG: GameConfig = {

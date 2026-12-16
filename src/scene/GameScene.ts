@@ -1,12 +1,18 @@
 import * as THREE from 'three';
 import { DEFAULT_WORLD_TUNING } from '../sim/config/gameConfig';
 import { PhysicalPileStore } from '../sim/pileStore';
-import { WORLD_ZONES, type GameState, type PadId, type QualityPreset } from '../sim/types';
+import {
+  WORLD_ZONES,
+  type GameState,
+  type PadId,
+  type QualityPreset,
+  type WorldTuningConfig,
+} from '../sim/types';
 import { FacilitiesManager } from './facilities';
 import { LandfillZoneBackdrop } from './mountain';
 import { PlayerCharacterMesh } from './playerMesh';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
-import { TrashInstanceManager } from './trashInstances';
+import { TrashInstanceManager, type CullingSettings } from './trashInstances';
 import { OrangeGarbageTruck } from './truck';
 
 export interface GameSceneCallbacks {
@@ -268,8 +274,18 @@ export class GameScene {
   private isOrbitDragging = false;
   private lastPinchDist = 0;
 
-  // Latest game state snapshot
+  // Latest game state snapshot & live culling settings (all OFF by default, toggled via Admin Panel)
   private latestState: GameState | null = null;
+  private cullingSettings: CullingSettings = {
+    enableFrustumCulling: Boolean(DEFAULT_WORLD_TUNING.enableFrustumCulling),
+    enableOcclusionCulling: Boolean(DEFAULT_WORLD_TUNING.enableOcclusionCulling),
+    enableDistanceCulling: Boolean(DEFAULT_WORLD_TUNING.enableDistanceCulling),
+    enableBackfaceCulling: Boolean(DEFAULT_WORLD_TUNING.enableBackfaceCulling),
+    enableTickThrottling: Boolean(DEFAULT_WORLD_TUNING.enableTickThrottling),
+    distanceCullRadius: DEFAULT_WORLD_TUNING.distanceCullRadius ?? 160,
+  };
+  private enablePhysicsCulling = Boolean(DEFAULT_WORLD_TUNING.enablePhysicsCulling);
+  private physicsCullRadius = DEFAULT_WORLD_TUNING.physicsCullRadius ?? 52;
 
   // Animation loop state
   private rafId = 0;
@@ -393,8 +409,14 @@ export class GameScene {
     this.camTarget.set(this.playerX, this.playerY + 1.35, this.playerZ);
     this.updateCameraTransform();
 
-    // Upload initial culled mountain matrices immediately and paint frame 1 synchronously
-    this.trashManager.syncFromPile(this.pileStore, this.camera, isAerial, 0);
+    // Upload initial mountain matrices immediately and paint frame 1 synchronously
+    this.trashManager.syncFromPile(
+      this.pileStore,
+      this.camera,
+      isAerial,
+      0,
+      this.cullingSettings,
+    );
     this.renderer.render(this.scene, this.camera);
 
     // Bind events & resize observer
@@ -408,6 +430,21 @@ export class GameScene {
   /** Exposes the live PhysicalPileStore for App/UI proximity queries, metrics, and [F] pickups. */
   public getPileStore(): PhysicalPileStore {
     return this.pileStore;
+  }
+
+  /** Applies live WorldTuningConfig (including the 6 Admin Panel culling toggles). */
+  public setWorldTuning(tuning: WorldTuningConfig): void {
+    this.cullingSettings = {
+      enableFrustumCulling: Boolean(tuning.enableFrustumCulling),
+      enableOcclusionCulling: Boolean(tuning.enableOcclusionCulling),
+      enableDistanceCulling: Boolean(tuning.enableDistanceCulling),
+      enableBackfaceCulling: Boolean(tuning.enableBackfaceCulling),
+      enableTickThrottling: Boolean(tuning.enableTickThrottling),
+      distanceCullRadius: tuning.distanceCullRadius ?? 160,
+    };
+    this.enablePhysicsCulling = Boolean(tuning.enablePhysicsCulling);
+    this.physicsCullRadius = tuning.physicsCullRadius ?? 52;
+    this.trashManager.setBackfaceCulling(this.cullingSettings.enableBackfaceCulling);
   }
 
   private buildEnvironment(): {
@@ -689,47 +726,52 @@ export class GameScene {
     const timeOfDay = this.lockedTimeHours ?? this.latestState?.clock?.timeOfDayHours ?? 10;
     const nightFactor = this.updateDayNightCycle(timeOfDay);
 
-    // Physics culling: pass camera XZ so distant chunks stay asleep
-    const pileWithPhysics = this.pileStore as PhysicalPileStore & {
-      stepPhysics?: (dt: number, camX: number, camZ: number) => void;
-    };
-    if (typeof pileWithPhysics.stepPhysics === 'function') {
-      pileWithPhysics.stepPhysics(dt, this.camera.position.x, this.camera.position.z);
-    } else {
-      (this.pileStore.step as (dt: number, camX?: number, camZ?: number) => void)(
-        dt,
-        this.camera.position.x,
-        this.camera.position.z,
-      );
-    }
+    // Physics culling: pass activeRadius only when enablePhysicsCulling is ON
+    const activePhysicsRadius = this.enablePhysicsCulling ? this.physicsCullRadius : 9999;
+    this.pileStore.stepPhysics(
+      dt,
+      this.playerX,
+      this.playerZ,
+      undefined,
+      this.camera.position.x,
+      this.camera.position.z,
+      activePhysicsRadius,
+    );
 
     this.updatePlayerMovement(dt);
     this.updateCameraFollow(dt);
 
-    // Multi-layer culled trash sync using latest camera frustum & position
-    this.trashManager.syncFromPile(this.pileStore, this.camera, isAerial, this.elapsedSec);
+    // Configurable trash sync (culling toggles all OFF by default -> zero rotation popping)
+    this.trashManager.syncFromPile(
+      this.pileStore,
+      this.camera,
+      isAerial,
+      this.elapsedSec,
+      this.cullingSettings,
+    );
     this.updateParticles(dt);
 
-    // Tick-throttle non-critical distant backdrop animations (aerator spinners, glow pulses) to every 2nd frame
-    if ((this.frameCounter & 1) === 0 || this.frameCounter === 1) {
+    const throttleOn = this.cullingSettings.enableTickThrottling;
+    // Backdrop animations (throttled to every 2nd frame only when enableTickThrottling is ON)
+    if (!throttleOn || (this.frameCounter & 1) === 0 || this.frameCounter === 1) {
       this.backdrop.update(
         this.elapsedSec,
         nightFactor,
-        isAerial ? undefined : this.camera.position.x,
-        isAerial ? undefined : this.camera.position.z,
+        isAerial || !this.cullingSettings.enableDistanceCulling ? undefined : this.camera.position.x,
+        isAerial || !this.cullingSettings.enableDistanceCulling ? undefined : this.camera.position.z,
       );
     }
 
     if (this.latestState) {
-      // Tick-throttle facility animations to every 2nd frame + distance-cull far machines
-      if ((this.frameCounter & 1) === 1 || this.frameCounter === 2) {
+      // Facility animations (throttled only when enableTickThrottling is ON)
+      if (!throttleOn || (this.frameCounter & 1) === 1 || this.frameCounter === 2) {
         this.facilities.syncFacilities(
           this.latestState,
-          this.frameCounter <= 2 ? dt : dt * 2,
+          throttleOn && this.frameCounter > 2 ? dt * 2 : dt,
           nightFactor,
           this.camera.position.x,
           this.camera.position.z,
-          isAerial,
+          isAerial || !this.cullingSettings.enableDistanceCulling,
         );
       }
       this.truck.update(

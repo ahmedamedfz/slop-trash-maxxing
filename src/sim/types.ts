@@ -126,6 +126,15 @@ export interface WorldTuningConfig {
   particleRadius: number;
   sleepVelocityThreshold: number;
   activePileTargetCount: number;
+  /** Culling toggles (all OFF by default — configurable from Admin Control Panel). */
+  enableFrustumCulling?: boolean;
+  enableOcclusionCulling?: boolean;
+  enableDistanceCulling?: boolean;
+  enableBackfaceCulling?: boolean;
+  enablePhysicsCulling?: boolean;
+  enableTickThrottling?: boolean;
+  distanceCullRadius?: number;
+  physicsCullRadius?: number;
 }
 
 export interface WorldClockState {

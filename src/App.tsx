@@ -151,6 +151,7 @@ export default function App() {
 
   useEffect(() => {
     configRef.current = gameConfig;
+    sceneRef.current?.setWorldTuning(gameConfig.worldTuning);
   }, [gameConfig]);
 
   useEffect(() => {
@@ -436,6 +437,7 @@ export default function App() {
       },
     });
 
+    scene.setWorldTuning(configRef.current.worldTuning);
     scene.syncState(stateRef.current);
     sceneRef.current = scene;
     const initialPile = scene.getPileStore();

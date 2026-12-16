@@ -297,3 +297,19 @@ Documented now so Phase 1 lays exact architectural seams; **not implemented in P
 - Exact HUD layout styling, Tailwind theme tokens, and icon set.
 - Audio implementation (Web Audio API procedural foley vs. small CC0 SFX clips) with mute toggle.
 - Deterministic unit test suite for `src/sim/` covering tag gates (`Sharp`, `Dirty`, `Organic`, `Hard`, `Reusable`), 5 group bag separation rules, Lapak Loak acceptance/rejection, machine value multipliers, and truck inflow.
+
+
+---
+
+## 9. Roadmap Sesi Berikutnya (Minggu Depan): Skala Asli 1,6 km × 1,1 km + HLOD Proxy Mesh
+
+Untuk membuat sistem optimasi & skala TPST Bantar Gebang benar-benar terasa 1:1 seperti dunia nyata tanpa *chunk popping*:
+
+1. **Rescale Peta 1:1 Asli (`1.600 m × 1.100 m`, 110,3 Ha):**
+   - Memperbesar seluruh footprint TPST dari `240 m × 160 m` ke ukuran survei topografi aslinya **`1,6 km × 1,1 km`** (`ZONA 1`–`ZONA 5`, jalan angkut antar-zona, koridor 6 fasilitas Barat–Selatan, dan 2 kompleks IPL).
+2. **HLOD (Hierarchical Level of Detail) + Proxy Mesh:**
+   - **Jarak `0–200 m` dari player (Detail Penuh):** Merender objek sampah 3D individual (`InstancedMesh` per chunk) yang interaktif & bisa dipungut `[F]`.
+   - **Jarak `200–500 m` (Transisi / Clustered LOD):** Chunk jauh mulai diringkas secara deterministik (dengan *hysteresis* jarak agar tidak berkedip).
+   - **Jarak `> 500 m` (HLOD Proxy Mesh):** Setiap zona/gunung sampah di kejauhan dibungkus menjadi **1 objek *Proxy Mesh* beresolusi rendah** (tekstur tumpukan sampah) sehingga **0 objek sampah kecil perlu digambar** di atas 500 m — memangkas ratusan ribu instance menjadi **1 draw call per gunung jauh**.
+3. **Re-Aktivasi & Tuning 6 Toggle Culling dari Admin Panel:**
+   - Seluruh 6 toggle culling (`enableFrustumCulling`, `enableOcclusionCulling`, `enableDistanceCulling`, `enableBackfaceCulling`, `enablePhysicsCulling`, `enableTickThrottling`) saat ini diset **`false` (OFF by default)** di kode, Supabase `world_tuning`, dan Admin Panel (`slop-trash-admin`) agar bebas glitch sambil menunggu arsitektur HLOD minggu depan.
