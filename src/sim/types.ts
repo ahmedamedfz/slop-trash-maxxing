@@ -376,32 +376,33 @@ export interface ZoneLayout {
 }
 
 /**
- * Layout modeled after the real TPST Bantar Gebang Topographic Map (110.3 Ha):
- * - West Main Entrance & Weighbridge (Jembatan Timbang) -> Lapak Loak "Bang Udin"
- * - West-South UPST Admin & Shelter Strip -> Tempat Singgah (4 racks + Book Podium) & Warung Kopi/P3K
- * - South-West Processing Strip (real Composting / PLTSa corridor) -> 5 Tier 2 Machines
- * - North / Center -> ZONA 1 Real Physical Trash Mountain
- * - South-East -> Iconic IPL Leachate Treatment Ponds (visual landmark) & Pos Bot Tier 2.5 Preview
+ * Layout modeled 1:1 after the real TPST Bantar Gebang Satellite Map (110.3 Ha, North = -Z):
+ * - North-West / Center (-Z): ZONA 1 Real Physical Trash Mountain inside the yellow Haul Road loop
+ * - West-Central Entrance (Cikiwul side): Main Access Road + Weighbridge -> Lapak Loak "Bang Udin"
+ * - Central Industrial Spine (NW->SE corridor below ZONA 1): Tempat Singgah (4 racks + Book Podium) & 5 Tier 2 Machines
+ * - South-West: Warung Kopi/P3K & Iconic 4-Basin Angled Blue-Teal Leachate Treatment Ponds (IPL)
+ * - South-East: Pos Bot Tier 2.5 Preview & Southern Zone
+ * - East Flank: Winding Cileungsi / Cipicung River Branch
  */
 export const WORLD_ZONES: Record<PadId, ZoneLayout> = {
-  // Main Entrance & Weighbridge (West-South)
-  lapak_loak: { id: 'lapak_loak', x: -16.5, z: 5.5, radius: 3.3 },
-  // UPST Admin / Warung Kopi & Pos P3K (South-West Entrance)
-  warung_p3k: { id: 'warung_p3k', x: -16.5, z: 12.0, radius: 2.8 },
-  // Tempat Singgah / Pos Alat (South-West Corridor beside Entrance)
-  book_podium: { id: 'book_podium', x: -11.5, z: 10.5, radius: 1.9 },
-  rack_bags: { id: 'rack_bags', x: -8.8, z: 10.5, radius: 2.1 },
-  rack_ppe: { id: 'rack_ppe', x: -5.5, z: 10.5, radius: 2.1 },
-  rack_tools: { id: 'rack_tools', x: -2.2, z: 10.5, radius: 2.1 },
-  rack_carts: { id: 'rack_carts', x: 1.2, z: 10.5, radius: 2.4 },
-  // Composting & Processing Facility Strip (East-South along Haul Road)
-  washer: { id: 'washer', x: 9.5, z: 4.0, radius: 2.8 },
-  composter: { id: 'composter', x: 14.8, z: 4.0, radius: 2.8 },
-  crusher: { id: 'crusher', x: 9.5, z: 10.0, radius: 2.8 },
-  thrift: { id: 'thrift', x: 14.8, z: 10.0, radius: 2.8 },
-  press_rdf: { id: 'press_rdf', x: 12.2, z: 15.5, radius: 3.0 },
-  // Tier 2.5 Pos Bot Preview (near South Leachate Ponds / Landfill Mining Unit)
-  pos_bot_preview: { id: 'pos_bot_preview', x: -8.5, z: 16.5, radius: 2.8 },
+  // West-Central Main Entrance & Weighbridge (Cikiwul Access Road)
+  lapak_loak: { id: 'lapak_loak', x: -15.5, z: 2.5, radius: 3.1 },
+  // Warung Kopi & Pos P3K (along West Access Road, north of Leachate Ponds)
+  warung_p3k: { id: 'warung_p3k', x: -15.5, z: 8.5, radius: 2.6 },
+  // Central Industrial Spine: Tempat Singgah / Pos Alat (south of open courtyard so chase cam is 100% unobstructed)
+  book_podium: { id: 'book_podium', x: -10.5, z: 7.8, radius: 1.8 },
+  rack_bags: { id: 'rack_bags', x: -7.8, z: 7.8, radius: 2.0 },
+  rack_ppe: { id: 'rack_ppe', x: -4.8, z: 7.8, radius: 2.0 },
+  rack_tools: { id: 'rack_tools', x: -1.8, z: 7.8, radius: 2.0 },
+  rack_carts: { id: 'rack_carts', x: 1.4, z: 7.8, radius: 2.3 },
+  // Central-East Processing Corridor (Composting / PLTSa strip along Haul Road)
+  washer: { id: 'washer', x: 7.5, z: 3.0, radius: 2.6 },
+  composter: { id: 'composter', x: 12.5, z: 3.0, radius: 2.6 },
+  crusher: { id: 'crusher', x: 7.5, z: 8.5, radius: 2.6 },
+  thrift: { id: 'thrift', x: 12.5, z: 8.5, radius: 2.6 },
+  press_rdf: { id: 'press_rdf', x: 10.0, z: 14.0, radius: 2.8 },
+  // South-Central Landfill Mining / Pos Bot Tier 2.5 Preview (east of Leachate Ponds)
+  pos_bot_preview: { id: 'pos_bot_preview', x: 0.5, z: 16.5, radius: 2.6 },
 };
 
 export const INITIAL_MOUNTAIN_KG = 55_000_000_000; // 55,000,000 tons

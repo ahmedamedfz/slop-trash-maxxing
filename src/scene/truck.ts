@@ -2,18 +2,19 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { TruckState } from '../sim/types';
 
-// Preallocated scratch vectors for zero-allocation spline animation along the Curved Haul Road:
-// Sweeps from West Main Entrance Weighbridge (-26.5, 1.8) past Lapak Loak (-15.5, 1.8)
-// and curves northeast right to the ZONA 1 dumping edge (-10.0, -4.5).
-const _p0 = new THREE.Vector3(-26.5, 0, 1.8);
-const _p1 = new THREE.Vector3(-15.5, 0, 1.8);
-const _p2 = new THREE.Vector3(-10.0, 0, -4.5);
+// Preallocated scratch vectors for zero-allocation cubic Bezier spline along the TPST Haul Road:
+// Enters from South-West Cikiwul Access Road (-26, 14), drives north through the
+// West Main Entrance Weighbridge (-17.5, 2.5), turns onto ZONA 1 Haul Road, and dumps at (-10.0, -5.0).
+const _p0 = new THREE.Vector3(-26.0, 0, 14.0);
+const _p1 = new THREE.Vector3(-20.0, 0, 8.5);
+const _p2 = new THREE.Vector3(-17.5, 0, 1.5);
+const _p3 = new THREE.Vector3(-10.0, 0, -5.0);
 const _pos = new THREE.Vector3();
 const _look = new THREE.Vector3();
 const _tmpCol = new THREE.Color();
 
-const DUMP_EDGE_X = -9.5;
-const DUMP_EDGE_Z = -4.5;
+const DUMP_EDGE_X = -10.0;
+const DUMP_EDGE_Z = -5.0;
 
 function smoothstep(t: number): number {
   const c = Math.max(0, Math.min(1, t));
@@ -236,14 +237,18 @@ export class OrangeGarbageTruck {
   }
 
   /**
-   * Evaluates quadratic Bezier along the West Main Entrance -> Weighbridge -> ZONA 1 Haul Road.
+   * Evaluates cubic Bezier along SW Cikiwul Access Road -> West Main Entrance Weighbridge -> ZONA 1 dump edge.
    */
   private evalRoadPoint(t: number, out: THREE.Vector3): THREE.Vector3 {
     const u = 1 - t;
+    const u2 = u * u;
+    const u3 = u2 * u;
+    const t2 = t * t;
+    const t3 = t2 * t;
     out.set(
-      u * u * _p0.x + 2 * u * t * _p1.x + t * t * _p2.x,
+      u3 * _p0.x + 3 * u2 * t * _p1.x + 3 * u * t2 * _p2.x + t3 * _p3.x,
       0,
-      u * u * _p0.z + 2 * u * t * _p1.z + t * t * _p2.z,
+      u3 * _p0.z + 3 * u2 * t * _p1.z + 3 * u * t2 * _p2.z + t3 * _p3.z,
     );
     return out;
   }

@@ -32,8 +32,8 @@ describe('engine', () => {
     const state = createInitialState(() => 0.5);
     expect(state.rupiah).toBe(0);
     expect(state.mountainRemainingKg).toBe(DEFAULT_WORLD_TUNING.initialMountainKg);
-    expect(state.player.x).toBe(0);
-    expect(state.player.z).toBe(4.5);
+    expect(state.player.x).toBe(-2);
+    expect(state.player.z).toBe(-0.2);
     expect(state.player.facingYaw).toBe(0);
     expect(state.player.fatiguePenalty).toBe(0);
     expect(state.player.injuryPenalty).toBe(0);

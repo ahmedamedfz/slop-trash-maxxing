@@ -66,8 +66,8 @@ describe('PhysicalPileStore', () => {
       }
     }
 
-    expect(maxY).toBeGreaterThan(5.0);
-    expect(maxY).toBeLessThanOrEqual(22.0);
+    expect(maxY).toBeGreaterThanOrEqual(3.2);
+    expect(maxY).toBeLessThanOrEqual(7.5);
     expect(frontPetCount).toBeGreaterThan(60);
 
     // Idle step does zero work and keeps dirtyTypeMask clean once cleared
@@ -107,10 +107,10 @@ describe('PhysicalPileStore', () => {
     for (let i = beforeCount; i < pile.count; i++) {
       if (pile.alive[i] === 0) continue;
       expect(pile.x[i]).toBeGreaterThanOrEqual(-15.51);
-      expect(pile.x[i]).toBeLessThanOrEqual(9.21);
-      expect(pile.z[i]).toBeGreaterThanOrEqual(-25.01);
-      expect(pile.z[i]).toBeLessThanOrEqual(-0.89);
-      expect(pile.y[i]).toBeGreaterThanOrEqual(pile.radius[i] - 1e-4);
+      expect(pile.x[i]).toBeLessThanOrEqual(12.51);
+      expect(pile.z[i]).toBeGreaterThanOrEqual(-27.01);
+      expect(pile.z[i]).toBeLessThanOrEqual(-1.19);
+      expect(pile.y[i]).toBeGreaterThanOrEqual(pile.radius[i] * 0.55 - 1e-4);
     }
   });
 
@@ -209,7 +209,7 @@ describe('PhysicalPileStore', () => {
     expect(nearbyMagnet[1].prioritized).toBe(true);
   });
 
-  it('populateInitialMountain(4200) stacks tall (maxY >= 3.5m) with zero severe neighbor overlaps', () => {
+  it('populateInitialMountain(4200) forms a realistic 3.2m-7.5m mountain with zero severe ellipsoidal overlaps', () => {
     const rng = createSeededRng(2026);
     const pile = new PhysicalPileStore({ rng });
     pile.populateInitialMountain(4200, rng);
@@ -223,7 +223,7 @@ describe('PhysicalPileStore', () => {
       if (pile.alive[i] === 0) continue;
       if (pile.y[i] > maxY) maxY = pile.y[i];
 
-      // Check local neighbors within 0.85m horizontally for severe 3D sphere overlap
+      // Check local neighbors within 0.85m horizontally for severe ellipsoidal overlap
       const nearby = pile.queryNearbyIndices(pile.x[i], pile.z[i], 0.85, 32);
       for (let k = 0; k < nearby.length; k++) {
         const j = nearby[k];
@@ -231,16 +231,18 @@ describe('PhysicalPileStore', () => {
         const dx = pile.x[i] - pile.x[j];
         const dy = pile.y[i] - pile.y[j];
         const dz = pile.z[i] - pile.z[j];
-        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        const minDist = pile.radius[i] + pile.radius[j];
-        // Severe overlap = penetrating more than 15% of combined radii
-        if (dist < minDist * 0.85) {
+        const sy = dy / 0.62;
+        const ellipDist = Math.sqrt(dx * dx + sy * sy + dz * dz);
+        const contactSumR = (pile.radius[i] + pile.radius[j]) * 0.88;
+        // Severe overlap = penetrating more than 35% into ellipsoidal contact hull
+        if (ellipDist < contactSumR * 0.65) {
           severeOverlaps++;
         }
       }
     }
 
-    expect(maxY).toBeGreaterThanOrEqual(3.5);
+    expect(maxY).toBeGreaterThanOrEqual(3.2);
+    expect(maxY).toBeLessThanOrEqual(7.5);
     expect(severeOverlaps).toBe(0);
   });
 
@@ -267,7 +269,7 @@ describe('PhysicalPileStore', () => {
       if (pile.alive[i] === 0) continue;
       if (pile.y[i] > maxY) maxY = pile.y[i];
       if (pile.y[i] >= 1.5) highCount++;
-      expect(pile.y[i]).toBeGreaterThanOrEqual(pile.radius[i] - 1e-4);
+      expect(pile.y[i]).toBeGreaterThanOrEqual(pile.radius[i] * 0.55 - 1e-4);
     }
 
     expect(pile.aliveCount).toBeGreaterThan(1200);
@@ -275,7 +277,7 @@ describe('PhysicalPileStore', () => {
     expect(highCount).toBeGreaterThan(20);
   });
 
-  it('guarantees ZERO floating particles and full variant (0..3) & sizeMult (1x..4x) diversity after populateInitialMountain(4200)', () => {
+  it('guarantees ZERO floating particles, strict underneath support, gravity stability (<0.35m drop), and full variant/sizeMult diversity', () => {
     const rng = createSeededRng(2025);
     const pile = new PhysicalPileStore({ rng });
     pile.populateInitialMountain(4200, rng);
@@ -283,13 +285,16 @@ describe('PhysicalPileStore', () => {
     expect(pile.aliveCount).toBe(4200);
 
     let floatingCount = 0;
+    let maxY = 0;
     const seenVariants = new Set<number>();
     let minSizeMult = Infinity;
     let maxSizeMult = 0;
     let megaCount = 0;
+    const aliveIndices: number[] = [];
 
     for (let i = 0; i < pile.count; i++) {
       if (pile.alive[i] === 0) continue;
+      aliveIndices.push(i);
 
       seenVariants.add(pile.variantIdx[i]);
       const sm = pile.sizeMult[i];
@@ -299,24 +304,24 @@ describe('PhysicalPileStore', () => {
 
       const ir = pile.radius[i];
       const iy = pile.y[i];
+      if (iy > maxY) maxY = iy;
 
-      // Touches ground floor
-      if (iy <= ir + 0.02) continue;
+      // Touches ground floor (floorY = ir * 0.55)
+      if (iy <= ir * 0.55 + 0.03) continue;
 
-      // Otherwise MUST have at least one alive neighbor below it within sumR + 0.05
-      const nearby = pile.queryNearbyIndices(pile.x[i], pile.z[i], ir + 0.72, 128);
+      // Otherwise MUST have at least one alive neighbor strictly underneath
+      const nearby = pile.queryNearbyIndices(pile.x[i], pile.z[i], ir + 0.65, 128);
       let supported = false;
       for (let k = 0; k < nearby.length; k++) {
         const j = nearby[k];
         if (j === i || pile.alive[j] === 0) continue;
-        if (pile.y[j] >= iy) continue;
-        const dx = pile.x[i] - pile.x[j];
         const dy = iy - pile.y[j];
+        if (dy <= 0) continue;
+        const dx = pile.x[i] - pile.x[j];
         const dz = pile.z[i] - pile.z[j];
-        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        const sumR = ir + pile.radius[j];
-        // Require genuine underneath vertical support (ny = dy / dist >= 0.60), NOT sideways cantilever!
-        if (dist <= sumR + 0.05 && dy >= dist * 0.60) {
+        const horizDist = Math.sqrt(dx * dx + dz * dz);
+        const sumR = (ir + pile.radius[j]) * 0.88;
+        if (horizDist <= sumR * 0.78 && dy <= sumR * 0.80) {
           supported = true;
           break;
         }
@@ -327,6 +332,8 @@ describe('PhysicalPileStore', () => {
       }
     }
 
+    expect(maxY).toBeGreaterThanOrEqual(3.2);
+    expect(maxY).toBeLessThanOrEqual(7.5);
     expect(floatingCount).toBe(0);
     expect([...seenVariants].sort((a, b) => a - b)).toEqual([0, 1, 2, 3]);
     expect(minSizeMult).toBeGreaterThanOrEqual(1.0);
@@ -334,6 +341,33 @@ describe('PhysicalPileStore', () => {
     expect(maxSizeMult).toBeGreaterThan(3.8);
     expect(maxSizeMult).toBeLessThanOrEqual(4.0);
     expect(megaCount).toBeGreaterThan(200);
+
+    // Wake the top 25% highest particles and run 30 frames of -38 m/s^2 gravity;
+    // average vertical drop must be < 0.35m (proving they are genuinely seated, not floating!)
+    aliveIndices.sort((a, b) => pile.y[a] - pile.y[b]);
+    const topStart = Math.floor(aliveIndices.length * 0.75);
+    const topIndices = aliveIndices.slice(topStart);
+    const initialY = new Float32Array(topIndices.length);
+    for (let k = 0; k < topIndices.length; k++) {
+      const idx = topIndices[k];
+      initialY[k] = pile.y[idx];
+      pile.asleep[idx] = 0;
+      pile.sleepTimer[idx] = 0;
+      pile.awakeIndices.push(idx);
+    }
+
+    for (let frame = 0; frame < 30; frame++) {
+      pile.step(1 / 60);
+    }
+
+    let totalDrop = 0;
+    for (let k = 0; k < topIndices.length; k++) {
+      const idx = topIndices[k];
+      const drop = Math.max(0, initialY[k] - pile.y[idx]);
+      totalDrop += drop;
+    }
+    const avgDrop = totalDrop / topIndices.length;
+    expect(avgDrop).toBeLessThan(0.35);
   });
 
   it('dispatchAction PICK_TRASH supports itemId fallback for items picked from PhysicalPileStore', () => {

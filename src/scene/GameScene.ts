@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DEFAULT_WORLD_TUNING } from '../sim/config/gameConfig';
 import { PhysicalPileStore } from '../sim/pileStore';
 import { WORLD_ZONES, type GameState, type PadId, type QualityPreset } from '../sim/types';
@@ -178,6 +177,31 @@ function smoothstep01(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+type InspectionCamMode = 'front' | 'aerial' | 'side';
+
+function parseInspectionQueryParams(): {
+  camMode: InspectionCamMode;
+  lockedTimeHours: number | null;
+} {
+  if (typeof window === 'undefined' || !window.location?.search) {
+    return { camMode: 'front', lockedTimeHours: null };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawCam = params.get('cam')?.toLowerCase();
+  const camMode: InspectionCamMode =
+    rawCam === 'aerial' || rawCam === 'side' || rawCam === 'front' ? rawCam : 'front';
+
+  const rawTime = params.get('time');
+  let lockedTimeHours: number | null = null;
+  if (rawTime !== null && rawTime.trim() !== '') {
+    const parsed = Number(rawTime);
+    if (Number.isFinite(parsed)) {
+      lockedTimeHours = ((parsed % 24) + 24) % 24;
+    }
+  }
+  return { camMode, lockedTimeHours };
+}
+
 export class GameScene {
   private readonly container: HTMLElement;
   private readonly callbacks: GameSceneCallbacks;
@@ -201,8 +225,11 @@ export class GameScene {
   // Environment meshes tracked for disposal
   private readonly envGeometries: THREE.BufferGeometry[] = [];
   private readonly envMaterials: THREE.Material[] = [];
-  private readonly palmsMesh: THREE.InstancedMesh;
   private readonly moveMarker: THREE.Mesh;
+
+  // URL query inspection overrides (?cam=aerial|side|front&time=12)
+  private readonly inspectionCamMode: InspectionCamMode;
+  private readonly lockedTimeHours: number | null;
 
   // Pooled particle burst InstancedMesh
   private readonly particleMesh: THREE.InstancedMesh;
@@ -253,6 +280,10 @@ export class GameScene {
     this.container = container;
     this.callbacks = callbacks;
 
+    const inspection = parseInspectionQueryParams();
+    this.inspectionCamMode = inspection.camMode;
+    this.lockedTimeHours = inspection.lockedTimeHours;
+
     // Renderer
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -278,12 +309,13 @@ export class GameScene {
     this.scene = new THREE.Scene();
     this.bgColor = new THREE.Color('#87ceeb');
     this.scene.background = this.bgColor;
-    this.fog = new THREE.Fog('#c8e6f7', 42, 128);
+    const isAerial = this.inspectionCamMode === 'aerial';
+    this.fog = new THREE.Fog('#c8e6f7', isAerial ? 150 : 42, isAerial ? 300 : 128);
     this.scene.fog = this.fog;
 
     // Camera
     const aspect = Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(48, aspect, 0.4, 220);
+    this.camera = new THREE.PerspectiveCamera(48, aspect, 0.4, isAerial ? 320 : 220);
 
     // Sunlit tropical lighting (dynamically arcs across 24h cycle)
     this.hemiLight = new THREE.HemisphereLight('#87CEEB', '#A67B5B', 0.94);
@@ -305,9 +337,9 @@ export class GameScene {
     // Procedural PBR textures
     this.textures = createProceduralTextures();
 
-    // Yard ground, tropical palms, and move marker (curved Haul Road is built in LandfillZoneBackdrop)
+    // Surrounding Bekasi lush terrain & tap-to-move destination marker
+    // (TPST interior pad, haul roads, river, IPL ponds & tropical trees are built in LandfillZoneBackdrop)
     const env = this.buildEnvironment();
-    this.palmsMesh = env.palmsMesh;
     this.moveMarker = env.moveMarker;
 
     // Clean landfill ground zone & perimeter retaining wall backdrop (no fake mountain!)
@@ -361,90 +393,23 @@ export class GameScene {
   }
 
   private buildEnvironment(): {
-    palmsMesh: THREE.InstancedMesh;
     moveMarker: THREE.Mesh;
   } {
-    // Sunlit tropical yard ground
-    const groundGeo = new THREE.PlaneGeometry(140, 140);
+    // Lush tropical Bekasi surrounding ground plane (contrasts cleanly with sandy-brown TPST interior)
+    const groundGeo = new THREE.PlaneGeometry(220, 220);
     groundGeo.rotateX(-Math.PI / 2);
     const groundMat = new THREE.MeshStandardMaterial({
+      color: '#7da860',
       map: this.textures.groundAlbedo,
       bumpMap: this.textures.groundBump,
       bumpScale: 0.14,
-      roughness: 0.92,
+      roughness: 0.94,
     });
     this.envGeometries.push(groundGeo);
     this.envMaterials.push(groundMat);
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.receiveShadow = true;
     this.scene.add(ground);
-
-    // Decorative tropical palm trees framing the TPA perimeter (merged trunk+crown = 1 draw call!)
-    const palmCoords: Array<[number, number, number]> = [
-      [-26, -4, 1.05],
-      [-28, 8, 0.95],
-      [-26, 20, 1.15],
-      [-14, 24, 0.9],
-      [-2, 25, 1.1],
-      [10, 24, 1.0],
-      [22, 21, 1.15],
-      [24, 10, 0.95],
-      [23, -2, 1.05],
-      [25, -10, 1.2],
-      [-27, -14, 1.1],
-      [18, 25, 0.88],
-    ];
-
-    const trunkG = new THREE.CylinderGeometry(0.18, 0.28, 4.4, 7).toNonIndexed();
-    trunkG.translate(0, 2.2, 0);
-    const crownG = new THREE.DodecahedronGeometry(1.55, 0).toNonIndexed();
-    crownG.scale(1.15, 0.65, 1.15);
-    crownG.translate(0, 4.6, 0);
-
-    const paintGeo = (g: THREE.BufferGeometry, hex: string): void => {
-      if (!g.getAttribute('normal')) g.computeVertexNormals();
-      const vCount = g.getAttribute('position').count;
-      if (!g.getAttribute('uv')) {
-        g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vCount * 2), 2));
-      }
-      _pColor.set(hex);
-      const cols = new Float32Array(vCount * 3);
-      for (let v = 0; v < vCount; v++) {
-        cols[v * 3] = _pColor.r;
-        cols[v * 3 + 1] = _pColor.g;
-        cols[v * 3 + 2] = _pColor.b;
-      }
-      g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-    };
-    paintGeo(trunkG, '#8d6e63');
-    paintGeo(crownG, '#4ade80');
-    const palmGeo = mergeGeometries([trunkG, crownG], false);
-    trunkG.dispose();
-    crownG.dispose();
-    if (!palmGeo) {
-      throw new Error('Failed to merge palm tree geometry');
-    }
-    const palmMat = new THREE.MeshStandardMaterial({
-      color: '#ffffff',
-      vertexColors: true,
-      roughness: 0.8,
-    });
-    this.envGeometries.push(palmGeo);
-    this.envMaterials.push(palmMat);
-
-    const palmsMesh = new THREE.InstancedMesh(palmGeo, palmMat, palmCoords.length);
-    const dummy = new THREE.Object3D();
-    for (let i = 0; i < palmCoords.length; i++) {
-      const [px, pz, sc] = palmCoords[i];
-      dummy.position.set(px, 0, pz);
-      dummy.rotation.set(0.05 * ((i % 3) - 1), i * 0.9, 0.04 * ((i % 2) - 0.5));
-      dummy.scale.set(sc, sc, sc);
-      dummy.updateMatrix();
-      palmsMesh.setMatrixAt(i, dummy.matrix);
-    }
-    palmsMesh.castShadow = true;
-    palmsMesh.instanceMatrix.needsUpdate = true;
-    this.scene.add(palmsMesh);
 
     // Click/tap-to-move destination ring marker
     const markerGeo = new THREE.RingGeometry(0.32, 0.48, 20);
@@ -462,7 +427,7 @@ export class GameScene {
     moveMarker.visible = false;
     this.scene.add(moveMarker);
 
-    return { palmsMesh, moveMarker };
+    return { moveMarker };
   }
 
   private buildParticlePool(): THREE.InstancedMesh {
@@ -549,19 +514,16 @@ export class GameScene {
       this.renderer.setPixelRatio(Math.min(dpr, 1));
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
-      this.palmsMesh.visible = false;
     } else if (preset === 'medium') {
       this.renderer.setPixelRatio(Math.min(dpr, 1.5));
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
       this.sunLight.shadow.mapSize.set(1024, 1024);
-      this.palmsMesh.visible = true;
     } else {
       this.renderer.setPixelRatio(Math.min(dpr, 2));
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
       this.sunLight.shadow.mapSize.set(2048, 2048);
-      this.palmsMesh.visible = true;
     }
     if (this.sunLight.shadow.map) {
       this.sunLight.shadow.map.dispose();
@@ -699,7 +661,7 @@ export class GameScene {
   }
 
   private update(dt: number): void {
-    const timeOfDay = this.latestState?.clock?.timeOfDayHours ?? 10;
+    const timeOfDay = this.lockedTimeHours ?? this.latestState?.clock?.timeOfDayHours ?? 10;
     const nightFactor = this.updateDayNightCycle(timeOfDay);
 
     this.pileStore.step(dt);
@@ -905,6 +867,19 @@ export class GameScene {
   }
 
   private updateCameraTransform(): void {
+    if (this.inspectionCamMode === 'aerial') {
+      // North-up (-Z) top-down satellite map view of TPST Bantar Gebang
+      this.camera.position.set(0, 72, 4);
+      this.camera.lookAt(0, 0, 2);
+      return;
+    }
+    if (this.inspectionCamMode === 'side') {
+      // Close side-profile view of the ZONA 1 trash mountain silhouette
+      this.camera.position.set(-24, 5.5, -10);
+      this.camera.lookAt(-2, 3.0, -12);
+      return;
+    }
+
     const horizDist = Math.cos(this.camPitch) * this.camDist;
     const camX = this.camTarget.x + Math.sin(this.camYaw) * horizDist;
     const camY = this.camTarget.y + Math.sin(this.camPitch) * this.camDist;

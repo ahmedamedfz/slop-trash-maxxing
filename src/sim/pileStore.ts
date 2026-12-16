@@ -40,9 +40,13 @@ export interface PileSurfaceSample {
 
 const DEFAULT_INITIAL_CAPACITY = 16384;
 const DEFAULT_DUMP_RATE_KG_PER_SEC = 2100;
-const DEFAULT_CELL_SIZE = 1.4; // >= 2 * MAX_PARTICLE_RADIUS (0.68m)
+const DEFAULT_CELL_SIZE = 1.15; // >= 2 * MAX_PARTICLE_RADIUS (0.56m)
 const DEFAULT_VERLET_SUBSTEPS = 4;
-const MAX_PARTICLE_RADIUS = 0.68;
+const MAX_PARTICLE_RADIUS = 0.56;
+const VERTICAL_SQUASH = 0.62;
+const INV_VERTICAL_SQUASH = 1 / VERTICAL_SQUASH;
+const CONTACT_PACK = 0.88;
+const FLOOR_Y_MULT = 0.55;
 const DEFAULT_GRAVITY = -38.0;
 const DEFAULT_VARIANT_COUNT = 4;
 const DEFAULT_SIZE_SCALE_MIN = 1.0;
@@ -51,25 +55,25 @@ const DAMPING = 0.94;
 const SLEEP_DURATION_SEC = 0.35;
 const MAX_SUBSTEP_DT = 0.05;
 const MAX_STEP_DISPLACEMENT = 0.45;
-const MAX_NEIGHBOR_CHECKS = 64;
+const MAX_NEIGHBOR_CHECKS = 256;
 
-// Landfill playable footprint & bounds
+// Landfill playable footprint & bounds (ZONA 1 TPST Bantar Gebang, cleanly north of central spine)
 const MOUNTAIN_MIN_X = -14.5;
-const MOUNTAIN_MAX_X = 8.5;
-const MOUNTAIN_MIN_Z = -23.5;
-const MOUNTAIN_MAX_Z = -1.6;
+const MOUNTAIN_MAX_X = 11.5;
+const MOUNTAIN_MIN_Z = -26.0;
+const MOUNTAIN_MAX_Z = -2.2;
 
 const LANDFILL_MIN_X = -15.5;
-const LANDFILL_MAX_X = 9.2;
-const LANDFILL_MIN_Z = -25.0;
-const LANDFILL_MAX_Z = -0.9;
+const LANDFILL_MAX_X = 12.5;
+const LANDFILL_MIN_Z = -27.0;
+const LANDFILL_MAX_Z = -1.2;
 
 // 3D Spatial Hash Grid bounds (covers full landfill with headroom)
 const GRID_MIN_X = -17.0;
-const GRID_MAX_X = 11.0;
+const GRID_MAX_X = 14.0;
 const GRID_MIN_Y = 0.0;
 const GRID_MAX_Y = 22.0;
-const GRID_MIN_Z = -26.5;
+const GRID_MIN_Z = -28.5;
 const GRID_MAX_Z = 2.0;
 
 // Precomputed lookup tables for PHASE1_ACTIVE_WASTE
@@ -155,19 +159,28 @@ function mountainPeakHeight(x: number, z: number): number {
 
   let h = Math.max(
     // Main central peak (tallest ridge)
-    cone(-3.2, -15.4, 6.25, 0.62, 0.58),
+    cone(-1.8, -16.2, 6.2, 0.52, 0.50),
     // Left secondary peak
-    cone(-9.4, -14.2, 5.2, 0.72, 0.64),
+    cone(-8.8, -15.0, 5.2, 0.62, 0.56),
     // Right secondary peak
-    cone(3.1, -14.6, 5.0, 0.72, 0.64),
-    // Broad front-mid ridge rising cleanly from z ≈ -2.0 at ~36°
-    cone(-3.0, -7.2, 3.75, 0.25, 0.58),
+    cone(5.2, -15.2, 5.0, 0.62, 0.56),
+    // Broad front-mid ridge rising cleanly from z ≈ -2.2 at ~34°
+    cone(-1.6, -8.2, 3.7, 0.22, 0.52),
     // Front-left & front-right shoulders
-    cone(-9.2, -5.8, 2.65, 0.42, 0.54),
-    cone(3.4, -5.8, 2.55, 0.42, 0.54),
+    cone(-8.6, -6.6, 2.6, 0.38, 0.48),
+    cone(5.6, -6.6, 2.5, 0.38, 0.48),
   );
 
-  if (h <= 0) return 0;
+  if (h <= 0.45) return 0;
+
+  // Organic radial falloff so the ZONA 1 footprint has natural rounded/terraced lobes instead of a rigid rectangle
+  const nx = (x - -1.5) / 13.0;
+  const nz = (z - -14.0) / 11.8;
+  const r2 = nx * nx + nz * nz;
+  if (r2 > 1.05) return 0;
+  const edgeSoft = clamp((1.05 - r2) * 2.2, 0, 1);
+  h *= edgeSoft;
+  if (h <= 0.35) return 0;
 
   // Subtle organic ridgeline undulation
   h += 0.16 * Math.sin(x * 0.45 + 0.7) * Math.cos(z * 0.48 - 0.4);
@@ -433,7 +446,7 @@ export class PhysicalPileStore {
         : Math.floor(this.rng() * this.variantCount) % this.variantCount;
     const typeBaseR = TYPE_RADIUS[tIdx] ?? this.baseParticleRadius;
     const radiusVal =
-      opts.radius ?? clamp(typeBaseR * Math.pow(sizeMultVal, 0.52), 0.22, MAX_PARTICLE_RADIUS);
+      opts.radius ?? clamp(typeBaseR * Math.pow(sizeMultVal, 0.48), 0.22, MAX_PARTICLE_RADIUS);
     const objectWeightKg = TYPE_WEIGHT_KG[tIdx] * sizeMultVal;
     const rotXVal = opts.rotX ?? (this.rng() - 0.5) * Math.PI * 1.25;
     const rotYVal = opts.rotY ?? this.rng() * Math.PI * 2;
@@ -489,16 +502,16 @@ export class PhysicalPileStore {
   public populateInitialMountain(targetCount = 4200, rng: () => number = this.rng): void {
     if (targetCount <= 0) return;
 
-    const dx = 1.18;
-    const dz = 1.02; // dx * sqrt(3)/2 for hexagonal close-packing
-    const dy = 0.65; // vertical layer step tuned for 1x-4x sizeMult radii
-    const baseR = 0.34;
+    const dx = 1.04;
+    const dz = 0.90; // dx * sqrt(3)/2 for hexagonal close-packing
+    const dy = 0.48; // vertical layer step tuned for ellipsoidal vertical stacking (0.62 squash)
+    const baseR = 0.22;
     const jitter = 0.04;
-    const maxLayers = 12;
+    const maxLayers = 13;
 
     // Collect valid bottom-up HCP lattice sites inside the mountain envelope.
-    // Broad base skirt (tapering gently to the front toe z ≈ -2) ensures all 4200
-    // polydisperse (1x-4x) objects fit cleanly on HCP sites with a natural ~10-14m peak.
+    // Broad base skirt (tapering gently to the front toe z ≈ -2.2) ensures all 4200
+    // polydisperse (1x-4x) objects fit cleanly on HCP sites forming a realistic 4.0-6.2m mountain.
     const sites: Array<{ x: number; y: number; z: number; layer: number }> = [];
 
     for (let layer = 0; layer < maxLayers; layer++) {
@@ -519,8 +532,8 @@ export class PhysicalPileStore {
           const pxBase = gx + rowOffsetX + layerOffsetX;
           if (pxBase < MOUNTAIN_MIN_X + 0.35 || pxBase > MOUNTAIN_MAX_X - 0.35) continue;
 
-          const frontTaper = clamp((-1.6 - pzBase) / 3.8, 0.15, 1);
-          const peakH = Math.max(5.8 * frontTaper, mountainPeakHeight(pxBase, pzBase) * 1.65);
+          const frontTaper = clamp((MOUNTAIN_MAX_Z - pzBase) / 4.0, 0.15, 1);
+          const peakH = Math.max(4.4 * frontTaper, mountainPeakHeight(pxBase, pzBase) * 1.05);
           if (peakH < layerY) continue;
 
           // Keep clear of facility pads
@@ -656,18 +669,117 @@ export class PhysicalPileStore {
       spawned++;
     }
 
-    // Mathematically guarantee ZERO floating particles and ZERO overlaps
+    // Mathematically guarantee ZERO floating particles and tight ellipsoidal seating
     this.groundAllParticlesBottomUp();
+
+    // Run 12 quick real-gravity Verlet settling steps (dt = 1/60) on the top 25% highest
+    // particles so EVERY top object genuinely falls & seats itself tightly before sleeping.
+    const aliveSorted: number[] = [];
+    for (let i = 0; i < this.count; i++) {
+      if (this.alive[i] === 1) {
+        aliveSorted.push(i);
+      }
+    }
+    if (aliveSorted.length > 0) {
+      aliveSorted.sort((a, b) => this.y[a] - this.y[b]);
+      const startTop = Math.floor(aliveSorted.length * 0.75);
+      for (let k = startTop; k < aliveSorted.length; k++) {
+        const idx = aliveSorted[k];
+        this.asleep[idx] = 0;
+        this.sleepTimer[idx] = 0;
+        if (this.isInAwakeList[idx] === 0) {
+          this.isInAwakeList[idx] = 1;
+          this.awakeIndices.push(idx);
+        }
+      }
+
+      for (let s = 0; s < 12; s++) {
+        this.step(1 / 60);
+      }
+
+      // Put all remaining awake particles cleanly back to sleep for 0 ms/frame idle cost
+      for (let a = 0; a < this.awakeIndices.length; a++) {
+        const idx = this.awakeIndices[a];
+        if (this.alive[idx] === 1) {
+          this.asleep[idx] = 1;
+          this.sleepTimer[idx] = 0;
+          this.prevX[idx] = this.x[idx];
+          this.prevY[idx] = this.y[idx];
+          this.prevZ[idx] = this.z[idx];
+        }
+        this.isInAwakeList[idx] = 0;
+      }
+      this.awakeIndices.length = 0;
+
+      // Seat any top-25% particle that was still mid-fall at frame 12 so ZERO particles freeze in mid-air
+      const topParticles = aliveSorted.slice(startTop);
+      topParticles.sort((a, b) => this.y[a] - this.y[b]);
+      for (let k = 0; k < topParticles.length; k++) {
+        const idx = topParticles[k];
+        if (this.alive[idx] === 0) continue;
+        const ir = this.radius[idx];
+        const floorY = ir * FLOOR_Y_MULT;
+        if (this.y[idx] <= floorY + 0.02) continue;
+
+        const ix = this.x[idx];
+        const iz = this.z[idx];
+        const searchR = ir + MAX_PARTICLE_RADIUS + 0.05;
+        const minCx = this.worldToCellX(ix - searchR);
+        const maxCx = this.worldToCellX(ix + searchR);
+        const minCz = this.worldToCellZ(iz - searchR);
+        const maxCz = this.worldToCellZ(iz + searchR);
+
+        let highestUnderY = floorY;
+        let hasUnderSupport = false;
+        for (let cz = minCz; cz <= maxCz; cz++) {
+          for (let cx = minCx; cx <= maxCx; cx++) {
+            for (let cy = 0; cy < this.gridNy; cy++) {
+              let j = this.gridHead[this.cellIndex(cx, cy, cz)];
+              while (j !== -1) {
+                if (j !== idx && this.alive[j] === 1 && this.y[j] < this.y[idx]) {
+                  const dx = ix - this.x[j];
+                  const dz = iz - this.z[j];
+                  const horizDistSq = dx * dx + dz * dz;
+                  const sumR = (ir + this.radius[j]) * CONTACT_PACK;
+                  const strictMaxH = sumR * 0.74;
+                  if (horizDistSq <= strictMaxH * strictMaxH) {
+                    const contactY =
+                      this.y[j] + Math.sqrt(sumR * sumR - horizDistSq) * VERTICAL_SQUASH;
+                    if (contactY > highestUnderY) {
+                      highestUnderY = contactY;
+                    }
+                    const dy = this.y[idx] - this.y[j];
+                    if (dy <= sumR * 0.78) {
+                      hasUnderSupport = true;
+                    }
+                  }
+                }
+                j = this.cellNext[j];
+              }
+            }
+          }
+        }
+
+        if (!hasUnderSupport) {
+          this.y[idx] = highestUnderY;
+          this.prevY[idx] = highestUnderY;
+          this.gridUpdate(idx);
+        }
+      }
+
+      this.markAllDirty();
+    }
   }
 
   /**
-   * Bottom-up deterministic drop-and-roll grounding pass:
+   * Bottom-up deterministic ellipsoidal drop-and-roll grounding pass:
    * Sorts all alive particles by ascending Y, clears & rebuilds the 3D spatial grid
-   * incrementally, and drops every particle onto either the ground floor or SQUARE
-   * underneath support (horizDist <= 0.70 * sumR, contact normal ny >= 0.71).
-   * If a particle only grazes a neighbor's side edge (cantilever overhang), it rolls
-   * outward and drops further until genuinely supported from below.
-   * Guarantees ZERO floating objects and ZERO floating side-cantilevers.
+   * incrementally, and drops every particle onto either the ground floor (ir * 0.55)
+   * or genuine underneath support (horizDist <= 0.68 * sumR) using ellipsoidal vertical
+   * contact (VERTICAL_SQUASH = 0.62).
+   * If a particle only grazes a neighbor's side edge (overhang), it rolls outward downhill
+   * away from that neighbor (up to 6 attempts) until squarely supported or on the floor.
+   * Final resting height strictly considers only underneath neighbors (horizDist <= 0.72 * sumR).
    */
   public groundAllParticlesBottomUp(): void {
     const aliveList: number[] = [];
@@ -700,16 +812,14 @@ export class PhysicalPileStore {
     this.awakeIndices.length = 0;
     this.isInAwakeList.fill(0);
 
-    const CONTACT_PACK = 0.98;
-    const MAX_ROLL_ATTEMPTS = 24;
+    const MAX_ROLL_ATTEMPTS = 6;
 
     for (let k = 0; k < aliveList.length; k++) {
       const i = aliveList[k];
       let ix = xArr[i];
       let iz = zArr[i];
       const ir = radArr[i];
-      const floorY = ir;
-      let supportY = floorY;
+      const floorY = ir * FLOOR_Y_MULT;
 
       for (let attempt = 0; attempt < MAX_ROLL_ATTEMPTS; attempt++) {
         const searchR = ir + MAX_PARTICLE_RADIUS + 0.05;
@@ -718,7 +828,7 @@ export class PhysicalPileStore {
         const minCz = this.worldToCellZ(iz - searchR);
         const maxCz = this.worldToCellZ(iz + searchR);
 
-        supportY = floorY;
+        let supportY = floorY;
         let supportJ = -1;
         let supportHorizDist = 0;
         let supportSumR = 0;
@@ -733,7 +843,8 @@ export class PhysicalPileStore {
                 const horizDistSq = dx * dx + dz * dz;
                 const sumR = (ir + radArr[j]) * CONTACT_PACK;
                 if (horizDistSq < sumR * sumR) {
-                  const contactY = yArr[j] + Math.sqrt(sumR * sumR - horizDistSq);
+                  const contactY =
+                    yArr[j] + Math.sqrt(sumR * sumR - horizDistSq) * VERTICAL_SQUASH;
                   if (contactY > supportY) {
                     supportY = contactY;
                     supportJ = j;
@@ -747,36 +858,25 @@ export class PhysicalPileStore {
           }
         }
 
-        // Grounded on floor OR squarely supported from underneath (ny >= 0.66) -> stable!
-        if (supportJ === -1 || supportHorizDist <= supportSumR * 0.74) {
+        // Grounded on floor OR genuinely underneath support (horizDist <= 0.68 * sumR) -> stable!
+        if (supportJ === -1 || supportHorizDist <= supportSumR * 0.68) {
           break;
         }
 
-        // If jammed against a wall or bouncing between two edges, nudge inward toward the broad mountain core
-        if (attempt >= 6) {
-          const toCenterX = -3.5 - ix;
-          const toCenterZ = -13.5 - iz;
-          const cLen = Math.hypot(toCenterX, toCenterZ) || 1;
-          const jitterAngle = ((i * 73 + attempt * 37) % 360) * (Math.PI / 180);
-          ix = clamp(
-            ix + (toCenterX / cLen) * 0.9 + Math.cos(jitterAngle) * 0.65,
-            LANDFILL_MIN_X + ir,
-            LANDFILL_MAX_X - ir,
-          );
-          iz = clamp(
-            iz + (toCenterZ / cLen) * 0.9 + Math.sin(jitterAngle) * 0.65,
-            LANDFILL_MIN_Z + ir,
-            LANDFILL_MAX_Z - ir,
-          );
-        } else {
-          // Otherwise, particle only grazed a side edge (cantilever overhang!) ->
-          // roll outward off the edge so it drops down onto lower support or floor without overlapping.
-          const rdx = ix - xArr[supportJ];
-          const rdz = iz - zArr[supportJ];
-          const inv = supportHorizDist > 1e-4 ? 1 / supportHorizDist : 1;
-          const push = supportSumR - supportHorizDist + 0.12;
-          ix = clamp(ix + rdx * inv * push, LANDFILL_MIN_X + ir, LANDFILL_MAX_X - ir);
-          iz = clamp(iz + rdz * inv * push, LANDFILL_MIN_Z + ir, LANDFILL_MAX_Z - ir);
+        // Highest touching neighbor is a side-edge overhang -> roll outward downhill away from j
+        const rdx = ix - xArr[supportJ];
+        const rdz = iz - zArr[supportJ];
+        const inv = supportHorizDist > 1e-4 ? 1 / supportHorizDist : 1;
+        const push = supportSumR - supportHorizDist + 0.22;
+        const targetX = ix + rdx * inv * push;
+        const targetZ = iz + rdz * inv * push;
+        ix = clamp(targetX, LANDFILL_MIN_X + ir, LANDFILL_MAX_X - ir);
+        iz = clamp(targetZ, LANDFILL_MIN_Z + ir, LANDFILL_MAX_Z - ir);
+        // If clamped against a landfill boundary wall, slide tangentially along the wall
+        if (Math.abs(ix - targetX) > 1e-3 || Math.abs(iz - targetZ) > 1e-3) {
+          const sign = ((i + attempt) & 1) === 0 ? 1 : -1;
+          ix = clamp(ix - rdz * inv * 0.45 * sign, LANDFILL_MIN_X + ir, LANDFILL_MAX_X - ir);
+          iz = clamp(iz + rdx * inv * 0.45 * sign, LANDFILL_MIN_Z + ir, LANDFILL_MAX_Z - ir);
         }
 
         // Keep outside facility pads
@@ -794,11 +894,70 @@ export class PhysicalPileStore {
         }
       }
 
+      // Final placement: compute supportY strictly from underneath neighbors (horizDist <= sumR * 0.72)
+      let finalSupportY = floorY;
+      const searchR = ir + MAX_PARTICLE_RADIUS + 0.05;
+      const minCx = this.worldToCellX(ix - searchR);
+      const maxCx = this.worldToCellX(ix + searchR);
+      const minCz = this.worldToCellZ(iz - searchR);
+      const maxCz = this.worldToCellZ(iz + searchR);
+
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          for (let cy = 0; cy < this.gridNy; cy++) {
+            let j = this.gridHead[this.cellIndex(cx, cy, cz)];
+            while (j !== -1) {
+              const dx = ix - xArr[j];
+              const dz = iz - zArr[j];
+              const horizDistSq = dx * dx + dz * dz;
+              const sumR = (ir + radArr[j]) * CONTACT_PACK;
+              const strictMaxH = sumR * 0.72;
+              if (horizDistSq <= strictMaxH * strictMaxH) {
+                const contactY = yArr[j] + Math.sqrt(sumR * sumR - horizDistSq) * VERTICAL_SQUASH;
+                if (contactY > finalSupportY) {
+                  finalSupportY = contactY;
+                }
+              }
+              j = this.cellNext[j];
+            }
+          }
+        }
+      }
+
+      // Resolve any remaining horizontal side-neighbor penetration at finalSupportY without raising into a cantilever
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          for (let cy = 0; cy < this.gridNy; cy++) {
+            let j = this.gridHead[this.cellIndex(cx, cy, cz)];
+            while (j !== -1) {
+              const dx = ix - xArr[j];
+              const dy = finalSupportY - yArr[j];
+              const dz = iz - zArr[j];
+              const sumR = (ir + radArr[j]) * CONTACT_PACK;
+              const sy = dy * INV_VERTICAL_SQUASH;
+              const ellipDistSq = dx * dx + sy * sy + dz * dz;
+              if (ellipDistSq < sumR * sumR * 0.64) {
+                const hDist = Math.hypot(dx, dz);
+                if (hDist > 1e-4) {
+                  const neededH = Math.sqrt(Math.max(0, sumR * sumR * 0.72 - sy * sy));
+                  if (neededH > hDist) {
+                    const scale = neededH / hDist;
+                    ix = clamp(xArr[j] + dx * scale, LANDFILL_MIN_X + ir, LANDFILL_MAX_X - ir);
+                    iz = clamp(zArr[j] + dz * scale, LANDFILL_MIN_Z + ir, LANDFILL_MAX_Z - ir);
+                  }
+                }
+              }
+              j = this.cellNext[j];
+            }
+          }
+        }
+      }
+
       xArr[i] = ix;
-      yArr[i] = supportY;
+      yArr[i] = finalSupportY;
       zArr[i] = iz;
       prevXArr[i] = ix;
-      prevYArr[i] = supportY;
+      prevYArr[i] = finalSupportY;
       prevZArr[i] = iz;
       asleepArr[i] = 1;
       sleepTimerArr[i] = 0;
@@ -816,12 +975,12 @@ export class PhysicalPileStore {
   ): void {
     const isFrontSlope = site.z >= -5.2;
     const tIdx =
-      isFrontSlope && rng() < 0.16 ? PET_CLEAR_TYPE_IDX : pickWeightedTypeIdx(rng);
+      isFrontSlope && rng() < 0.28 ? PET_CLEAR_TYPE_IDX : pickWeightedTypeIdx(rng);
     const sizeMultVal =
       this.sizeScaleMin + Math.pow(rng(), 2.2) * (this.sizeScaleMax - this.sizeScaleMin);
     const variantVal = Math.floor(rng() * this.variantCount) % this.variantCount;
     const typeBaseR = TYPE_RADIUS[tIdx] ?? this.baseParticleRadius;
-    const radiusVal = clamp(typeBaseR * Math.pow(sizeMultVal, 0.52), 0.22, MAX_PARTICLE_RADIUS);
+    const radiusVal = clamp(typeBaseR * Math.pow(sizeMultVal, 0.48), 0.22, MAX_PARTICLE_RADIUS);
 
     const px = clamp(
       site.x + (rng() - 0.5) * 2 * jitter,
@@ -833,7 +992,7 @@ export class PhysicalPileStore {
       LANDFILL_MIN_Z + 0.4,
       LANDFILL_MAX_Z - 0.3,
     );
-    const py = Math.max(radiusVal, site.y + (rng() - 0.5) * jitter * 0.5);
+    const py = Math.max(radiusVal * FLOOR_Y_MULT, site.y + (rng() - 0.5) * jitter * 0.5);
 
     this.spawnObject(tIdx, px, py, pz, {
       rotX: (rng() - 0.5) * Math.PI * 1.25,
@@ -1046,7 +1205,7 @@ export class PhysicalPileStore {
       while (kgBudget > 0 && this.pendingDumpKg > 0) {
         const tIdx = pickWeightedTypeIdx(this.rng);
         const angle = this.rng() * Math.PI * 2;
-        const spread = Math.sqrt(this.rng()) * 1.1;
+        const spread = Math.sqrt(this.rng()) * 0.92;
         const sx = clamp(
           this.dumpX + Math.cos(angle) * spread,
           LANDFILL_MIN_X + 0.5,
@@ -1060,9 +1219,9 @@ export class PhysicalPileStore {
         const sy = 4.4 + this.rng() * 0.9;
 
         // Gentle outward cascade velocity so items stack into a ~38° cone and roll down naturally
-        const speed = 0.35 + this.rng() * 0.85;
+        const speed = 0.22 + this.rng() * 0.55;
         const vx = Math.cos(angle) * speed;
-        const vz = Math.sin(angle) * speed + 0.15;
+        const vz = Math.sin(angle) * speed + 0.12;
         const vy = -1.2 - this.rng() * 0.9;
 
         const spawnedIdx = this.spawnObject(tIdx, sx, sy, sz, {
@@ -1146,16 +1305,15 @@ export class PhysicalPileStore {
         const iz = zArr[i];
         const ir = radArr[i];
 
-        const cx0 = this.worldToCellX(ix);
-        const cy0 = this.worldToCellY(iy);
-        const cz0 = this.worldToCellZ(iz);
+        const searchR = (ir + MAX_PARTICLE_RADIUS) * CONTACT_PACK + 0.04;
+        const searchY = searchR * VERTICAL_SQUASH + 0.04;
 
-        const minCx = cx0 > 0 ? cx0 - 1 : 0;
-        const maxCx = cx0 < this.gridNx - 1 ? cx0 + 1 : this.gridNx - 1;
-        const minCy = cy0 > 0 ? cy0 - 1 : 0;
-        const maxCy = cy0 < this.gridNy - 1 ? cy0 + 1 : this.gridNy - 1;
-        const minCz = cz0 > 0 ? cz0 - 1 : 0;
-        const maxCz = cz0 < this.gridNz - 1 ? cz0 + 1 : this.gridNz - 1;
+        const minCx = this.worldToCellX(ix - searchR);
+        const maxCx = this.worldToCellX(ix + searchR);
+        const minCy = this.worldToCellY(iy - searchY);
+        const maxCy = this.worldToCellY(iy + searchY);
+        const minCz = this.worldToCellZ(iz - searchR);
+        const maxCz = this.worldToCellZ(iz + searchR);
 
         let checks = 0;
 
@@ -1166,52 +1324,58 @@ export class PhysicalPileStore {
               while (j !== -1 && checks < MAX_NEIGHBOR_CHECKS) {
                 if (j !== i && aliveArr[j] === 1) {
                   checks++;
-                  let dx = xArr[i] - xArr[j];
-                  let dy = yArr[i] - yArr[j];
-                  let dz = zArr[i] - zArr[j];
-                  const minDist = ir + radArr[j];
-                  const distSq = dx * dx + dy * dy + dz * dz;
+                  const dx = xArr[i] - xArr[j];
+                  const dy = yArr[i] - yArr[j];
+                  const dz = zArr[i] - zArr[j];
+                  const sumR = (ir + radArr[j]) * CONTACT_PACK;
+                  const sy = dy * INV_VERTICAL_SQUASH;
+                  const ellipDistSq = dx * dx + sy * sy + dz * dz;
 
-                  if (distSq < minDist * minDist) {
-                    let dist: number;
-                    if (distSq < 1e-6) {
-                      dx = ((i & 7) - 3.5) * 0.01;
-                      dy = 0.02;
-                      dz = ((j & 7) - 3.5) * 0.01;
-                      dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                  if (ellipDistSq < sumR * sumR) {
+                    let ellipDist: number;
+                    let ndx = dx;
+                    let nsy = sy;
+                    let ndz = dz;
+                    if (ellipDistSq < 1e-6) {
+                      ndx = ((i & 7) - 3.5) * 0.01;
+                      nsy = 0.02;
+                      ndz = ((j & 7) - 3.5) * 0.01;
+                      ellipDist = Math.sqrt(ndx * ndx + nsy * nsy + ndz * ndz);
                     } else {
-                      dist = Math.sqrt(distSq);
+                      ellipDist = Math.sqrt(ellipDistSq);
                     }
 
-                    const overlap = minDist - dist;
-                    const invDist = 1 / dist;
-                    const nx = dx * invDist;
-                    const ny = dy * invDist;
-                    const nz = dz * invDist;
+                    const overlap = sumR - ellipDist;
+                    const invDist = 1 / ellipDist;
+                    const nx = ndx * invDist;
+                    const ny = nsy * invDist;
+                    const nz = ndz * invDist;
+                    const pushX = nx * overlap;
+                    const pushY = ny * overlap * VERTICAL_SQUASH;
+                    const pushZ = nz * overlap;
 
                     if (asleepArr[j] === 1) {
                       // Full rigid push out of sleeping pile so awake items never sink
-                      xArr[i] += nx * overlap;
-                      yArr[i] += ny * overlap;
-                      zArr[i] += nz * overlap;
-                      if (ny > 0.2) {
-                        prevXArr[i] += (xArr[i] - prevXArr[i]) * 0.78;
-                        prevZArr[i] += (zArr[i] - prevZArr[i]) * 0.78;
+                      xArr[i] += pushX;
+                      yArr[i] += pushY;
+                      zArr[i] += pushZ;
+                      if (ny > 0.15) {
+                        prevXArr[i] += (xArr[i] - prevXArr[i]) * 0.9;
+                        prevZArr[i] += (zArr[i] - prevZArr[i]) * 0.9;
                       }
                     } else {
-                      const half = overlap * 0.5;
-                      xArr[i] += nx * half;
-                      yArr[i] += ny * half;
-                      zArr[i] += nz * half;
-                      xArr[j] -= nx * half;
-                      yArr[j] -= ny * half;
-                      zArr[j] -= nz * half;
-                      if (ny > 0.2) {
-                        prevXArr[i] += (xArr[i] - prevXArr[i]) * 0.78;
-                        prevZArr[i] += (zArr[i] - prevZArr[i]) * 0.78;
-                      } else if (ny < -0.2) {
-                        prevXArr[j] += (xArr[j] - prevXArr[j]) * 0.78;
-                        prevZArr[j] += (zArr[j] - prevZArr[j]) * 0.78;
+                      xArr[i] += pushX * 0.5;
+                      yArr[i] += pushY * 0.5;
+                      zArr[i] += pushZ * 0.5;
+                      xArr[j] -= pushX * 0.5;
+                      yArr[j] -= pushY * 0.5;
+                      zArr[j] -= pushZ * 0.5;
+                      if (ny > 0.15) {
+                        prevXArr[i] += (xArr[i] - prevXArr[i]) * 0.9;
+                        prevZArr[i] += (zArr[i] - prevZArr[i]) * 0.9;
+                      } else if (ny < -0.15) {
+                        prevXArr[j] += (xArr[j] - prevXArr[j]) * 0.9;
+                        prevZArr[j] += (zArr[j] - prevZArr[j]) * 0.9;
                       }
                     }
                   }
@@ -1229,11 +1393,11 @@ export class PhysicalPileStore {
         if (aliveArr[i] === 0) continue;
 
         const r = radArr[i];
-        const minY = r;
+        const minY = r * FLOOR_Y_MULT;
         if (yArr[i] < minY) {
           yArr[i] = minY;
-          prevXArr[i] += (xArr[i] - prevXArr[i]) * 0.84;
-          prevZArr[i] += (zArr[i] - prevZArr[i]) * 0.84;
+          prevXArr[i] += (xArr[i] - prevXArr[i]) * 0.92;
+          prevZArr[i] += (zArr[i] - prevZArr[i]) * 0.92;
         }
 
         if (xArr[i] < LANDFILL_MIN_X) {
