@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_WORLD_TUNING } from '../config/gameConfig';
 import { WASTE_BY_ID } from '../config/wasteCatalog';
 import { createInitialState } from '../engine';
 import {
@@ -7,6 +8,7 @@ import {
   evaluatePickup,
   getBagCapacity,
   getBagUsedCount,
+  getEffectiveMaxStamina,
   getNearbyTrashItems,
   getPickupRadius,
   getPlayerMoveSpeed,
@@ -314,6 +316,30 @@ describe('tagEngine', () => {
       expect(nearby[1].prioritized).toBe(true);
       expect(nearby[2].prioritized).toBe(false);
       expect(nearby[3].prioritized).toBe(false);
+    });
+  });
+
+  describe('getEffectiveMaxStamina (Fatigue + Injury Caps)', () => {
+    it('subtracts fatiguePenalty and injuryPenalty from maxStamina and clamps to minEffectiveMaxStamina', () => {
+      const state = createInitialState();
+      expect(getEffectiveMaxStamina(state)).toBe(100);
+
+      state.player.fatiguePenalty = 20;
+      expect(getEffectiveMaxStamina(state)).toBe(80);
+
+      state.player.injuryPenalty = 18;
+      expect(getEffectiveMaxStamina(state)).toBe(62);
+
+      // Combined penalty exceeding maxStamina - minEffectiveMaxStamina clamps at floor (35)
+      state.player.fatiguePenalty = 55;
+      state.player.injuryPenalty = 45;
+      expect(getEffectiveMaxStamina(state)).toBe(DEFAULT_WORLD_TUNING.minEffectiveMaxStamina);
+      expect(getEffectiveMaxStamina(state)).toBe(35);
+
+      // Respects custom tuning floor
+      expect(
+        getEffectiveMaxStamina(state, { ...DEFAULT_WORLD_TUNING, minEffectiveMaxStamina: 25 }),
+      ).toBe(25);
     });
   });
 });

@@ -1,3 +1,5 @@
+import { DEFAULT_GAME_CONFIG } from './config/gameConfig';
+import { HEALING_BY_ID } from './config/healing';
 import {
   MACHINE_DEFS,
   MACHINE_IDS,
@@ -8,12 +10,17 @@ import {
 import { BAG_DEFS, MILESTONES, TOOL_DEFS } from './config/upgrades';
 import { PHASE1_ACTIVE_WASTE, WASTE_BY_ID } from './config/wasteCatalog';
 import { TRASH_HEAPS, type TrashHeapDef } from './heapLayout';
-import { evaluateLapakSell, evaluateMachineCompatibility, evaluatePickup } from './tagEngine';
 import {
-  INITIAL_MOUNTAIN_KG,
+  evaluateLapakSell,
+  evaluateMachineCompatibility,
+  evaluatePickup,
+  getEffectiveMaxStamina,
+} from './tagEngine';
+import {
   SAVE_VERSION,
   type ActionBatchEntry,
   type BagId,
+  type GameConfig,
   type GameState,
   type InventoryEntry,
   type MachineId,
@@ -21,6 +28,7 @@ import {
   type MachineState,
   type SimAction,
   type SimEvent,
+  type SinkTrapState,
   type ToolId,
   type WorldTrashNode,
 } from './types';
@@ -42,14 +50,16 @@ export interface SpawnTrashOptions {
   rng?: () => number;
 }
 
-const INITIAL_TRASH_COUNT = 120;
-const TRUCK_INTERVAL_SEC = 90;
-const TRUCK_DUMP_TONS = 8;
 const TRUCK_ANIMATION_SEC = 10;
-const TRUCK_SPAWN_COUNT = 24;
-const MIN_WORLD_TRASH = 75;
-const REPLENISH_TARGET_TRASH = 110;
-const MAX_WORLD_TRASH = 165;
+const TRUCK_SPAWN_COUNT = 28;
+const ACTIVE_PILE_MIN_X = -12.5;
+const ACTIVE_PILE_MAX_X = 8.0;
+const ACTIVE_PILE_MIN_Z = -10.5;
+const ACTIVE_PILE_MAX_Z = -1.6;
+const TRUCK_DUMP_MIN_X = -12.5;
+const TRUCK_DUMP_MAX_X = 2.5;
+const TRUCK_DUMP_MIN_Z = -6.5;
+const TRUCK_DUMP_MAX_Z = -1.6;
 const MAX_ACTION_BATCH = 100;
 const BASE_STAMINA_REGEN_PER_SEC = 14;
 const EXHAUSTED_DURATION_SEC = 2.0;
@@ -114,13 +124,44 @@ function pickWeightedNonPetItemId(rng: () => number): string {
   return pickWeightedItem(NON_PET_SPAWN_WEIGHTS, TOTAL_NON_PET_WEIGHT, rng);
 }
 
-function sampleHeapPosition(heap: TrashHeapDef, rng: () => number): { x: number; z: number } {
+function clampValue(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function sampleHeapPosition(
+  heap: TrashHeapDef,
+  rng: () => number,
+  edgeDump: boolean,
+): { x: number; y: number; z: number } {
   const angle = rng() * Math.PI * 2;
   const radial = Math.pow(rng(), 0.6) * 1.05;
-  const x = heap.x + Math.cos(angle) * heap.radiusX * radial;
-  const z = heap.z + Math.sin(angle) * heap.radiusZ * radial;
+  const rawX = heap.x + Math.cos(angle) * heap.radiusX * radial;
+  const rawZ = heap.z + Math.sin(angle) * heap.radiusZ * radial;
+  const minX = edgeDump ? TRUCK_DUMP_MIN_X : ACTIVE_PILE_MIN_X;
+  const maxX = edgeDump ? TRUCK_DUMP_MAX_X : ACTIVE_PILE_MAX_X;
+  const minZ = edgeDump ? TRUCK_DUMP_MIN_Z : ACTIVE_PILE_MIN_Z;
+  const maxZ = edgeDump ? TRUCK_DUMP_MAX_Z : ACTIVE_PILE_MAX_Z;
+
+  const x = clampValue(rawX, minX, maxX);
+  const z = clampValue(rawZ, minZ, maxZ);
+
+  let y: number;
+  if (edgeDump) {
+    // Spawn above the west/center dumping zone so Verlet physics tumbles it down
+    y = 2.2 + rng() * 1.4;
+  } else {
+    // Stacked initial y from 0.35..2.8 biased slightly deeper toward the mountain back
+    const depthFactor = clampValue(
+      (ACTIVE_PILE_MAX_Z - z) / (ACTIVE_PILE_MAX_Z - ACTIVE_PILE_MIN_Z),
+      0,
+      1,
+    );
+    y = 0.35 + (depthFactor * 0.55 + rng() * 0.45) * 2.45;
+  }
+
   return {
     x: Math.round(x * 100) / 100,
+    y: Math.round(y * 100) / 100,
     z: Math.round(z * 100) / 100,
   };
 }
@@ -155,12 +196,13 @@ export function spawnTrashBatch(count: number, options: SpawnTrashOptions = {}):
       heap = TRASH_HEAPS[Math.floor(rng() * TRASH_HEAPS.length) % TRASH_HEAPS.length];
     }
 
-    const pos = sampleHeapPosition(heap, rng);
+    const pos = sampleHeapPosition(heap, rng, Boolean(options.edgeDump));
 
     nodes.push({
       uid: `trash_${trashUidCounter++}`,
       itemId,
       x: pos.x,
+      y: pos.y,
       z: pos.z,
       rotY: rng() * Math.PI * 2,
       scale: 0.85 + rng() * 0.3,
@@ -234,13 +276,21 @@ function createInitialMachines(): Record<MachineId, MachineState> {
   };
 }
 
-export function createInitialState(rng?: () => number): GameState {
+export function createInitialState(
+  configOrRng?: GameConfig | (() => number),
+  maybeRng?: () => number,
+): GameState {
+  const config =
+    typeof configOrRng === 'function' ? DEFAULT_GAME_CONFIG : (configOrRng ?? DEFAULT_GAME_CONFIG);
+  const rng = typeof configOrRng === 'function' ? configOrRng : maybeRng;
+  const tuning = config.worldTuning;
+
   return {
     saveVersion: SAVE_VERSION,
     rupiah: 0,
     totalEarnedRp: 0,
     totalClearedKg: 0,
-    mountainRemainingKg: INITIAL_MOUNTAIN_KG,
+    mountainRemainingKg: tuning.initialMountainKg,
     recentClearedSamples: [],
     elapsedSec: 0,
     environmentScore: 100,
@@ -252,6 +302,10 @@ export function createInitialState(rng?: () => number): GameState {
       targetZ: null,
       stamina: 100,
       maxStamina: 100,
+      fatiguePenalty: 0,
+      injuryPenalty: 0,
+      sinkTrap: null,
+      sinkCooldownSec: 0,
       exhaustedTimerSec: 0,
       recoilTimerSec: 0,
       dirtyFeedbackTimerSec: 0,
@@ -260,15 +314,16 @@ export function createInitialState(rng?: () => number): GameState {
     tools: createInitialTools(),
     inventory: {},
     machines: createInitialMachines(),
-    worldTrash: spawnTrashBatch(INITIAL_TRASH_COUNT, { initial: true, rng }),
+    worldTrash: spawnTrashBatch(tuning.activePileTargetCount, { initial: true, rng }),
     truck: {
-      countdownSec: TRUCK_INTERVAL_SEC,
-      intervalSec: TRUCK_INTERVAL_SEC,
-      dumpTonPerArrival: TRUCK_DUMP_TONS,
+      countdownSec: tuning.truckIntervalSec,
+      intervalSec: tuning.truckIntervalSec,
+      dumpTonPerArrival: tuning.truckDumpTons,
       arrivalCount: 0,
       activeAnimationSec: 0,
     },
     claimedMilestonesKg: [],
+    pickedKgByItem: {},
     actionBatch: [],
   };
 }
@@ -311,13 +366,14 @@ function checkMilestones(
   };
 }
 
-function applyTruckInflow(state: GameState): SimStepResult {
+function applyTruckInflow(state: GameState, config: GameConfig): SimStepResult {
   const addedKg = state.truck.dumpTonPerArrival * 1000;
   const nextArrivalCount = state.truck.arrivalCount + 1;
   const freshNodes = spawnTrashBatch(TRUCK_SPAWN_COUNT, { edgeDump: true });
+  const maxWorldTrash = Math.max(280, config.worldTuning.activePileTargetCount + 70);
   let nextWorldTrash = [...state.worldTrash, ...freshNodes];
-  if (nextWorldTrash.length > MAX_WORLD_TRASH) {
-    nextWorldTrash = nextWorldTrash.slice(nextWorldTrash.length - MAX_WORLD_TRASH);
+  if (nextWorldTrash.length > maxWorldTrash) {
+    nextWorldTrash = nextWorldTrash.slice(nextWorldTrash.length - maxWorldTrash);
   }
 
   const nextState: GameState = {
@@ -344,7 +400,13 @@ function applyTruckInflow(state: GameState): SimStepResult {
   };
 }
 
-export function dispatchAction(state: GameState, action: SimAction): SimStepResult {
+export function dispatchAction(
+  state: GameState,
+  action: SimAction,
+  config: GameConfig = DEFAULT_GAME_CONFIG,
+): SimStepResult {
+  const tuning = config.worldTuning;
+
   switch (action.type) {
     case 'PICK_TRASH': {
       const nodeIdx = state.worldTrash.findIndex((n) => n.uid === action.uid);
@@ -376,7 +438,25 @@ export function dispatchAction(state: GameState, action: SimAction): SimStepResu
           (reason === 'BAG_LOCKED' || reason === 'BARE_HANDS_ONLY_PET');
 
         if (sharpRejectHurt) {
-          const nextStamina = Math.max(0, state.player.stamina - SHARP_REJECT_STAMINA_HIT);
+          const prevInjury = state.player.injuryPenalty ?? 0;
+          const nextInjuryPenalty = clampValue(
+            prevInjury + tuning.sharpLockedInjuryPenalty,
+            0,
+            tuning.maxInjuryPenalty,
+          );
+          const injuryCapAdded = nextInjuryPenalty - prevInjury;
+          const nextPlayerPreview = {
+            ...state.player,
+            injuryPenalty: nextInjuryPenalty,
+          };
+          const effectiveMax = getEffectiveMaxStamina(
+            { ...state, player: nextPlayerPreview },
+            tuning,
+          );
+          const nextStamina = Math.min(
+            effectiveMax,
+            Math.max(0, state.player.stamina - SHARP_REJECT_STAMINA_HIT),
+          );
           const nextExhaustedTimerSec =
             nextStamina <= 0
               ? Math.max(state.player.exhaustedTimerSec, EXHAUSTED_DURATION_SEC)
@@ -387,7 +467,7 @@ export function dispatchAction(state: GameState, action: SimAction): SimStepResu
             state: {
               ...state,
               player: {
-                ...state.player,
+                ...nextPlayerPreview,
                 stamina: nextStamina,
                 exhaustedTimerSec: nextExhaustedTimerSec,
                 recoilTimerSec: nextRecoilTimerSec,
@@ -398,6 +478,7 @@ export function dispatchAction(state: GameState, action: SimAction): SimStepResu
                 type: 'PICKUP_REJECTED',
                 reason,
                 itemId: item.id,
+                ...(injuryCapAdded > 0 ? { injuryCapAdded } : {}),
               },
             ],
           };
@@ -433,7 +514,40 @@ export function dispatchAction(state: GameState, action: SimAction): SimStepResu
         [item.id]: nextEntry,
       };
 
-      const nextStamina = Math.max(0, state.player.stamina - evaluation.staminaCost);
+      const hasFullApd = (state.tools.apd_full ?? 0) >= 1;
+      const hasRubberGloves = (state.tools.rubber_gloves ?? 0) >= 1;
+      const hasCutproof = (state.tools.cutproof_gloves ?? 0) >= 1;
+
+      let fatigueGain = tuning.fatiguePerPickup;
+      if (item.tags.includes('Dirty') && !hasRubberGloves && !hasFullApd) {
+        fatigueGain *= 1.4;
+      }
+      if (hasFullApd) {
+        fatigueGain *= 0.3;
+      }
+      const nextFatiguePenalty = clampValue(
+        (state.player.fatiguePenalty ?? 0) + fatigueGain,
+        0,
+        tuning.fatigueMaxCapPenalty,
+      );
+
+      const sharpPickedHurt = item.tags.includes('Sharp') && !hasCutproof && !hasFullApd;
+      const prevInjury = state.player.injuryPenalty ?? 0;
+      const nextInjuryPenalty = sharpPickedHurt
+        ? clampValue(prevInjury + tuning.sharpInjuryPenalty, 0, tuning.maxInjuryPenalty)
+        : prevInjury;
+      const injuryCapAdded = nextInjuryPenalty - prevInjury;
+
+      const nextPlayerPreview = {
+        ...state.player,
+        fatiguePenalty: nextFatiguePenalty,
+        injuryPenalty: nextInjuryPenalty,
+      };
+      const effectiveMax = getEffectiveMaxStamina({ ...state, player: nextPlayerPreview }, tuning);
+      const nextStamina = Math.min(
+        effectiveMax,
+        Math.max(0, state.player.stamina - evaluation.staminaCost),
+      );
       const nextExhaustedTimerSec =
         nextStamina <= 0
           ? Math.max(state.player.exhaustedTimerSec, EXHAUSTED_DURATION_SEC)
@@ -441,10 +555,7 @@ export function dispatchAction(state: GameState, action: SimAction): SimStepResu
       const nextRecoilTimerSec = evaluation.triggersRecoil
         ? Math.max(state.player.recoilTimerSec, RECOIL_DURATION_SEC)
         : state.player.recoilTimerSec;
-      const needsDirtyFeedback =
-        item.tags.includes('Dirty') &&
-        (state.tools.rubber_gloves ?? 0) === 0 &&
-        (state.tools.apd_full ?? 0) === 0;
+      const needsDirtyFeedback = item.tags.includes('Dirty') && !hasRubberGloves && !hasFullApd;
       const nextDirtyFeedbackTimerSec = needsDirtyFeedback
         ? DIRTY_FEEDBACK_DURATION_SEC
         : (state.player.dirtyFeedbackTimerSec ?? 0);
@@ -456,6 +567,11 @@ export function dispatchAction(state: GameState, action: SimAction): SimStepResu
         ...state.recentClearedSamples.filter((s) => s.t >= windowStart),
         { t: state.elapsedSec, kg: item.unitWeightKg },
       ];
+      const prevPickedKg = state.pickedKgByItem ?? {};
+      const nextPickedKgByItem: Record<string, number> = {
+        ...prevPickedKg,
+        [item.id]: (prevPickedKg[item.id] ?? 0) + item.unitWeightKg,
+      };
 
       const milestoneCheck = checkMilestones(nextTotalClearedKg, state.claimedMilestonesKg);
 
@@ -466,6 +582,7 @@ export function dispatchAction(state: GameState, action: SimAction): SimStepResu
           uid: node.uid,
           kg: item.unitWeightKg,
           ...(evaluation.staminaCost > 0 ? { staminaHit: evaluation.staminaCost } : {}),
+          ...(injuryCapAdded > 0 ? { injuryCapAdded } : {}),
         },
         ...milestoneCheck.events,
       ];
@@ -475,8 +592,9 @@ export function dispatchAction(state: GameState, action: SimAction): SimStepResu
         totalClearedKg: nextTotalClearedKg,
         mountainRemainingKg: nextMountainRemainingKg,
         recentClearedSamples: nextSamples,
+        pickedKgByItem: nextPickedKgByItem,
         player: {
-          ...state.player,
+          ...nextPlayerPreview,
           stamina: nextStamina,
           exhaustedTimerSec: nextExhaustedTimerSec,
           recoilTimerSec: nextRecoilTimerSec,
@@ -856,8 +974,135 @@ export function dispatchAction(state: GameState, action: SimAction): SimStepResu
       };
     }
 
+    case 'BUY_HEALING': {
+      const healingDef =
+        config.healingItems.find((h) => h.id === action.healingId) ??
+        HEALING_BY_ID[action.healingId];
+      if (!healingDef || state.rupiah < healingDef.costRp) {
+        return { state, events: [] };
+      }
+
+      const prevFatigue = state.player.fatiguePenalty ?? 0;
+      const prevInjury = state.player.injuryPenalty ?? 0;
+      const nextFatigue = Math.max(0, prevFatigue - healingDef.clearFatigue);
+      const nextInjury = Math.max(0, prevInjury - healingDef.clearInjury);
+      const clearedFatigue = prevFatigue - nextFatigue;
+      const clearedInjury = prevInjury - nextInjury;
+
+      const nextPlayerBase = {
+        ...state.player,
+        fatiguePenalty: nextFatigue,
+        injuryPenalty: nextInjury,
+      };
+      const effectiveMax = getEffectiveMaxStamina({ ...state, player: nextPlayerBase }, tuning);
+      const nextStamina = Math.min(effectiveMax, state.player.stamina + healingDef.restoreStamina);
+
+      return {
+        state: {
+          ...state,
+          rupiah: state.rupiah - healingDef.costRp,
+          player: {
+            ...nextPlayerBase,
+            stamina: nextStamina,
+          },
+          actionBatch: appendActionBatch(state.actionBatch, {
+            ts: state.elapsedSec,
+            type: action.type,
+            deltaRp: -healingDef.costRp,
+            deltaKg: 0,
+          }),
+        },
+        events: [
+          {
+            type: 'HEALED',
+            healingId: healingDef.id,
+            costRp: healingDef.costRp,
+            clearedFatigue,
+            clearedInjury,
+          },
+        ],
+      };
+    }
+
+    case 'TRIGGER_SINK_TRAP': {
+      if (state.player.sinkTrap?.active || (state.player.sinkCooldownSec ?? 0) > 0) {
+        return { state, events: [] };
+      }
+
+      const pressesNeeded = Math.max(
+        3,
+        tuning.sinkBasePressesNeeded - (state.tools.safety_boots ?? 0),
+      );
+      const nextSinkTrap: SinkTrapState = {
+        active: true,
+        pressesDone: 0,
+        pressesNeeded,
+        elapsedSec: 0,
+        hasSharpInCell: action.hasSharpInCell,
+        accumulatedInjury: 0,
+      };
+
+      return {
+        state: {
+          ...state,
+          player: {
+            ...state.player,
+            sinkTrap: nextSinkTrap,
+          },
+        },
+        events: [
+          {
+            type: 'SINK_TRAPPED',
+            hasSharpInCell: action.hasSharpInCell,
+            pressesNeeded,
+          },
+        ],
+      };
+    }
+
+    case 'STRUGGLE_SINK_TRAP': {
+      const trap = state.player.sinkTrap;
+      if (!trap || !trap.active) {
+        return { state, events: [] };
+      }
+
+      const nextPressesDone = trap.pressesDone + 1;
+      if (nextPressesDone >= trap.pressesNeeded) {
+        return {
+          state: {
+            ...state,
+            player: {
+              ...state.player,
+              sinkTrap: null,
+              sinkCooldownSec: tuning.sinkCooldownSec,
+            },
+          },
+          events: [
+            {
+              type: 'SINK_ESCAPED',
+              totalInjuryAdded: trap.accumulatedInjury,
+            },
+          ],
+        };
+      }
+
+      return {
+        state: {
+          ...state,
+          player: {
+            ...state.player,
+            sinkTrap: {
+              ...trap,
+              pressesDone: nextPressesDone,
+            },
+          },
+        },
+        events: [],
+      };
+    }
+
     case 'TRIGGER_TRUCK_INFLOW': {
-      const result = applyTruckInflow(state);
+      const result = applyTruckInflow(state, config);
       return {
         state: {
           ...result.state,
@@ -873,13 +1118,27 @@ export function dispatchAction(state: GameState, action: SimAction): SimStepResu
     }
 
     case 'SET_PLAYER_POS': {
+      const dist = Math.hypot(action.x - state.player.x, action.z - state.player.z);
+      const hasFullApd = (state.tools.apd_full ?? 0) >= 1;
+      const moveFatigue = dist * tuning.fatiguePerMoveMeter * (hasFullApd ? 0.3 : 1);
+      const nextFatiguePenalty = clampValue(
+        (state.player.fatiguePenalty ?? 0) + moveFatigue,
+        0,
+        tuning.fatigueMaxCapPenalty,
+      );
+      const nextPlayerBase = {
+        ...state.player,
+        x: action.x,
+        z: action.z,
+        fatiguePenalty: nextFatiguePenalty,
+      };
+      const effectiveMax = getEffectiveMaxStamina({ ...state, player: nextPlayerBase }, tuning);
       return {
         state: {
           ...state,
           player: {
-            ...state.player,
-            x: action.x,
-            z: action.z,
+            ...nextPlayerBase,
+            stamina: Math.min(nextPlayerBase.stamina, effectiveMax),
           },
         },
         events: [],
@@ -888,27 +1147,65 @@ export function dispatchAction(state: GameState, action: SimAction): SimStepResu
 
     case 'RESET_SAVE': {
       return {
-        state: createInitialState(),
+        state: createInitialState(config),
         events: [],
       };
     }
   }
 }
 
-export function stepSimulation(state: GameState, dtSec: number): SimStepResult {
+export function stepSimulation(
+  state: GameState,
+  dtSec: number,
+  config: GameConfig = DEFAULT_GAME_CONFIG,
+): SimStepResult {
   if (dtSec <= 0) {
     return { state, events: [] };
   }
 
+  const tuning = config.worldTuning;
   const events: SimEvent[] = [];
   const nextElapsedSec = state.elapsedSec + dtSec;
   const windowStart = nextElapsedSec - 60;
   const nextSamples = state.recentClearedSamples.filter((s) => s.t >= windowStart);
 
-  // Player stamina regen and timers
+  // Sink trap (Terjeblos) tick & cooldown decay
+  let nextSinkTrap: SinkTrapState | null = state.player.sinkTrap ?? null;
+  let nextSinkCooldownSec = state.player.sinkCooldownSec ?? 0;
+  let nextInjuryPenalty = state.player.injuryPenalty ?? 0;
+
+  if (nextSinkTrap?.active) {
+    let addedInjury = 0;
+    if ((state.tools.apd_full ?? 0) === 0) {
+      const sharpMult = nextSinkTrap.hasSharpInCell ? tuning.sinkSharpMultiplier : 1;
+      const bootsMitigation = Math.max(0.25, 1 - (state.tools.safety_boots ?? 0) * 0.35);
+      const injuryRate = tuning.sinkInjuryPerSec * sharpMult * bootsMitigation;
+      addedInjury = injuryRate * dtSec;
+      nextInjuryPenalty = clampValue(nextInjuryPenalty + addedInjury, 0, tuning.maxInjuryPenalty);
+    }
+    nextSinkTrap = {
+      ...nextSinkTrap,
+      elapsedSec: nextSinkTrap.elapsedSec + dtSec,
+      accumulatedInjury: nextSinkTrap.accumulatedInjury + addedInjury,
+    };
+  } else {
+    nextSinkCooldownSec = Math.max(0, nextSinkCooldownSec - dtSec);
+  }
+
+  // Player stamina regen and timers (clamped to effectiveMaxStamina)
+  const effectiveMax = getEffectiveMaxStamina(
+    {
+      ...state,
+      player: {
+        ...state.player,
+        injuryPenalty: nextInjuryPenalty,
+      },
+    },
+    tuning,
+  );
   const regenRate =
     BASE_STAMINA_REGEN_PER_SEC * ((state.tools.apd_full ?? 0) >= 1 ? 2 : 1);
-  const nextStamina = Math.min(state.player.maxStamina, state.player.stamina + regenRate * dtSec);
+  const nextStamina = Math.min(effectiveMax, state.player.stamina + regenRate * dtSec);
   const nextExhaustedTimerSec = Math.max(0, state.player.exhaustedTimerSec - dtSec);
   const nextRecoilTimerSec = Math.max(0, state.player.recoilTimerSec - dtSec);
   const nextDirtyFeedbackTimerSec = Math.max(0, (state.player.dirtyFeedbackTimerSec ?? 0) - dtSec);
@@ -1028,6 +1325,9 @@ export function stepSimulation(state: GameState, dtSec: number): SimStepResult {
     player: {
       ...state.player,
       stamina: nextStamina,
+      injuryPenalty: nextInjuryPenalty,
+      sinkTrap: nextSinkTrap,
+      sinkCooldownSec: nextSinkCooldownSec,
       exhaustedTimerSec: nextExhaustedTimerSec,
       recoilTimerSec: nextRecoilTimerSec,
       dirtyFeedbackTimerSec: nextDirtyFeedbackTimerSec,
@@ -1040,21 +1340,11 @@ export function stepSimulation(state: GameState, dtSec: number): SimStepResult {
     },
   };
 
-  // Truck inflow check
+  // Truck inflow check (only source of pile replenishment so players can deplete the pile)
   if (nextState.truck.countdownSec <= 0) {
-    const truckRes = applyTruckInflow(nextState);
+    const truckRes = applyTruckInflow(nextState, config);
     nextState = truckRes.state;
     events.push(...truckRes.events);
-  }
-
-  // Gentle world trash replenishment so the mountain slope never feels empty
-  if (nextState.worldTrash.length < MIN_WORLD_TRASH) {
-    const needed = Math.max(1, REPLENISH_TARGET_TRASH - nextState.worldTrash.length);
-    const replenishNodes = spawnTrashBatch(needed);
-    nextState = {
-      ...nextState,
-      worldTrash: [...nextState.worldTrash, ...replenishNodes],
-    };
   }
 
   return { state: nextState, events };

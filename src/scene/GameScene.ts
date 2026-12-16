@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import { getHeapSurfaceY } from '../sim/heapLayout';
 import { WORLD_ZONES, type GameState, type PadId, type QualityPreset } from '../sim/types';
 import { FacilitiesManager } from './facilities';
 import { BantarGebangMountain } from './mountain';
+import { PilePhysicsEngine, type PileSurfaceSample } from './pilePhysics';
 import { PlayerCharacterMesh } from './playerMesh';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import { TrashInstanceManager } from './trashInstances';
@@ -14,6 +14,7 @@ export interface GameSceneCallbacks {
   onPlayerMove: (x: number, z: number) => void;
   onActivePadChange: (padId: PadId | null) => void;
   onInspectDepthTeaser: () => void;
+  onTriggerSinkTrap?: (hasSharpInCell: boolean, depthMeters: number) => void;
 }
 
 export interface PlayerScreenAnchor {
@@ -67,6 +68,7 @@ const _pQuat = new THREE.Quaternion();
 const _pScale = new THREE.Vector3();
 const _pMat = new THREE.Matrix4();
 const _pColor = new THREE.Color();
+const _surfaceSample: PileSurfaceSample = { surfaceY: 0, depth: 0, hasSharp: false };
 
 export class GameScene {
   private readonly container: HTMLElement;
@@ -79,6 +81,7 @@ export class GameScene {
 
   private readonly textures: ProceduralTextureSet;
   private readonly mountain: BantarGebangMountain;
+  private readonly pilePhysics: PilePhysicsEngine;
   private readonly trashManager: TrashInstanceManager;
   private readonly facilities: FacilitiesManager;
   private readonly truck: OrangeGarbageTruck;
@@ -105,6 +108,7 @@ export class GameScene {
 
   // Player locomotion state
   private playerX = 0;
+  private playerY = 0;
   private playerZ = 6;
   private targetX: number | null = null;
   private targetZ: number | null = null;
@@ -112,6 +116,7 @@ export class GameScene {
   private lastReportedZ = 6;
   private moveReportAccum = 0;
   private activePadId: PadId | null = null;
+  private lastTruckArrivalCount = -1;
 
   // Input state
   private readonly keysDown = new Set<string>();
@@ -195,6 +200,8 @@ export class GameScene {
     this.mountain = new BantarGebangMountain(this.textures);
     this.scene.add(this.mountain.group);
 
+    this.pilePhysics = new PilePhysicsEngine();
+
     this.trashManager = new TrashInstanceManager(this.textures);
     this.scene.add(this.trashManager.group);
 
@@ -205,8 +212,8 @@ export class GameScene {
     this.scene.add(this.truck.group);
 
     this.playerMesh = new PlayerCharacterMesh();
-    const initY = getHeapSurfaceY(this.playerX, this.playerZ);
-    this.playerMesh.group.position.set(this.playerX, initY, this.playerZ);
+    this.playerY = 0;
+    this.playerMesh.group.position.set(this.playerX, this.playerY, this.playerZ);
     this.scene.add(this.playerMesh.group);
 
     // Pooled particle burst InstancedMesh
@@ -214,7 +221,7 @@ export class GameScene {
     this.scene.add(this.particleMesh);
 
     // Position camera initially behind character facing the Bantar Gebang mountain
-    this.camTarget.set(this.playerX, initY + 1.35, this.playerZ);
+    this.camTarget.set(this.playerX, this.playerY + 1.35, this.playerZ);
     this.updateCameraTransform();
 
     // Bind events & resize observer
@@ -356,17 +363,32 @@ export class GameScene {
     const firstSync = this.latestState === null;
     this.latestState = state;
 
+    this.pilePhysics.syncNodes(state.worldTrash);
+
+    // Wake dump zone when Orange Truck begins a new arrival animation
+    if (
+      state.truck.activeAnimationSec > 0 &&
+      state.truck.arrivalCount !== this.lastTruckArrivalCount
+    ) {
+      this.lastTruckArrivalCount = state.truck.arrivalCount;
+      this.pilePhysics.wakeRadius(-12.5, -7.2, 6.5);
+    }
+
     if (firstSync) {
       this.playerX = state.player.x;
       this.playerZ = state.player.z;
       this.lastReportedX = this.playerX;
       this.lastReportedZ = this.playerZ;
-      const py = getHeapSurfaceY(this.playerX, this.playerZ);
-      this.camTarget.set(this.playerX, py + 1.35, this.playerZ);
+      this.playerY = this.pilePhysics.getSurfaceAt(
+        this.playerX,
+        this.playerZ,
+        _surfaceSample,
+      ).surfaceY;
+      this.camTarget.set(this.playerX, this.playerY + 1.35, this.playerZ);
     }
 
     this.mountain.updateDeformation(state.totalClearedKg);
-    this.trashManager.syncTrash(state.worldTrash, this.elapsedSec);
+    this.trashManager.syncTrash(state.worldTrash, this.elapsedSec, this.pilePhysics);
   }
 
   /**
@@ -380,8 +402,7 @@ export class GameScene {
       return { x: 0, y: 0, visible: false };
     }
 
-    const playerY = getHeapSurfaceY(this.playerX, this.playerZ);
-    _anchorVec.set(this.playerX, playerY + 1.55, this.playerZ);
+    _anchorVec.set(this.playerX, this.playerY + 1.55, this.playerZ);
     _anchorVec.project(this.camera);
 
     const inFront = _anchorVec.z >= -1 && _anchorVec.z <= 1;
@@ -449,7 +470,7 @@ export class GameScene {
   public triggerPickupBurst(x: number, z: number, colorHex: string): void {
     this.playerMesh.triggerPickupBob();
     _pColor.set(colorHex);
-    const baseY = getHeapSurfaceY(x, z) + 0.35;
+    const baseY = this.pilePhysics.getSurfaceAt(x, z, _surfaceSample).surfaceY + 0.35;
 
     const count = 10;
     for (let i = 0; i < count; i++) {
@@ -480,6 +501,7 @@ export class GameScene {
   }
 
   private readonly handleTruckDumpBurst = (x: number, z: number): void => {
+    this.pilePhysics.wakeRadius(x, z, 5.5);
     this.triggerPickupBurst(x, z, '#FF6B1A');
     this.triggerPickupBurst(x + 1.2, z - 0.5, '#d4a373');
   };
@@ -497,92 +519,135 @@ export class GameScene {
   };
 
   private update(dt: number): void {
+    this.pilePhysics.step(dt);
     this.updatePlayerMovement(dt);
     this.updateCameraFollow(dt);
     this.updateParticles(dt);
     this.mountain.update(this.elapsedSec);
 
     if (this.latestState) {
-      const playerY = getHeapSurfaceY(this.playerX, this.playerZ);
-      this.trashManager.syncTrash(this.latestState.worldTrash, this.elapsedSec);
+      this.trashManager.syncTrash(this.latestState.worldTrash, this.elapsedSec, this.pilePhysics);
       this.facilities.syncFacilities(this.latestState, dt);
       this.truck.update(this.latestState.truck, this.handleTruckDumpBurst);
-      this.playerMesh.update(this.latestState, this.playerX, this.playerZ, dt, playerY);
+      this.playerMesh.update(this.latestState, this.playerX, this.playerZ, dt, this.playerY);
     }
   }
 
   private updatePlayerMovement(dt: number): void {
     const state = this.latestState;
+    const isTrapped = Boolean(state?.player.sinkTrap?.active);
+    const prevX = this.playerX;
+    const prevZ = this.playerZ;
 
-    // Calculate speed with gear modifiers, dirty drag, and exhaustion slowdown
-    let speed = 7.2;
-    if (state) {
-      if (state.tools.safety_boots > 0 || state.tools.apd_full > 0) {
-        speed *= 1.25;
-      }
-      if (state.tools.motor_cart > 0) {
-        speed *= 1.5;
-      }
-      if (state.player.exhaustedTimerSec > 0) {
-        speed *= 0.35;
-      } else if ((state.player.dirtyFeedbackTimerSec ?? 0) > 0) {
-        speed *= 0.72;
-      }
-    }
-
-    // Keyboard WASD (plus Arrow keys when not scrolling the [F] UI list) relative to chase camera yaw
-    let inputForward = 0;
-    let inputRight = 0;
-    if (this.keysDown.has('KeyW') || (!this.wheelCapturedByUi && this.keysDown.has('ArrowUp'))) {
-      inputForward += 1;
-    }
-    if (this.keysDown.has('KeyS') || (!this.wheelCapturedByUi && this.keysDown.has('ArrowDown'))) {
-      inputForward -= 1;
-    }
-    if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) inputRight += 1;
-    if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) inputRight -= 1;
-
-    if (inputForward !== 0 || inputRight !== 0) {
-      // Cancel tap-to-move when user drives with keyboard
+    if (isTrapped) {
+      // Lock horizontal movement while Terjeblos struggle QTE is active
       this.targetX = null;
       this.targetZ = null;
       this.moveMarker.visible = false;
+    } else {
+      // Calculate speed with gear modifiers, dirty drag, and exhaustion slowdown
+      let speed = 7.2;
+      if (state) {
+        if (state.tools.safety_boots > 0 || state.tools.apd_full > 0) {
+          speed *= 1.25;
+        }
+        if (state.tools.motor_cart > 0) {
+          speed *= 1.5;
+        }
+        if (state.player.exhaustedTimerSec > 0) {
+          speed *= 0.35;
+        } else if ((state.player.dirtyFeedbackTimerSec ?? 0) > 0) {
+          speed *= 0.72;
+        }
+      }
 
-      const len = Math.hypot(inputForward, inputRight);
-      const nf = inputForward / len;
-      const nr = inputRight / len;
+      // Keyboard WASD (plus Arrow keys when not scrolling the [F] UI list) relative to chase camera yaw
+      let inputForward = 0;
+      let inputRight = 0;
+      if (this.keysDown.has('KeyW') || (!this.wheelCapturedByUi && this.keysDown.has('ArrowUp'))) {
+        inputForward += 1;
+      }
+      if (this.keysDown.has('KeyS') || (!this.wheelCapturedByUi && this.keysDown.has('ArrowDown'))) {
+        inputForward -= 1;
+      }
+      if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) inputRight += 1;
+      if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) inputRight -= 1;
 
-      const sinY = Math.sin(this.camYaw);
-      const cosY = Math.cos(this.camYaw);
-      const vx = (-sinY * nf + cosY * nr) * speed;
-      const vz = (-cosY * nf - sinY * nr) * speed;
-
-      this.playerX = Math.max(MIN_X, Math.min(MAX_X, this.playerX + vx * dt));
-      this.playerZ = Math.max(MIN_Z, Math.min(MAX_Z, this.playerZ + vz * dt));
-      // NOTE: Walk-over auto-pickup is intentionally DISABLED! Picking is strictly manual via [F] / UI.
-    } else if (this.targetX !== null && this.targetZ !== null) {
-      const dx = this.targetX - this.playerX;
-      const dz = this.targetZ - this.playerZ;
-      const dist = Math.hypot(dx, dz);
-
-      if (dist <= 0.22) {
-        this.playerX = this.targetX;
-        this.playerZ = this.targetZ;
+      if (inputForward !== 0 || inputRight !== 0) {
+        // Cancel tap-to-move when user drives with keyboard
         this.targetX = null;
         this.targetZ = null;
         this.moveMarker.visible = false;
-      } else {
-        const step = Math.min(dist, speed * dt);
-        this.playerX = Math.max(MIN_X, Math.min(MAX_X, this.playerX + (dx / dist) * step));
-        this.playerZ = Math.max(MIN_Z, Math.min(MAX_Z, this.playerZ + (dz / dist) * step));
 
-        // Gently swing chase camera behind character during tap-to-move (when not manually dragging)
-        if (!this.isOrbitDragging) {
-          const desiredCamYaw = Math.atan2(-dx, -dz);
-          let diff = desiredCamYaw - this.camYaw;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          this.camYaw += diff * Math.min(1, dt * 1.8);
+        const len = Math.hypot(inputForward, inputRight);
+        const nf = inputForward / len;
+        const nr = inputRight / len;
+
+        const sinY = Math.sin(this.camYaw);
+        const cosY = Math.cos(this.camYaw);
+        const vx = (-sinY * nf + cosY * nr) * speed;
+        const vz = (-cosY * nf - sinY * nr) * speed;
+
+        this.playerX = Math.max(MIN_X, Math.min(MAX_X, this.playerX + vx * dt));
+        this.playerZ = Math.max(MIN_Z, Math.min(MAX_Z, this.playerZ + vz * dt));
+        // NOTE: Walk-over auto-pickup is intentionally DISABLED! Picking is strictly manual via [F] / UI.
+      } else if (this.targetX !== null && this.targetZ !== null) {
+        const dx = this.targetX - this.playerX;
+        const dz = this.targetZ - this.playerZ;
+        const dist = Math.hypot(dx, dz);
+
+        if (dist <= 0.22) {
+          this.playerX = this.targetX;
+          this.playerZ = this.targetZ;
+          this.targetX = null;
+          this.targetZ = null;
+          this.moveMarker.visible = false;
+        } else {
+          const step = Math.min(dist, speed * dt);
+          this.playerX = Math.max(MIN_X, Math.min(MAX_X, this.playerX + (dx / dist) * step));
+          this.playerZ = Math.max(MIN_Z, Math.min(MAX_Z, this.playerZ + (dz / dist) * step));
+
+          // Gently swing chase camera behind character during tap-to-move (when not manually dragging)
+          if (!this.isOrbitDragging) {
+            const desiredCamYaw = Math.atan2(-dx, -dz);
+            let diff = desiredCamYaw - this.camYaw;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            this.camYaw += diff * Math.min(1, dt * 1.8);
+          }
+        }
+      }
+    }
+
+    // Wake nearby Verlet trash particles as the player walks across the pile
+    const movedDist = Math.hypot(this.playerX - prevX, this.playerZ - prevZ);
+    if (movedDist > 0.008) {
+      this.pilePhysics.wakeRadius(this.playerX, this.playerZ, 1.35);
+    }
+
+    // Smoothly track walkable Verlet pile surface height
+    this.pilePhysics.getSurfaceAt(this.playerX, this.playerZ, _surfaceSample);
+    this.playerY += (_surfaceSample.surfaceY - this.playerY) * Math.min(1, dt * 12);
+
+    // Roll Terjeblos sink-trap chance when moving over deep loose trash
+    if (
+      state &&
+      !isTrapped &&
+      movedDist > 0.004 &&
+      (state.player.sinkCooldownSec ?? 0) <= 0 &&
+      this.callbacks.onTriggerSinkTrap
+    ) {
+      const tuning = this.pilePhysics.getTuning();
+      if (_surfaceSample.depth >= tuning.sinkMinDepthMeters) {
+        const bootsLvl = state.tools.safety_boots ?? 0;
+        const apdFactor = (state.tools.apd_full ?? 0) > 0 ? 0.35 : 1.0;
+        const chance =
+          tuning.sinkTriggerChancePerSec *
+          Math.max(0.2, 1 - bootsLvl * 0.35) *
+          apdFactor *
+          dt;
+        if (Math.random() < chance) {
+          this.callbacks.onTriggerSinkTrap(_surfaceSample.hasSharp, _surfaceSample.depth);
         }
       }
     }
@@ -628,8 +693,7 @@ export class GameScene {
   }
 
   private updateCameraFollow(dt: number): void {
-    const playerY = getHeapSurfaceY(this.playerX, this.playerZ);
-    _camDesiredTarget.set(this.playerX, playerY + 1.35, this.playerZ);
+    _camDesiredTarget.set(this.playerX, this.playerY + 1.35, this.playerZ);
     const lerpAlpha = 1 - Math.exp(-dt * 8.5);
     this.camTarget.lerp(_camDesiredTarget, lerpAlpha);
     this.updateCameraTransform();
@@ -699,23 +763,15 @@ export class GameScene {
       return;
     }
 
-    // 2. Raycast foreground trash heaps first so tapping a mound walks accurately onto it
-    const heapHits = _raycaster.intersectObject(this.mountain.heapMesh, false);
-    if (heapHits.length > 0) {
-      const pt = heapHits[0].point;
-      this.targetX = Math.max(MIN_X, Math.min(MAX_X, pt.x));
-      this.targetZ = Math.max(MIN_Z, Math.min(MAX_Z, pt.z));
-      const markerY = getHeapSurfaceY(this.targetX, this.targetZ) + 0.08;
-      this.moveMarker.position.set(this.targetX, markerY, this.targetZ);
-      this.moveMarker.visible = true;
+    // 2. Intersect compacted landfill ground plane to walk there (mobile & click-to-move)
+    if (this.latestState?.player.sinkTrap?.active) {
       return;
     }
-
-    // 3. Fallback: intersect flat yard ground plane to walk there (mobile & click-to-move)
     if (_raycaster.ray.intersectPlane(_groundPlane, _hitPoint)) {
       this.targetX = Math.max(MIN_X, Math.min(MAX_X, _hitPoint.x));
       this.targetZ = Math.max(MIN_Z, Math.min(MAX_Z, _hitPoint.z));
-      const markerY = getHeapSurfaceY(this.targetX, this.targetZ) + 0.08;
+      const markerY =
+        this.pilePhysics.getSurfaceAt(this.targetX, this.targetZ, _surfaceSample).surfaceY + 0.08;
       this.moveMarker.position.set(this.targetX, markerY, this.targetZ);
       this.moveMarker.visible = true;
     }

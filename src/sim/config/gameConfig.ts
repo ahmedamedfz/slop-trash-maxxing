@@ -1,0 +1,68 @@
+import { INITIAL_MOUNTAIN_KG, type GameConfig, type WorldTuningConfig } from '../types';
+import { DEFAULT_HEALING_ITEMS } from './healing';
+import { DEFAULT_WASTE_TAGS } from './tagCatalog';
+import { WASTE_CATALOG } from './wasteCatalog';
+
+export const DEFAULT_WORLD_TUNING: WorldTuningConfig = {
+  truckIntervalSec: 90,
+  truckDumpTons: 8,
+  initialMountainKg: INITIAL_MOUNTAIN_KG,
+  fatiguePerPickup: 1.6,
+  fatiguePerMoveMeter: 0.14,
+  fatigueMaxCapPenalty: 62,
+  minEffectiveMaxStamina: 35,
+  sharpInjuryPenalty: 18,
+  sharpLockedInjuryPenalty: 12,
+  maxInjuryPenalty: 65,
+  sinkTriggerChancePerSec: 0.22,
+  sinkMinDepthMeters: 0.45,
+  sinkBasePressesNeeded: 6,
+  sinkInjuryPerSec: 4.5,
+  sinkSharpMultiplier: 1.9,
+  sinkCooldownSec: 8,
+  spatialGridCellSize: 1.6,
+  verletSubsteps: 2,
+  particleRadius: 0.34,
+  sleepVelocityThreshold: 0.04,
+  activePileTargetCount: 210,
+};
+
+export const DEFAULT_GAME_CONFIG: GameConfig = {
+  version: 1,
+  source: 'local',
+  wasteTags: DEFAULT_WASTE_TAGS,
+  wasteItems: WASTE_CATALOG,
+  healingItems: DEFAULT_HEALING_ITEMS,
+  worldTuning: DEFAULT_WORLD_TUNING,
+  assetOverrides: [],
+};
+
+/**
+ * Pure TypeScript validator that merges remote Supabase config with local defaults
+ * so missing fields can never crash the simulation.
+ */
+export function validateGameConfig(partial?: Partial<GameConfig> | null): GameConfig {
+  if (!partial) return DEFAULT_GAME_CONFIG;
+
+  return {
+    version: typeof partial.version === 'number' && partial.version > 0 ? partial.version : 1,
+    source: partial.source === 'supabase' ? 'supabase' : 'local',
+    wasteTags:
+      Array.isArray(partial.wasteTags) && partial.wasteTags.length > 0
+        ? partial.wasteTags
+        : DEFAULT_WASTE_TAGS,
+    wasteItems:
+      Array.isArray(partial.wasteItems) && partial.wasteItems.length > 0
+        ? partial.wasteItems
+        : WASTE_CATALOG,
+    healingItems:
+      Array.isArray(partial.healingItems) && partial.healingItems.length > 0
+        ? partial.healingItems
+        : DEFAULT_HEALING_ITEMS,
+    worldTuning: {
+      ...DEFAULT_WORLD_TUNING,
+      ...(partial.worldTuning ?? {}),
+    },
+    assetOverrides: Array.isArray(partial.assetOverrides) ? partial.assetOverrides : [],
+  };
+}

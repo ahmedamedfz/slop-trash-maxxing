@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_GAME_CONFIG, DEFAULT_WORLD_TUNING } from '../config/gameConfig';
 import { getMachineHopperCapacity } from '../config/machines';
 import { WASTE_BY_ID } from '../config/wasteCatalog';
 import {
@@ -8,7 +9,7 @@ import {
   stepSimulation,
 } from '../engine';
 import { calculateOfflineProgress } from '../offline';
-import { getPlayerMoveSpeed } from '../tagEngine';
+import { getEffectiveMaxStamina, getPlayerMoveSpeed } from '../tagEngine';
 import { INITIAL_MOUNTAIN_KG, type GameState } from '../types';
 
 function withTrashNode(state: GameState, uid: string, itemId: string): GameState {
@@ -22,18 +23,34 @@ function withTrashNode(state: GameState, uid: string, itemId: string): GameState
 }
 
 describe('engine', () => {
-  it('initializes clean starter state with 120 dense trash nodes mixed on TRASH_HEAPS', () => {
+  it('initializes clean starter state with 210 stacked trash nodes in active pile bounds', () => {
     const state = createInitialState(() => 0.5);
     expect(state.rupiah).toBe(0);
     expect(state.mountainRemainingKg).toBe(INITIAL_MOUNTAIN_KG);
     expect(state.player.x).toBe(0);
     expect(state.player.z).toBe(4.5);
     expect(state.player.facingYaw).toBe(0);
+    expect(state.player.fatiguePenalty).toBe(0);
+    expect(state.player.injuryPenalty).toBe(0);
+    expect(state.player.sinkTrap).toBeNull();
+    expect(state.player.sinkCooldownSec).toBe(0);
     expect(state.player.dirtyFeedbackTimerSec).toBe(0);
+    expect(state.pickedKgByItem).toEqual({});
     expect(state.truck.countdownSec).toBe(90);
     expect(state.truck.dumpTonPerArrival).toBe(8);
-    expect(state.worldTrash).toHaveLength(120);
+    expect(state.worldTrash).toHaveLength(DEFAULT_WORLD_TUNING.activePileTargetCount);
     expect(state.machines.composter.mode).toBe('compost');
+
+    // Every initial node lies inside the active pile zone with stacked initial y
+    for (const node of state.worldTrash) {
+      expect(node.x).toBeGreaterThanOrEqual(-12.5);
+      expect(node.x).toBeLessThanOrEqual(8.0);
+      expect(node.z).toBeGreaterThanOrEqual(-10.5);
+      expect(node.z).toBeLessThanOrEqual(-1.6);
+      expect(node.y).toBeDefined();
+      expect(node.y!).toBeGreaterThanOrEqual(0.35);
+      expect(node.y!).toBeLessThanOrEqual(2.8);
+    }
 
     // First 25 front-heap nodes mix 20% clear PET directly among locked waste
     const frontPets = state.worldTrash
@@ -132,19 +149,30 @@ describe('engine', () => {
     expect(canPickAgain.events[0]).toMatchObject({ type: 'PICKED_TRASH', itemId: 'glass_shards' });
   });
 
-  it('triggers minor recoil and -14 stamina hit when pressing PICK_TRASH on Sharp item with locked bag', () => {
+  it('triggers minor recoil, -14 stamina hit, and +12 injury cap when pressing PICK_TRASH on Sharp item with locked bag', () => {
     let state = createInitialState();
     // bag_metal_glass is Lv.0 (locked) and cutproof_gloves is Lv.0
     state = withTrashNode(state, 'locked_iron', 'metal_iron');
 
     const res = dispatchAction(state, { type: 'PICK_TRASH', uid: 'locked_iron' });
     expect(res.events).toEqual([
-      { type: 'PICKUP_REJECTED', reason: 'BAG_LOCKED', itemId: 'metal_iron' },
+      {
+        type: 'PICKUP_REJECTED',
+        reason: 'BAG_LOCKED',
+        itemId: 'metal_iron',
+        injuryCapAdded: DEFAULT_WORLD_TUNING.sharpLockedInjuryPenalty,
+      },
     ]);
     expect(res.state.inventory.metal_iron).toBeUndefined();
     expect(res.state.worldTrash.some((n) => n.uid === 'locked_iron')).toBe(true);
+    expect(res.state.player.injuryPenalty).toBe(12);
     expect(res.state.player.stamina).toBe(86);
     expect(res.state.player.recoilTimerSec).toBeGreaterThan(0);
+
+    // Even after long stamina regen, stamina cannot exceed effectiveMaxStamina (88)
+    const regened = stepSimulation(res.state, 10);
+    expect(getEffectiveMaxStamina(regened.state)).toBe(88);
+    expect(regened.state.player.stamina).toBe(88);
   });
 
   it('sets dirtyFeedbackTimerSec > 0 on Dirty pickup without rubber gloves and decays in stepSimulation', () => {
@@ -352,13 +380,245 @@ describe('engine', () => {
     expect(offline).toEqual({ earnedRp: 0, clearedKg: 0, cappedSec: 4 * 3600 });
   });
 
-  it('replenishes world trash up to 110 when active nodes drop below 75', () => {
+  it('keeps pile depletable (no auto-replenish outside truck inflow) and spawns 28 elevated nodes on truck arrival', () => {
     const state = createInitialState();
     const depleted: GameState = {
       ...state,
-      worldTrash: state.worldTrash.slice(0, 60),
+      worldTrash: state.worldTrash.slice(0, 10),
     };
-    const stepped = stepSimulation(depleted, 0.5);
-    expect(stepped.state.worldTrash.length).toBe(110);
+    // Stepping without truck arrival does NOT replenish trash
+    const stepped = stepSimulation(depleted, 5.0);
+    expect(stepped.state.worldTrash).toHaveLength(10);
+
+    // Truck arrival spawns 28 fresh nodes at y ∈ [2.2, 3.6]
+    const afterTruck = dispatchAction(stepped.state, { type: 'TRIGGER_TRUCK_INFLOW' });
+    expect(afterTruck.state.worldTrash).toHaveLength(38);
+    const freshNodes = afterTruck.state.worldTrash.slice(10);
+    for (const node of freshNodes) {
+      expect(node.y).toBeDefined();
+      expect(node.y!).toBeGreaterThanOrEqual(2.2);
+      expect(node.y!).toBeLessThanOrEqual(3.6);
+      expect(node.x).toBeGreaterThanOrEqual(-12.5);
+      expect(node.x).toBeLessThanOrEqual(2.5);
+    }
+  });
+
+  it('tracks pickedKgByItem, accumulates fatigue on PICK_TRASH & SET_PLAYER_POS, and caps stamina regen', () => {
+    let state = createInitialState();
+    state = {
+      ...state,
+      bags: { ...state.bags, bag_plastic: 2, bag_metal_glass: 2 },
+    };
+    state = withTrashNode(state, 'pet_c1', 'plastic_pet_clear');
+    state = withTrashNode(state, 'pet_d1', 'plastic_pet_dirty');
+    state = withTrashNode(state, 'iron_s1', 'metal_iron');
+
+    // Clean pickup: base fatiguePerPickup (1.6) + pickedKgByItem tracked
+    const r1 = dispatchAction(state, { type: 'PICK_TRASH', uid: 'pet_c1' });
+    expect(r1.state.player.fatiguePenalty).toBeCloseTo(1.6, 5);
+    expect(r1.state.pickedKgByItem?.plastic_pet_clear).toBeCloseTo(
+      WASTE_BY_ID.plastic_pet_clear.unitWeightKg,
+      5,
+    );
+
+    // Dirty pickup without rubber_gloves: +40% fatigue (1.6 * 1.4 = 2.24)
+    const r2 = dispatchAction(r1.state, { type: 'PICK_TRASH', uid: 'pet_d1' });
+    expect(r2.state.player.fatiguePenalty).toBeCloseTo(1.6 + 1.6 * 1.4, 5);
+
+    // Sharp pickup without cutproof_gloves: adds sharpInjuryPenalty (18) and emits injuryCapAdded
+    const r3 = dispatchAction(r2.state, { type: 'PICK_TRASH', uid: 'iron_s1' });
+    expect(r3.state.player.injuryPenalty).toBe(18);
+    expect(r3.events[0]).toMatchObject({
+      type: 'PICKED_TRASH',
+      itemId: 'metal_iron',
+      injuryCapAdded: 18,
+    });
+
+    // Moving 10m adds 10 * fatiguePerMoveMeter (1.4)
+    const moved = dispatchAction(r3.state, {
+      type: 'SET_PLAYER_POS',
+      x: r3.state.player.x + 10,
+      z: r3.state.player.z,
+    });
+    const expectedFatigue = 1.6 + 1.6 * 1.4 + 1.6 + 10 * DEFAULT_WORLD_TUNING.fatiguePerMoveMeter;
+    expect(moved.state.player.fatiguePenalty).toBeCloseTo(expectedFatigue, 5);
+
+    // Stamina regen NEVER exceeds effectiveMaxStamina
+    const expectedCap = getEffectiveMaxStamina(moved.state);
+    expect(expectedCap).toBeCloseTo(100 - expectedFatigue - 18, 5);
+    const regened = stepSimulation(moved.state, 20);
+    expect(regened.state.player.stamina).toBeCloseTo(expectedCap, 5);
+
+    // With apd_full >= 1, pickup and movement fatigue are reduced by 70%
+    let apdState: GameState = {
+      ...createInitialState(),
+      bags: { ...createInitialState().bags, bag_plastic: 2 },
+      tools: { ...createInitialState().tools, apd_full: 1 },
+    };
+    apdState = withTrashNode(apdState, 'dirty_apd', 'plastic_pet_dirty');
+    const apdPick = dispatchAction(apdState, { type: 'PICK_TRASH', uid: 'dirty_apd' });
+    expect(apdPick.state.player.fatiguePenalty).toBeCloseTo(1.6 * 0.3, 5);
+  });
+
+  it('supports BUY_HEALING for Fatigue (heal_es_teh / heal_kopi_jamu) and Injury (heal_plester / heal_p3k_full)', () => {
+    let state = createInitialState(DEFAULT_GAME_CONFIG);
+    state = {
+      ...state,
+      rupiah: 10_000,
+      player: {
+        ...state.player,
+        stamina: 20,
+        fatiguePenalty: 45,
+        injuryPenalty: 40,
+      },
+    };
+
+    // Es Teh clears 30 fatigue and restores 40 stamina (clamped to new effectiveMax = 100 - 15 - 40 = 45)
+    const r1 = dispatchAction(state, { type: 'BUY_HEALING', healingId: 'heal_es_teh' });
+    expect(r1.state.rupiah).toBe(10_000 - 600);
+    expect(r1.state.player.fatiguePenalty).toBe(15);
+    expect(r1.state.player.injuryPenalty).toBe(40);
+    expect(r1.state.player.stamina).toBe(45);
+    expect(r1.events).toEqual([
+      {
+        type: 'HEALED',
+        healingId: 'heal_es_teh',
+        costRp: 600,
+        clearedFatigue: 30,
+        clearedInjury: 0,
+      },
+    ]);
+
+    // Plester clears 25 injury -> injury becomes 15, new effectiveMax = 70
+    const r2 = dispatchAction(r1.state, { type: 'BUY_HEALING', healingId: 'heal_plester' });
+    expect(r2.state.rupiah).toBe(10_000 - 600 - 1200);
+    expect(r2.state.player.injuryPenalty).toBe(15);
+    expect(r2.state.player.stamina).toBe(65);
+    expect(r2.events[0]).toEqual({
+      type: 'HEALED',
+      healingId: 'heal_plester',
+      costRp: 1200,
+      clearedFatigue: 0,
+      clearedInjury: 25,
+    });
+
+    // Kopi Jamu clears remaining 15 fatigue completely
+    const r3 = dispatchAction(r2.state, { type: 'BUY_HEALING', healingId: 'heal_kopi_jamu' });
+    expect(r3.state.player.fatiguePenalty).toBe(0);
+    expect(r3.state.player.injuryPenalty).toBe(15);
+    expect(r3.state.player.stamina).toBe(85);
+    expect(r3.events[0]).toMatchObject({
+      type: 'HEALED',
+      healingId: 'heal_kopi_jamu',
+      clearedFatigue: 15,
+      clearedInjury: 0,
+    });
+
+    // Full P3K clears both injury and fatigue back to 100
+    const injuredAgain: GameState = {
+      ...r3.state,
+      player: { ...r3.state.player, fatiguePenalty: 50, injuryPenalty: 50, stamina: 10 },
+    };
+    const r4 = dispatchAction(injuredAgain, { type: 'BUY_HEALING', healingId: 'heal_p3k_full' });
+    expect(r4.state.player.fatiguePenalty).toBe(0);
+    expect(r4.state.player.injuryPenalty).toBe(0);
+    expect(r4.state.player.stamina).toBe(100);
+    expect(r4.events[0]).toEqual({
+      type: 'HEALED',
+      healingId: 'heal_p3k_full',
+      costRp: 3500,
+      clearedFatigue: 50,
+      clearedInjury: 50,
+    });
+
+    // Insufficient funds -> no-op
+    const broke = dispatchAction({ ...injuredAgain, rupiah: 100 }, {
+      type: 'BUY_HEALING',
+      healingId: 'heal_p3k_full',
+    });
+    expect(broke.events).toHaveLength(0);
+    expect(broke.state.rupiah).toBe(100);
+  });
+
+  it('handles Terjeblos sink trap QTE with time-scaled injury, sharp multiplier, boots/APD mitigation, and escape cooldown', () => {
+    const base = createInitialState();
+
+    // 1. Barefoot + Sharp cell -> pressesNeeded = 6, injuryRate = 4.5 * 1.9 = 8.55/sec
+    const trapped = dispatchAction(base, {
+      type: 'TRIGGER_SINK_TRAP',
+      hasSharpInCell: true,
+      depthMeters: 0.7,
+    });
+    expect(trapped.state.player.sinkTrap).toEqual({
+      active: true,
+      pressesDone: 0,
+      pressesNeeded: 6,
+      elapsedSec: 0,
+      hasSharpInCell: true,
+      accumulatedInjury: 0,
+    });
+    expect(trapped.events).toEqual([
+      { type: 'SINK_TRAPPED', hasSharpInCell: true, pressesNeeded: 6 },
+    ]);
+
+    // Step 2s while trapped -> 17.1 injury added
+    const ticked = stepSimulation(trapped.state, 2.0);
+    expect(ticked.state.player.sinkTrap?.elapsedSec).toBeCloseTo(2.0, 5);
+    expect(ticked.state.player.sinkTrap?.accumulatedInjury).toBeCloseTo(17.1, 5);
+    expect(ticked.state.player.injuryPenalty).toBeCloseTo(17.1, 5);
+
+    // Struggle 5 times -> still trapped; 6th press -> escapes with cooldown
+    let cur = ticked.state;
+    for (let i = 0; i < 5; i++) {
+      const step = dispatchAction(cur, { type: 'STRUGGLE_SINK_TRAP' });
+      expect(step.events).toHaveLength(0);
+      expect(step.state.player.sinkTrap?.pressesDone).toBe(i + 1);
+      cur = step.state;
+    }
+    const escaped = dispatchAction(cur, { type: 'STRUGGLE_SINK_TRAP' });
+    expect(escaped.state.player.sinkTrap).toBeNull();
+    expect(escaped.state.player.sinkCooldownSec).toBe(DEFAULT_WORLD_TUNING.sinkCooldownSec);
+    expect(escaped.events).toHaveLength(1);
+    expect(escaped.events[0]).toMatchObject({
+      type: 'SINK_ESCAPED',
+      totalInjuryAdded: expect.closeTo(17.1, 5),
+    });
+
+    // Cooldown prevents immediate re-trigger until decayed
+    const blockedRetrigger = dispatchAction(escaped.state, {
+      type: 'TRIGGER_SINK_TRAP',
+      hasSharpInCell: false,
+      depthMeters: 0.6,
+    });
+    expect(blockedRetrigger.state.player.sinkTrap).toBeNull();
+    expect(blockedRetrigger.events).toHaveLength(0);
+
+    // 2. Safety boots Lv.2 reduces pressesNeeded (max(3, 6-2)=4) & injuryRate (4.5 * 0.30 = 1.35/sec)
+    const booted: GameState = {
+      ...createInitialState(),
+      tools: { ...createInitialState().tools, safety_boots: 2 },
+    };
+    const bootTrap = dispatchAction(booted, {
+      type: 'TRIGGER_SINK_TRAP',
+      hasSharpInCell: false,
+      depthMeters: 0.6,
+    });
+    expect(bootTrap.state.player.sinkTrap?.pressesNeeded).toBe(4);
+    const bootTick = stepSimulation(bootTrap.state, 2.0);
+    expect(bootTick.state.player.injuryPenalty).toBeCloseTo(4.5 * (1 - 2 * 0.35) * 2.0, 5);
+
+    // 3. Full APD negates sink trap injury completely
+    const apdState: GameState = {
+      ...createInitialState(),
+      tools: { ...createInitialState().tools, apd_full: 1 },
+    };
+    const apdTrap = dispatchAction(apdState, {
+      type: 'TRIGGER_SINK_TRAP',
+      hasSharpInCell: true,
+      depthMeters: 0.9,
+    });
+    const apdTick = stepSimulation(apdTrap.state, 3.0);
+    expect(apdTick.state.player.injuryPenalty).toBe(0);
+    expect(apdTick.state.player.sinkTrap?.accumulatedInjury).toBe(0);
   });
 });

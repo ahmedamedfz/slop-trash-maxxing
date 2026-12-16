@@ -52,13 +52,16 @@ export class FacilitiesManager {
   constructor(textures: ProceduralTextureSet) {
     this.group.name = 'FacilitiesManager';
 
-    // Single InstancedMesh for all 11 ground pad rings (1 draw call total!)
+    // Single InstancedMesh for all 13 ground pad rings (1 draw call total!)
     this.buildSharedPadRings();
 
     // Lapak Loak "Bang Udin"
     this.buildLapakLoak(textures);
 
-    // Tempat Singgah / Pos Alat (4 physical diegetic upgrade racks)
+    // Warung Kopi & Pos P3K (Paid Fatigue & Injury Recovery)
+    this.buildWarungP3K(textures);
+
+    // Tempat Singgah / Pos Alat (4 physical diegetic upgrade racks + Buku Ensiklopedia podium)
     this.toolHub = new ToolHubManager(textures);
     this.group.add(this.toolHub.group);
 
@@ -105,6 +108,10 @@ export class FacilitiesManager {
 
       if (id === 'lapak_loak') {
         _tmpCol.set('#38bdf8');
+      } else if (id === 'warung_p3k') {
+        _tmpCol.set('#f43f5e');
+      } else if (id === 'book_podium') {
+        _tmpCol.set('#f59e0b');
       } else if (id === 'pos_bot_preview') {
         _tmpCol.set('#facc15');
       } else if (id === 'rack_bags') {
@@ -221,6 +228,184 @@ export class FacilitiesManager {
 
     root.add(scalePivot);
     this.scalePanPivot = scalePivot;
+
+    this.group.add(root);
+  }
+
+  private buildWarungP3K(textures: ProceduralTextureSet): void {
+    const zone = WORLD_ZONES.warung_p3k;
+    const root = new THREE.Group();
+    root.position.set(zone.x, 0, zone.z);
+    root.name = 'pad_warung_p3k';
+
+    // 1. Warm wooden warung structure: deck, counter, back wall, 4 posts, and front bench (1 InstancedMesh)
+    const unitBox = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
+    const woodMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.84 }),
+    );
+    const woodParts: Array<[number, number, number, number, number, number, string]> = [
+      // [px, py, pz, sx, sy, sz, colorHex]
+      [0, 0.1, 0.15, 4.6, 0.2, 3.4, '#a8a29e'], // Concrete/timber floor deck
+      [0, 1.32, 1.55, 4.2, 2.25, 0.18, '#b08968'], // Warm wood back wall
+      [-0.45, 0.62, 0.35, 3.1, 0.92, 0.72, '#92400e'], // Serving counter base
+      [-0.45, 1.12, 0.35, 3.28, 0.1, 0.88, '#d4a373'], // Counter tabletop
+      // 4 wooden canopy posts
+      [-2.05, 1.4, -1.25, 0.16, 2.6, 0.16, '#78350f'],
+      [2.05, 1.4, -1.25, 0.16, 2.6, 0.16, '#78350f'],
+      [-2.05, 1.32, 1.55, 0.16, 2.45, 0.16, '#78350f'],
+      [2.05, 1.32, 1.55, 0.16, 2.45, 0.16, '#78350f'],
+      // Wooden resting bench in front of counter
+      [-0.45, 0.48, -0.78, 2.5, 0.1, 0.44, '#b45309'],
+      [-1.45, 0.24, -0.78, 0.14, 0.44, 0.38, '#78350f'],
+      [0.55, 0.24, -0.78, 0.14, 0.44, 0.38, '#78350f'],
+    ];
+    const woodInst = new THREE.InstancedMesh(unitBox, woodMat, woodParts.length);
+    for (let i = 0; i < woodParts.length; i++) {
+      const [px, py, pz, sx, sy, sz, hex] = woodParts[i];
+      _dummy.position.set(px, py, pz);
+      _dummy.rotation.set(0, 0, 0);
+      _dummy.scale.set(sx, sy, sz);
+      _dummy.updateMatrix();
+      woodInst.setMatrixAt(i, _dummy.matrix);
+      _tmpCol.set(hex);
+      woodInst.setColorAt(i, _tmpCol);
+    }
+    woodInst.castShadow = true;
+    woodInst.receiveShadow = true;
+    woodInst.instanceMatrix.needsUpdate = true;
+    if (woodInst.instanceColor) woodInst.instanceColor.needsUpdate = true;
+    root.add(woodInst);
+
+    // 2. Striped tropical warung awning roof (CanvasTexture + corrugated bump)
+    const awningCanvas = document.createElement('canvas');
+    awningCanvas.width = 256;
+    awningCanvas.height = 64;
+    const aCtx = awningCanvas.getContext('2d');
+    if (aCtx) {
+      const stripeW = 32;
+      for (let sx = 0; sx < awningCanvas.width; sx += stripeW) {
+        aCtx.fillStyle = (sx / stripeW) % 2 === 0 ? '#15803d' : '#fef3c7';
+        aCtx.fillRect(sx, 0, stripeW, awningCanvas.height);
+      }
+    }
+    const awningTex = new THREE.CanvasTexture(awningCanvas);
+    awningTex.colorSpace = THREE.SRGBColorSpace;
+    this.texturesToDispose.push(awningTex);
+
+    const awningGeo = this.trackGeo(new THREE.BoxGeometry(4.9, 0.14, 3.85));
+    const awningMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        map: awningTex,
+        bumpMap: textures.corrugatedBump,
+        bumpScale: 0.08,
+        roughness: 0.56,
+      }),
+    );
+    const awning = new THREE.Mesh(awningGeo, awningMat);
+    awning.position.set(0, 2.74, 0.15);
+    awning.rotation.x = -0.14;
+    awning.castShadow = true;
+    root.add(awning);
+
+    // 3. Coffee thermos & colorful cups on the counter (1 InstancedMesh)
+    const cylGeo = this.trackGeo(new THREE.CylinderGeometry(0.5, 0.5, 1, 10));
+    const propMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.32, metalness: 0.25 }),
+    );
+    const drinkProps: Array<[number, number, number, number, number, number, string]> = [
+      // Coffee thermos (tall stainless/red flask)
+      [-1.45, 1.44, 0.38, 0.22, 0.54, 0.22, '#ef4444'],
+      [-1.45, 1.74, 0.38, 0.16, 0.1, 0.16, '#cbd5e1'],
+      // Es Teh & Kopi cups
+      [-0.85, 1.29, 0.26, 0.15, 0.24, 0.15, '#f59e0b'],
+      [-0.5, 1.29, 0.32, 0.15, 0.24, 0.15, '#78350f'],
+      [-0.12, 1.29, 0.24, 0.15, 0.24, 0.15, '#22c55e'],
+      // Jamu bottle
+      [0.35, 1.38, 0.42, 0.14, 0.42, 0.14, '#eab308'],
+    ];
+    const drinkInst = new THREE.InstancedMesh(cylGeo, propMat, drinkProps.length);
+    for (let i = 0; i < drinkProps.length; i++) {
+      const [px, py, pz, sx, sy, sz, hex] = drinkProps[i];
+      _dummy.position.set(px, py, pz);
+      _dummy.rotation.set(0, 0, 0);
+      _dummy.scale.set(sx, sy, sz);
+      _dummy.updateMatrix();
+      drinkInst.setMatrixAt(i, _dummy.matrix);
+      _tmpCol.set(hex);
+      drinkInst.setColorAt(i, _tmpCol);
+    }
+    drinkInst.castShadow = true;
+    drinkInst.instanceMatrix.needsUpdate = true;
+    if (drinkInst.instanceColor) drinkInst.instanceColor.needsUpdate = true;
+    root.add(drinkInst);
+
+    // 4. Crisp white Kotak P3K with vibrant red cross (+) on counter & back wall (1 InstancedMesh)
+    const p3kMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.35, metalness: 0.1 }),
+    );
+    const p3kParts: Array<[number, number, number, number, number, number, string]> = [
+      // Wall-mounted P3K cabinet
+      [1.35, 1.62, 1.36, 0.78, 0.64, 0.26, '#f8fafc'],
+      [1.35, 1.62, 1.22, 0.42, 0.12, 0.04, '#ef4444'], // Red cross horizontal bar
+      [1.35, 1.62, 1.22, 0.12, 0.42, 0.04, '#ef4444'], // Red cross vertical bar
+      // Countertop P3K kit box
+      [0.82, 1.33, 0.36, 0.46, 0.32, 0.32, '#f8fafc'],
+      [0.82, 1.33, 0.19, 0.24, 0.07, 0.03, '#ef4444'],
+      [0.82, 1.33, 0.19, 0.07, 0.24, 0.03, '#ef4444'],
+    ];
+    const p3kInst = new THREE.InstancedMesh(unitBox, p3kMat, p3kParts.length);
+    for (let i = 0; i < p3kParts.length; i++) {
+      const [px, py, pz, sx, sy, sz, hex] = p3kParts[i];
+      _dummy.position.set(px, py, pz);
+      _dummy.rotation.set(0, 0, 0);
+      _dummy.scale.set(sx, sy, sz);
+      _dummy.updateMatrix();
+      p3kInst.setMatrixAt(i, _dummy.matrix);
+      _tmpCol.set(hex);
+      p3kInst.setColorAt(i, _tmpCol);
+    }
+    p3kInst.castShadow = true;
+    p3kInst.instanceMatrix.needsUpdate = true;
+    if (p3kInst.instanceColor) p3kInst.instanceColor.needsUpdate = true;
+    root.add(p3kInst);
+
+    // 5. Diegetic CanvasTexture signboard ("WARUNG KOPI & POS P3K") facing -Z
+    const signCanvas = document.createElement('canvas');
+    signCanvas.width = 320;
+    signCanvas.height = 84;
+    const sCtx = signCanvas.getContext('2d');
+    if (sCtx) {
+      sCtx.fillStyle = '#0f172a';
+      sCtx.fillRect(0, 0, signCanvas.width, signCanvas.height);
+      sCtx.fillStyle = '#ef4444';
+      sCtx.fillRect(0, 0, signCanvas.width, 10);
+      sCtx.strokeStyle = '#ef4444';
+      sCtx.lineWidth = 4;
+      sCtx.strokeRect(2, 2, signCanvas.width - 4, signCanvas.height - 4);
+
+      sCtx.fillStyle = '#f8fafc';
+      sCtx.font = 'bold 23px system-ui, sans-serif';
+      sCtx.textAlign = 'center';
+      sCtx.textBaseline = 'middle';
+      sCtx.fillText('WARUNG KOPI & POS P3K', signCanvas.width / 2, 36);
+
+      sCtx.fillStyle = '#fde047';
+      sCtx.font = 'bold 17px system-ui, sans-serif';
+      sCtx.fillText('KOPI · JAMU · OBAT LUKA [F]', signCanvas.width / 2, 62);
+
+      const signTex = new THREE.CanvasTexture(signCanvas);
+      signTex.colorSpace = THREE.SRGBColorSpace;
+      this.texturesToDispose.push(signTex);
+
+      const signGeo = this.trackGeo(new THREE.PlaneGeometry(3.2, 0.84));
+      const signMat = this.trackMat(
+        new THREE.MeshBasicMaterial({ map: signTex, side: THREE.DoubleSide }),
+      );
+      const signMesh = new THREE.Mesh(signGeo, signMat);
+      signMesh.position.set(0, 2.38, -1.28);
+      signMesh.rotation.y = Math.PI;
+      root.add(signMesh);
+    }
 
     this.group.add(root);
   }

@@ -1,3 +1,4 @@
+import { DEFAULT_WORLD_TUNING } from './config/gameConfig';
 import { MACHINE_DEFS } from './config/machines';
 import { BAG_DEFS } from './config/upgrades';
 import { WASTE_BY_ID } from './config/wasteCatalog';
@@ -13,6 +14,7 @@ import type {
   ToolId,
   WasteGroup,
   WasteItemDef,
+  WorldTuningConfig,
 } from './types';
 
 export interface PickupEvaluation {
@@ -90,6 +92,15 @@ export function getPickupRadius(state: GameState, item?: WasteItemDef): number {
     radius += (state.tools.hand_magnet ?? 0) * 1.4;
   }
   return radius;
+}
+
+export function getEffectiveMaxStamina(
+  state: GameState,
+  tuning: WorldTuningConfig = DEFAULT_WORLD_TUNING,
+): number {
+  const fatigue = state.player.fatiguePenalty ?? 0;
+  const injury = state.player.injuryPenalty ?? 0;
+  return Math.max(tuning.minEffectiveMaxStamina, state.player.maxStamina - fatigue - injury);
 }
 
 export function evaluatePickup(state: GameState, item: WasteItemDef): PickupEvaluation {

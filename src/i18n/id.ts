@@ -136,6 +136,41 @@ export interface Translations {
   milestoneContinueBtn: string;
   milestoneFinaleBannerTitle: string;
   milestoneFinaleBannerDesc: string;
+
+  // Warung Kopi & Pos P3K (v2.1)
+  warungTitle: string;
+  warungSubtitle: string;
+  fatigueLabel: string;
+  injuryLabel: string;
+  effectiveMaxLabel: string;
+  warungHealthyBadge: string;
+  warungScrollHint: string;
+
+  // Terjeblos Struggle QTE (v2.1)
+  sinkTrapTitle: string;
+  sinkTrapHint: string;
+  sinkTrapSharpWarn: string;
+  sinkTrapTapBtn: string;
+
+  // Diegetic Waste Encyclopedia (v2.1)
+  encyclopediaTitle: string;
+  encyclopediaSubtitle: string;
+  encyclopediaBtnTitle: string;
+  encyclopediaTabTags: string;
+  encyclopediaPickedStamp: string;
+  encyclopediaNotPickedStamp: string;
+  encyclopediaBuriedStamp: string;
+  encyclopediaCounterGear: string;
+  encyclopediaPenalty: string;
+  encyclopediaMachineRule: string;
+  encyclopediaFlowLabel: string;
+  encyclopediaBagLabel: string;
+  encyclopediaPpeLabel: string;
+  encyclopediaBasePriceLabel: string;
+  encyclopediaLapakFlow: string;
+  podiumPromptTitle: string;
+  podiumPromptSubtitle: string;
+  podiumPromptBtn: string;
 }
 
 export const id: Translations = {
@@ -293,4 +328,36 @@ export const id: Translations = {
   milestoneContinueBtn: 'Lanjut Memulung!',
   milestoneFinaleBannerTitle: 'Preview Tier 2.5: Era Pekerja & Bot!',
   milestoneFinaleBannerDesc: 'Kamu sudah menaklukkan Tier 2 solo! Di update berikutnya: rekrut hingga 30 pekerja/bot, buka Grup E (B3 & E-Waste), dan lawan laju truk oranye!',
+
+  warungTitle: 'Warung Kopi & Pos P3K',
+  warungSubtitle: 'Pulihkan Fatigue (abu-abu) & obati Luka Tajam (merah)',
+  fatigueLabel: 'Fatigue',
+  injuryLabel: 'Luka',
+  effectiveMaxLabel: 'Max Stamina Efektif',
+  warungHealthyBadge: 'Badan 100% Prima!',
+  warungScrollHint: 'Scroll / ↑↓ pilih · [F] beli',
+
+  sinkTrapTitle: 'TERJEBLOS!',
+  sinkTrapHint: 'Tekan cepat [F] atau [SPACE] untuk tarik kaki!',
+  sinkTrapSharpWarn: 'AWAS TAJAM!',
+  sinkTrapTapBtn: 'TARIK KAKI!',
+
+  encyclopediaTitle: 'Buku Panduan Sampah TPA',
+  encyclopediaSubtitle: 'Catatan Lapangan 11 Tag & Katalog 23 Material Bantar Gebang',
+  encyclopediaBtnTitle: 'Buku Panduan Sampah [B]',
+  encyclopediaTabTags: '11 Tag',
+  encyclopediaPickedStamp: 'Dipungut: {kg}',
+  encyclopediaNotPickedStamp: 'Belum Dipungut',
+  encyclopediaBuriedStamp: 'TERKUBUR LEBIH DALAM · FASE 1.5',
+  encyclopediaCounterGear: 'Alat / APD',
+  encyclopediaPenalty: 'Risiko / Penalti',
+  encyclopediaMachineRule: 'Mesin / Pembeli',
+  encyclopediaFlowLabel: 'Alur Olah',
+  encyclopediaBagLabel: 'Wadah',
+  encyclopediaPpeLabel: 'APD',
+  encyclopediaBasePriceLabel: 'Harga Dasar',
+  encyclopediaLapakFlow: 'Lapak Loak',
+  podiumPromptTitle: 'Podium Buku Panduan Sampah',
+  podiumPromptSubtitle: 'Pelajari 11 Tag, alat pelindung & alur mesin Tier 2',
+  podiumPromptBtn: 'Buka Buku Panduan Sampah',
 };

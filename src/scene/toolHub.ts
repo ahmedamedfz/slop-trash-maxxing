@@ -263,6 +263,7 @@ export class ToolHubManager {
     this.group.add(this.propCylMesh);
 
     this.buildSignboards();
+    this.buildBookPodium();
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -530,6 +531,113 @@ export class ToolHubManager {
         }
       }
     }
+  }
+
+  private buildBookPodium(): void {
+    const zone = WORLD_ZONES.book_podium;
+    const root = new THREE.Group();
+    root.position.set(zone.x, 0, zone.z);
+    root.name = 'pad_book_podium';
+
+    // Wooden reading lectern (base + column + slanted reading deck batched into 1 InstancedMesh)
+    const unitBox = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
+    const woodMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#92400e', roughness: 0.82 }),
+    );
+    const lecternParts: Array<[number, number, number, number, number, number, number]> = [
+      // [px, py, pz, sx, sy, sz, rotX]
+      [0, 0.08, 0, 0.95, 0.16, 0.82, 0], // base plinth
+      [0, 0.62, 0.05, 0.24, 1.02, 0.24, 0], // pedestal post
+      [0, 1.15, 0.0, 0.98, 0.08, 0.68, -0.34], // slanted lectern top
+      [0, 1.07, -0.3, 0.98, 0.08, 0.06, -0.34], // front lip stopper
+    ];
+    const lecternInst = new THREE.InstancedMesh(unitBox, woodMat, lecternParts.length);
+    for (let i = 0; i < lecternParts.length; i++) {
+      const [px, py, pz, sx, sy, sz, rx] = lecternParts[i];
+      _dummy.position.set(px, py, pz);
+      _dummy.rotation.set(rx, 0, 0);
+      _dummy.scale.set(sx, sy, sz);
+      _dummy.updateMatrix();
+      lecternInst.setMatrixAt(i, _dummy.matrix);
+    }
+    lecternInst.castShadow = true;
+    lecternInst.receiveShadow = true;
+    lecternInst.instanceMatrix.needsUpdate = true;
+    root.add(lecternInst);
+
+    // Open paper-colored Buku Catatan Lapangan + 5 colored group page tabs (1 InstancedMesh!)
+    const bookMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.88 }),
+    );
+    const bookPieces: Array<[number, number, number, number, number, number, number, number, string]> = [
+      // [px, py, pz, sx, sy, sz, rx, rz, colorHex]
+      [0, 1.2, 0.02, 0.78, 0.04, 0.52, -0.34, 0, '#7c2d12'], // Leather field journal cover
+      [-0.17, 1.24, 0.01, 0.34, 0.035, 0.46, -0.34, 0.08, '#fef3c7'], // Left cream page
+      [0.17, 1.24, 0.01, 0.34, 0.035, 0.46, -0.34, -0.08, '#fffbeb'], // Right cream page
+      // 5 colored Waste Group tabs along right edge (A Organic, B Paper, C Plastic, D Metal, E B3)
+      [0.37, 1.29, 0.16, 0.07, 0.02, 0.06, -0.34, -0.08, '#52b788'],
+      [0.37, 1.26, 0.08, 0.07, 0.02, 0.06, -0.34, -0.08, '#d4a373'],
+      [0.37, 1.24, 0.0, 0.07, 0.02, 0.06, -0.34, -0.08, '#38bdf8'],
+      [0.37, 1.21, -0.08, 0.07, 0.02, 0.06, -0.34, -0.08, '#e63946'],
+      [0.37, 1.18, -0.16, 0.07, 0.02, 0.06, -0.34, -0.08, '#a855f7'],
+    ];
+    const bookInst = new THREE.InstancedMesh(unitBox, bookMat, bookPieces.length);
+    for (let i = 0; i < bookPieces.length; i++) {
+      const [px, py, pz, sx, sy, sz, rx, rz, hex] = bookPieces[i];
+      _dummy.position.set(px, py, pz);
+      _dummy.rotation.set(rx, 0, rz);
+      _dummy.scale.set(sx, sy, sz);
+      _dummy.updateMatrix();
+      bookInst.setMatrixAt(i, _dummy.matrix);
+      _tmpCol.set(hex);
+      bookInst.setColorAt(i, _tmpCol);
+    }
+    bookInst.castShadow = true;
+    bookInst.instanceMatrix.needsUpdate = true;
+    if (bookInst.instanceColor) {
+      bookInst.instanceColor.needsUpdate = true;
+    }
+    root.add(bookInst);
+
+    // Diegetic CanvasTexture signboard ("BUKU SAMPAH [F]") facing -Z toward approaching player
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 72;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(0, 0, canvas.width, 10);
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(2, 2, canvas.width - 4, canvas.height - 4);
+
+      ctx.fillStyle = '#fef3c7';
+      ctx.font = 'bold 24px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('BUKU SAMPAH [F]', canvas.width / 2, 33);
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = 'bold 16px system-ui, sans-serif';
+      ctx.fillText('CATATAN 11 TAG & 23 ITEM', canvas.width / 2, 56);
+
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      this.texturesToDispose.push(texture);
+
+      const signGeo = this.trackGeo(new THREE.PlaneGeometry(1.65, 0.48));
+      const signMat = this.trackMat(
+        new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide }),
+      );
+      const signMesh = new THREE.Mesh(signGeo, signMat);
+      signMesh.position.set(0, 1.72, 0.32);
+      signMesh.rotation.y = Math.PI;
+      root.add(signMesh);
+    }
+
+    this.group.add(root);
   }
 
   public dispose(): void {

@@ -16,6 +16,7 @@ import type {
   ToolRackId,
 } from '../sim/types';
 import { formatRupiah, getTranslations } from '../i18n';
+import { UI_THEME } from './theme';
 
 export interface ToolRackPromptProps {
   rackId: ToolRackId | null;
@@ -187,7 +188,7 @@ export function ToolRackPrompt({
 
   return (
     <section
-      className="pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl border border-amber-300/35 bg-slate-950/90 p-3 text-white shadow-2xl backdrop-blur-lg sm:bottom-5 sm:p-3.5"
+      className={`pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl border border-amber-300/35 p-3 sm:bottom-5 sm:p-3.5 ${UI_THEME.cardSurface}`}
       onWheel={(e) => {
         if (Math.abs(e.deltaY) < 4) return;
         e.stopPropagation();
@@ -285,10 +286,8 @@ export function ToolRackPrompt({
                     }`}
                   >
                     <kbd
-                      className={`rounded px-1 py-0.2 font-mono text-[10px] font-black ${
-                        entry.canAfford
-                          ? 'bg-slate-950/20 text-slate-950'
-                          : 'bg-white/10 text-slate-400'
+                      className={`${UI_THEME.keycap} ${
+                        entry.canAfford ? UI_THEME.keycapInline : UI_THEME.keycapMuted
                       }`}
                     >
                       F
@@ -301,7 +300,7 @@ export function ToolRackPrompt({
                   <span
                     className={`font-mono text-[11px] font-bold ${
                       !isUnavailable && entry.canAfford
-                        ? 'text-emerald-300'
+                        ? UI_THEME.accentSuccess
                         : 'text-slate-400'
                     }`}
                   >
@@ -315,7 +314,7 @@ export function ToolRackPrompt({
       </div>
 
       {/* Selected item short description + mobile hint */}
-      <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/10 pt-2 text-[11px] leading-snug text-slate-300">
+      <div className={`mt-2 flex items-center justify-between gap-2 border-t border-white/10 pt-2 text-[11px] leading-snug ${UI_THEME.textMuted}`}>
         <p className="min-w-0 flex-1">{selectedEntry.desc}</p>
       </div>
     </section>

@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { PHASE1_ACTIVE_WASTE } from '../sim/config/wasteCatalog';
-import { getHeapSurfaceY } from '../sim/heapLayout';
 import type { WorldTrashNode } from '../sim/types';
+import type { PilePhysicsEngine } from './pilePhysics';
 import type { ProceduralTextureSet } from './textures';
 
-const MAX_INSTANCES_PER_TYPE = 48;
+const MAX_INSTANCES_PER_TYPE = 64;
 
 // Preallocated scratch objects for zero-allocation syncTrash()
 const _pos = new THREE.Vector3();
@@ -367,10 +367,15 @@ export class TrashInstanceManager {
   }
 
   /**
-   * Synchronizes all visible WorldTrashNodes into GPU InstancedMesh buffers.
+   * Synchronizes all visible WorldTrashNodes into GPU InstancedMesh buffers
+   * using live Verlet particle positions from PilePhysicsEngine.
    * Zero per-frame heap allocations!
    */
-  public syncTrash(nodes: readonly WorldTrashNode[], timeSec: number): void {
+  public syncTrash(
+    nodes: readonly WorldTrashNode[],
+    timeSec: number,
+    physics?: PilePhysicsEngine,
+  ): void {
     // Reset counts
     this.pools.forEach((pool) => {
       pool.activeCount = 0;
@@ -389,10 +394,16 @@ export class TrashInstanceManager {
       pool.instanceUids[idx] = node.uid;
       pool.activeCount = idx + 1;
 
-      const surfaceY = getHeapSurfaceY(node.x, node.z);
-      const bob = pool.glints ? Math.sin(timeSec * 3.0 + node.x * 1.7 + node.z) * 0.03 : 0;
-      const itemY = surfaceY + 0.14 + bob;
-      _pos.set(node.x, itemY, node.z);
+      const particle = physics?.getParticle(node.uid);
+      const px = particle ? particle.x : node.x;
+      const pz = particle ? particle.z : node.z;
+      const baseY = particle
+        ? Math.max(0.02, particle.y - particle.radius * 0.55)
+        : Math.max(0.02, node.y ?? 0.06);
+      const bob = pool.glints ? Math.sin(timeSec * 3.0 + px * 1.7 + pz) * 0.025 : 0;
+      const itemY = baseY + bob;
+
+      _pos.set(px, itemY, pz);
       _euler.set(0, node.rotY, 0);
       _quat.setFromEuler(_euler);
       const s = node.scale || 1;
@@ -409,7 +420,7 @@ export class TrashInstanceManager {
       if (this.highlightedUid && node.uid === this.highlightedUid) {
         foundHighlighted = true;
         this.highlightGroup.visible = true;
-        this.highlightGroup.position.set(node.x, surfaceY + 0.14, node.z);
+        this.highlightGroup.position.set(px, baseY, pz);
         const pulse = 0.94 + Math.sin(timeSec * 6.5) * 0.12;
         this.highlightRing.scale.set(pulse, pulse, pulse);
         this.highlightArrow.position.y = 1.02 + Math.sin(timeSec * 5.2) * 0.16;

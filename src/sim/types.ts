@@ -42,6 +42,8 @@ export type ToolRackId = 'rack_bags' | 'rack_ppe' | 'rack_tools' | 'rack_carts';
 
 export type PadId =
   | 'lapak_loak'
+  | 'warung_p3k'
+  | 'book_podium'
   | 'rack_bags'
   | 'rack_ppe'
   | 'rack_tools'
@@ -52,6 +54,94 @@ export type PadId =
   | 'thrift'
   | 'press_rdf'
   | 'pos_bot_preview';
+
+export type HealingItemId =
+  | 'heal_es_teh'
+  | 'heal_kopi_jamu'
+  | 'heal_plester'
+  | 'heal_p3k_full';
+
+export interface HealingItemDef {
+  id: HealingItemId;
+  nameId: string;
+  nameEn: string;
+  descId: string;
+  descEn: string;
+  costRp: number;
+  clearFatigue: number;
+  clearInjury: number;
+  restoreStamina: number;
+  accentHex: string;
+}
+
+export interface WasteTagDef {
+  id: WasteTag;
+  nameId: string;
+  nameEn: string;
+  descId: string;
+  descEn: string;
+  penaltyId: string;
+  penaltyEn: string;
+  counterGearId: string;
+  counterGearEn: string;
+  machineRuleId: string;
+  machineRuleEn: string;
+  colorHex: string;
+  iconKey: string;
+}
+
+export interface WorldTuningConfig {
+  truckIntervalSec: number;
+  truckDumpTons: number;
+  initialMountainKg: number;
+  fatiguePerPickup: number;
+  fatiguePerMoveMeter: number;
+  fatigueMaxCapPenalty: number;
+  minEffectiveMaxStamina: number;
+  sharpInjuryPenalty: number;
+  sharpLockedInjuryPenalty: number;
+  maxInjuryPenalty: number;
+  sinkTriggerChancePerSec: number;
+  sinkMinDepthMeters: number;
+  sinkBasePressesNeeded: number;
+  sinkInjuryPerSec: number;
+  sinkSharpMultiplier: number;
+  sinkCooldownSec: number;
+  spatialGridCellSize: number;
+  verletSubsteps: number;
+  particleRadius: number;
+  sleepVelocityThreshold: number;
+  activePileTargetCount: number;
+}
+
+export interface AssetOverrideConfig {
+  id: string;
+  kind: 'procedural' | 'glb';
+  animationContract: 'rigid-instanced' | 'hero-mixer';
+  publicUrl?: string | null;
+  scaleXyz?: [number, number, number];
+  offsetXyz?: [number, number, number];
+  rotationXyz?: [number, number, number];
+}
+
+export interface GameConfig {
+  version: number;
+  source: 'local' | 'supabase';
+  wasteTags: readonly WasteTagDef[];
+  wasteItems: readonly WasteItemDef[];
+  healingItems: readonly HealingItemDef[];
+  worldTuning: WorldTuningConfig;
+  assetOverrides: readonly AssetOverrideConfig[];
+}
+
+export interface SinkTrapState {
+  active: boolean;
+  pressesDone: number;
+  pressesNeeded: number;
+  elapsedSec: number;
+  hasSharpInCell: boolean;
+  accumulatedInjury: number;
+}
 
 export type HazardWarning = 'sharp' | 'dirty' | 'toxic' | null;
 
@@ -90,9 +180,12 @@ export interface WasteItemDef {
   bagId: BagId;
   nameId: string;
   nameEn: string;
+  encyclopediaId?: string;
+  encyclopediaEn?: string;
   tags: readonly WasteTag[];
   unitWeightKg: number;
   baseRawRpPerKg: number;
+  spawnWeight?: number;
   enabledInPhase1: boolean;
   /** Visual color hex for procedural stylized-PBR rendering and UI badges. */
   colorHex: string;
@@ -130,6 +223,8 @@ export interface WorldTrashNode {
   uid: string;
   itemId: string;
   x: number;
+  /** Optional physical resting elevation (managed by Verlet/Spatial Grid in 3D). */
+  y?: number;
   z: number;
   rotY: number;
   scale: number;
@@ -151,6 +246,14 @@ export interface PlayerState {
   targetZ: number | null;
   stamina: number;
   maxStamina: number;
+  /** Cumulative fatigue (0..fatigueMaxCapPenalty), shown as grey cut on Spatial Stamina Arc. */
+  fatiguePenalty?: number;
+  /** Cumulative injury cap (0..maxInjuryPenalty), shown as red striped cut on Spatial Stamina Arc. */
+  injuryPenalty?: number;
+  /** Active Terjeblos struggle QTE state, or null when free. */
+  sinkTrap?: SinkTrapState | null;
+  /** Cooldown seconds before Terjeblos can trigger again. */
+  sinkCooldownSec?: number;
   exhaustedTimerSec: number;
   recoilTimerSec: number;
   /** > 0 briefly after touching Dirty waste without rubber gloves (Meta UI). */
@@ -189,6 +292,8 @@ export interface GameState {
   worldTrash: WorldTrashNode[];
   truck: TruckState;
   claimedMilestonesKg: number[];
+  /** Cumulative kg picked per waste itemId for Diegetic Waste Encyclopedia stamps. */
+  pickedKgByItem?: Record<string, number>;
   /** Action delta log ready for Phase 2 Cloudflare Workers batched sync. */
   actionBatch: ActionBatchEntry[];
 }
@@ -202,18 +307,24 @@ export type SimAction =
   | { type: 'BUY_BAG_UPGRADE'; bagId: BagId }
   | { type: 'BUY_TOOL_UPGRADE'; toolId: ToolId }
   | { type: 'BUY_MACHINE_UPGRADE'; machineId: MachineId }
+  | { type: 'BUY_HEALING'; healingId: HealingItemId }
+  | { type: 'TRIGGER_SINK_TRAP'; hasSharpInCell: boolean; depthMeters: number }
+  | { type: 'STRUGGLE_SINK_TRAP' }
   | { type: 'TRIGGER_TRUCK_INFLOW' }
   | { type: 'SET_PLAYER_POS'; x: number; z: number }
   | { type: 'RESET_SAVE' };
 
 export type SimEvent =
-  | { type: 'PICKED_TRASH'; itemId: string; uid: string; kg: number; staminaHit?: number }
-  | { type: 'PICKUP_REJECTED'; reason: PickupRejectReason; itemId: string }
+  | { type: 'PICKED_TRASH'; itemId: string; uid: string; kg: number; staminaHit?: number; injuryCapAdded?: number }
+  | { type: 'PICKUP_REJECTED'; reason: PickupRejectReason; itemId: string; injuryCapAdded?: number }
   | { type: 'SOLD_AT_LOAK'; rp: number; kg: number; dirtyPenaltyApplied: boolean; rejectedOrganicCount: number }
   | { type: 'DEPOSITED_MACHINE'; machineId: MachineId; count: number }
   | { type: 'MACHINE_PAYOUT'; machineId: MachineId; rp: number; outputNameId: string; outputNameEn: string }
   | { type: 'MACHINE_CHAINED'; from: MachineId; to: MachineId; itemId: string }
   | { type: 'UPGRADE_PURCHASED'; kind: 'bag' | 'tool' | 'machine'; id: string; level: number }
+  | { type: 'HEALED'; healingId: HealingItemId; costRp: number; clearedFatigue: number; clearedInjury: number }
+  | { type: 'SINK_TRAPPED'; hasSharpInCell: boolean; pressesNeeded: number }
+  | { type: 'SINK_ESCAPED'; totalInjuryAdded: number }
   | { type: 'TRUCK_ARRIVED'; arrivalCount: number; tonsAdded: number }
   | { type: 'MILESTONE_REACHED'; kg: number; factId: string };
 
@@ -235,10 +346,14 @@ export interface ZoneLayout {
 
 export const WORLD_ZONES: Record<PadId, ZoneLayout> = {
   lapak_loak: { id: 'lapak_loak', x: -11.5, z: 8.5, radius: 3.3 },
+  // Warung Kopi & Pos P3K (Paid Fatigue/Injury Recovery)
+  warung_p3k: { id: 'warung_p3k', x: -11.5, z: 14.5, radius: 2.8 },
+  // Physical Diegetic Waste Encyclopedia Podium at Tempat Singgah
+  book_podium: { id: 'book_podium', x: -7.5, z: 10.5, radius: 1.9 },
   // Tempat Singgah / Pos Alat (Diegetic Upgrade Hub — 4 physical racks/bays near Lapak Loak)
-  rack_bags: { id: 'rack_bags', x: -5.5, z: 10.5, radius: 2.2 },
-  rack_ppe: { id: 'rack_ppe', x: -2.0, z: 10.5, radius: 2.2 },
-  rack_tools: { id: 'rack_tools', x: 1.5, z: 10.5, radius: 2.2 },
+  rack_bags: { id: 'rack_bags', x: -5.0, z: 10.5, radius: 2.1 },
+  rack_ppe: { id: 'rack_ppe', x: -1.7, z: 10.5, radius: 2.1 },
+  rack_tools: { id: 'rack_tools', x: 1.6, z: 10.5, radius: 2.1 },
   rack_carts: { id: 'rack_carts', x: 5.0, z: 10.5, radius: 2.4 },
   // Tier 2 Value-Add Machines (East)
   washer: { id: 'washer', x: 10.5, z: 3.5, radius: 2.8 },
@@ -247,7 +362,7 @@ export const WORLD_ZONES: Record<PadId, ZoneLayout> = {
   thrift: { id: 'thrift', x: 15.5, z: 9.5, radius: 2.8 },
   press_rdf: { id: 'press_rdf', x: 13.0, z: 15.0, radius: 3.0 },
   // Tier 2.5 Preview
-  pos_bot_preview: { id: 'pos_bot_preview', x: -9.0, z: 15.5, radius: 2.8 },
+  pos_bot_preview: { id: 'pos_bot_preview', x: -4.0, z: 16.5, radius: 2.8 },
 };
 
 export const INITIAL_MOUNTAIN_KG = 55_000_000_000; // 55,000,000 tons

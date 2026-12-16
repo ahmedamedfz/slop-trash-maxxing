@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  BookOpen,
   Coins,
   Crosshair,
   Mountain,
@@ -17,6 +18,7 @@ import {
   formatWeight,
   getTranslations,
 } from '../i18n';
+import { UI_THEME } from './theme';
 
 export interface CompactHudProps {
   state: GameState;
@@ -27,6 +29,7 @@ export interface CompactHudProps {
   onCycleQuality: () => void;
   onToggleMute: () => void;
   onRecenter: () => void;
+  onOpenEncyclopedia: () => void;
   onResetSave: () => void;
 }
 
@@ -39,6 +42,7 @@ export function CompactHud({
   onCycleQuality,
   onToggleMute,
   onRecenter,
+  onOpenEncyclopedia,
   onResetSave,
 }: CompactHudProps) {
   const dict = getTranslations(lang);
@@ -64,11 +68,13 @@ export function CompactHud({
   return (
     <header className="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-2.5 sm:p-3">
       {/* Top-Left: ONE sleek translucent pill */}
-      <div className="pointer-events-auto flex max-w-[calc(100%-178px)] flex-wrap items-center gap-x-2.5 gap-y-1 rounded-2xl border border-white/15 bg-slate-950/70 px-3 py-1.5 text-white shadow-lg backdrop-blur-md sm:max-w-none sm:flex-nowrap sm:rounded-full sm:px-3.5">
+      <div
+        className={`pointer-events-auto flex max-w-[calc(100%-218px)] flex-wrap items-center gap-x-2.5 gap-y-1 rounded-2xl px-3 py-1.5 sm:max-w-none sm:flex-nowrap sm:rounded-full sm:px-3.5 ${UI_THEME.pillSurface}`}
+      >
         {/* Rupiah */}
         <div className="flex items-center gap-1.5">
           <Coins className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-          <span className="font-mono text-xs font-extrabold tabular-nums text-amber-300 sm:text-sm">
+          <span className={`font-mono text-xs font-extrabold tabular-nums sm:text-sm ${UI_THEME.accentMoney}`}>
             {formatRupiah(state.rupiah, lang)}
           </span>
         </div>
@@ -78,7 +84,7 @@ export function CompactHud({
         {/* Total Olah + tiny % */}
         <div className="flex items-baseline gap-1 text-[11px] sm:text-xs">
           <span className="font-semibold text-slate-400">{dict.compactClearedShort}</span>
-          <span className="font-mono font-bold tabular-nums text-emerald-300">
+          <span className={`font-mono font-bold tabular-nums ${UI_THEME.accentSuccess}`}>
             {formatWeight(state.totalClearedKg, lang)}
           </span>
           <span className="hidden font-mono text-[10px] tabular-nums text-slate-400 md:inline">
@@ -112,10 +118,24 @@ export function CompactHud({
 
       {/* Top-Right: Minimal compact icon-only pills */}
       <div className="pointer-events-auto flex shrink-0 items-center gap-1">
+        {/* Portable Pocket-Book Encyclopedia Button [B] */}
+        <button
+          type="button"
+          onClick={onOpenEncyclopedia}
+          className={`flex h-8 cursor-pointer items-center justify-center gap-1 rounded-full px-2 text-amber-200 ${UI_THEME.pillButton}`}
+          aria-label={dict.encyclopediaBtnTitle}
+          title={dict.encyclopediaBtnTitle}
+        >
+          <BookOpen className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+          <kbd className="hidden font-mono text-[10px] font-black text-amber-200/90 sm:inline">
+            B
+          </kbd>
+        </button>
+
         <button
           type="button"
           onClick={onToggleLang}
-          className="flex h-8 min-w-[34px] cursor-pointer items-center justify-center rounded-full border border-white/15 bg-slate-950/70 px-2 font-mono text-[11px] font-extrabold text-sky-200 shadow backdrop-blur-md transition active:scale-95 hover:border-white/30 hover:bg-slate-900/85"
+          className={`flex h-8 min-w-[34px] cursor-pointer items-center justify-center rounded-full px-2 font-mono text-[11px] font-extrabold text-sky-200 ${UI_THEME.pillButton}`}
           aria-label="Toggle Language"
           title="ID / EN"
         >
@@ -125,7 +145,7 @@ export function CompactHud({
         <button
           type="button"
           onClick={onCycleQuality}
-          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-slate-950/70 font-mono text-[11px] font-extrabold text-amber-200 shadow backdrop-blur-md transition active:scale-95 hover:border-white/30 hover:bg-slate-900/85"
+          className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full font-mono text-[11px] font-extrabold text-amber-200 ${UI_THEME.pillButton}`}
           aria-label={`${dict.qualityLabel}: ${dict.quality[quality]}`}
           title={`${dict.qualityLabel}: ${dict.quality[quality]}`}
         >
@@ -135,21 +155,21 @@ export function CompactHud({
         <button
           type="button"
           onClick={onToggleMute}
-          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-slate-950/70 text-white shadow backdrop-blur-md transition active:scale-95 hover:border-white/30 hover:bg-slate-900/85"
+          className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white ${UI_THEME.pillButton}`}
           aria-label={muted ? dict.unmuteAudio : dict.muteAudio}
           title={muted ? dict.unmuteAudio : dict.muteAudio}
         >
           {muted ? (
             <VolumeX className="h-3.5 w-3.5 text-rose-300" />
           ) : (
-            <Volume2 className="h-3.5 w-3.5 text-emerald-300" />
+            <Volume2 className={`h-3.5 w-3.5 ${UI_THEME.accentSuccess}`} />
           )}
         </button>
 
         <button
           type="button"
           onClick={onRecenter}
-          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-slate-950/70 text-sky-300 shadow backdrop-blur-md transition active:scale-95 hover:border-white/30 hover:bg-slate-900/85"
+          className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-sky-300 ${UI_THEME.pillButton}`}
           aria-label={dict.recenterCamera}
           title={dict.recenterCamera}
         >
@@ -159,10 +179,10 @@ export function CompactHud({
         <button
           type="button"
           onClick={handleResetClick}
-          className={`flex h-8 cursor-pointer items-center justify-center gap-1 rounded-full border px-2 text-[11px] font-bold shadow backdrop-blur-md transition active:scale-95 ${
+          className={`flex h-8 cursor-pointer items-center justify-center gap-1 rounded-full px-2 text-[11px] font-bold transition active:scale-95 ${
             confirmingReset
-              ? 'border-rose-400 bg-rose-600/90 text-white'
-              : 'w-8 border-white/15 bg-slate-950/70 px-0 text-slate-300 hover:border-white/30 hover:bg-slate-900/85'
+              ? 'border border-rose-400 bg-rose-600/90 text-white shadow backdrop-blur-md'
+              : `w-8 px-0 text-slate-300 ${UI_THEME.pillButton}`
           }`}
           aria-label={confirmingReset ? dict.confirmReset : dict.resetSave}
           title={confirmingReset ? dict.confirmReset : dict.resetSave}

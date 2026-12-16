@@ -387,13 +387,22 @@ export class PlayerCharacterMesh {
     this.lastX = x;
     this.lastZ = z;
 
-    this.group.position.set(x, y, z);
+    const trapped = Boolean(state.player.sinkTrap?.active);
+    this.group.position.set(x, trapped ? y - 0.28 : y, z);
 
     const exhausted = state.player.exhaustedTimerSec > 0;
     const dirtyTimer = state.player.dirtyFeedbackTimerSec ?? 0;
 
-    // Smoothly turn to face movement direction
-    if (dist > 0.004) {
+    // Smoothly turn to face movement direction (disabled while Terjeblos trapped)
+    if (trapped) {
+      // Struggling wiggle animation while sunk into trash gap
+      const kick = Math.sin(this.animClock * 24);
+      this.leftLegPivot.rotation.x = kick * 0.28;
+      this.rightLegPivot.rotation.x = -kick * 0.28;
+      this.leftArmPivot.rotation.x = -1.05 + Math.sin(this.animClock * 28) * 0.45;
+      this.rightArmPivot.rotation.x = -1.05 - Math.sin(this.animClock * 28) * 0.45;
+      this.bodyRoot.position.y = Math.abs(kick) * 0.04;
+    } else if (dist > 0.004) {
       const targetYaw = Math.atan2(dx, dz);
       let diff = targetYaw - this.group.rotation.y;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -417,9 +426,14 @@ export class PlayerCharacterMesh {
       this.bodyRoot.position.y *= 1 - relax;
     }
 
-    // Meta Animations: Pickup dip, Exhausted slouched panting, Dirty sweat bobble
+    // Meta Animations: Terjeblos struggle, Pickup dip, Exhausted slouched panting, Dirty sweat bobble
     let targetBodyPitch = 0;
     let targetBodyRoll = 0;
+
+    if (trapped) {
+      targetBodyPitch += 0.14 + Math.sin(this.animClock * 20) * 0.1;
+      targetBodyRoll += Math.sin(this.animClock * 26) * 0.18;
+    }
 
     if (this.pickupBobTimer > 0) {
       this.pickupBobTimer = Math.max(0, this.pickupBobTimer - dt);
@@ -427,7 +441,7 @@ export class PlayerCharacterMesh {
       targetBodyPitch += p * 0.36;
     }
 
-    if (exhausted) {
+    if (exhausted && !trapped) {
       // Slouched panting posture
       const pant = Math.sin(this.animClock * 8.5);
       targetBodyPitch += 0.34 + pant * 0.07;
@@ -438,7 +452,7 @@ export class PlayerCharacterMesh {
 
     if (dirtyTimer > 0) {
       // Subtle brownish/sweat bobble
-      targetBodyRoll = Math.sin(this.animClock * 16) * 0.08;
+      targetBodyRoll += Math.sin(this.animClock * 16) * 0.08;
     }
 
     this.bodyRoot.rotation.x = targetBodyPitch;

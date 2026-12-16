@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { loadPublishedGameConfig } from './adapters/configLoader';
 import { LocalStoragePersistenceAdapter } from './adapters/persistence';
 import {
   formatRejectReason,
@@ -6,10 +7,11 @@ import {
   formatTruckToast,
   t,
 } from './i18n';
-import { GameScene, type PlayerScreenAnchor } from './scene';
+import { GameScene, registerAssetOverride, type PlayerScreenAnchor } from './scene';
 import {
   BAG_DEFS,
   BAG_IDS,
+  DEFAULT_GAME_CONFIG,
   MACHINE_DEFS,
   MILESTONES,
   WASTE_BY_ID,
@@ -21,6 +23,7 @@ import {
   getNearbyTrashItems,
   stepSimulation,
   type BagId,
+  type GameConfig,
   type GameState,
   type Language,
   type MachineId,
@@ -39,6 +42,8 @@ import {
   SpatialHud,
   ToastAndMilestone,
   ToolRackPrompt,
+  WarungP3KPrompt,
+  WasteEncyclopedia,
   isMuted,
   playMilestone,
   playPickup,
@@ -101,9 +106,10 @@ export default function App() {
     persistenceRef.current = new LocalStoragePersistenceAdapter();
   }
 
+  const [gameConfig, setGameConfig] = useState<GameConfig>(DEFAULT_GAME_CONFIG);
   const [gameState, setGameState] = useState<GameState>(() => {
     const saved = persistenceRef.current?.load();
-    return saved ?? createInitialState();
+    return saved ?? createInitialState(DEFAULT_GAME_CONFIG);
   });
 
   const [lang, setLang] = useState<Language>('id');
@@ -112,6 +118,8 @@ export default function App() {
   const [activePad, setActivePad] = useState<PadId | null>(null);
   const [selectedPickupIdx, setSelectedPickupIdx] = useState<number>(0);
   const [selectedRackIdx, setSelectedRackIdx] = useState<number>(0);
+  const [selectedWarungIdx, setSelectedWarungIdx] = useState<number>(0);
+  const [encyclopediaOpen, setEncyclopediaOpen] = useState<boolean>(false);
   const [playerAnchor, setPlayerAnchor] = useState<PlayerScreenAnchor>({
     x: 0,
     y: 0,
@@ -123,6 +131,7 @@ export default function App() {
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<GameScene | null>(null);
   const stateRef = useRef<GameState>(gameState);
+  const configRef = useRef<GameConfig>(gameConfig);
   const langRef = useRef<Language>(lang);
   const toastSeqRef = useRef<number>(0);
   const lastRejectToastAtRef = useRef<number>(0);
@@ -132,8 +141,35 @@ export default function App() {
   }, [gameState]);
 
   useEffect(() => {
+    configRef.current = gameConfig;
+  }, [gameConfig]);
+
+  useEffect(() => {
     langRef.current = lang;
   }, [lang]);
+
+  // Load live published GameConfig from Supabase at startup (graceful offline fallback)
+  useEffect(() => {
+    let active = true;
+    loadPublishedGameConfig().then((cfg) => {
+      if (!active) return;
+      setGameConfig(cfg);
+      configRef.current = cfg;
+      for (const override of cfg.assetOverrides) {
+        if (override.kind === 'glb' && override.publicUrl) {
+          registerAssetOverride({
+            id: override.id,
+            kind: 'glb',
+            url: override.publicUrl,
+            animationContract: override.animationContract,
+          });
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const pushToast = useCallback((text: string, tone: GameToast['tone'] = 'info') => {
     const id = `toast_${++toastSeqRef.current}`;
@@ -155,8 +191,13 @@ export default function App() {
             if (node && def) {
               sceneRef.current?.triggerPickupBurst(node.x, node.z, def.colorHex);
             }
-            if (ev.staminaHit && ev.staminaHit >= 15) {
-              pushToast(formatRejectReason(currentLang, 'SHARP_INJURY'), 'warn');
+            if (ev.injuryCapAdded && ev.injuryCapAdded > 0) {
+              pushToast(
+                currentLang === 'id'
+                  ? `Luka tajam! Max Stamina -${Math.round(ev.injuryCapAdded)}% (obati di Pos P3K)`
+                  : `Sharp injury! Max Stamina -${Math.round(ev.injuryCapAdded)}% (heal at First-Aid)`,
+                'warn',
+              );
             }
             break;
           }
@@ -165,7 +206,13 @@ export default function App() {
             if (now - lastRejectToastAtRef.current > 900) {
               lastRejectToastAtRef.current = now;
               playReject();
-              pushToast(formatRejectReason(currentLang, ev.reason), 'warn');
+              const extra =
+                ev.injuryCapAdded && ev.injuryCapAdded > 0
+                  ? currentLang === 'id'
+                    ? ` (Max Stamina -${Math.round(ev.injuryCapAdded)}%)`
+                    : ` (Max Stamina -${Math.round(ev.injuryCapAdded)}%)`
+                  : '';
+              pushToast(`${formatRejectReason(currentLang, ev.reason)}${extra}`, 'warn');
             }
             break;
           }
@@ -225,6 +272,44 @@ export default function App() {
             );
             break;
           }
+          case 'HEALED': {
+            playUpgrade();
+            pushToast(
+              currentLang === 'id'
+                ? `Pulih! (-${formatRupiah(ev.costRp, 'id')})`
+                : `Recovered! (-${formatRupiah(ev.costRp, 'en')})`,
+              'success',
+            );
+            break;
+          }
+          case 'SINK_TRAPPED': {
+            playReject();
+            pushToast(
+              currentLang === 'id'
+                ? ev.hasSharpInCell
+                  ? 'TERJEBLOS di sel TAJAM! Spam [F] / [Space] sekarang!'
+                  : 'TERJEBLOS di tumpukan sampah! Spam [F] / [Space]!'
+                : ev.hasSharpInCell
+                  ? 'STUCK in SHARP trash! Spam [F] / [Space] now!'
+                  : 'STUCK in deep trash! Spam [F] / [Space]!',
+              'warn',
+            );
+            break;
+          }
+          case 'SINK_ESCAPED': {
+            playPickup();
+            const dmgText =
+              ev.totalInjuryAdded >= 1
+                ? currentLang === 'id'
+                  ? ` (Luka -${Math.round(ev.totalInjuryAdded)}% Max Stamina)`
+                  : ` (Injury -${Math.round(ev.totalInjuryAdded)}% Max Stamina)`
+                : '';
+            pushToast(
+              currentLang === 'id' ? `Berhasil keluar!${dmgText}` : `Pulled free!${dmgText}`,
+              ev.totalInjuryAdded >= 1 ? 'warn' : 'success',
+            );
+            break;
+          }
           case 'TRUCK_ARRIVED': {
             playTruckHorn();
             pushToast(formatTruckToast(currentLang, ev.arrivalCount, ev.tonsAdded), 'truck');
@@ -248,7 +333,7 @@ export default function App() {
     (action: SimAction) => {
       unlockAudio();
       const prev = stateRef.current;
-      const { state: next, events } = dispatchAction(prev, action);
+      const { state: next, events } = dispatchAction(prev, action, configRef.current);
       stateRef.current = next;
       setGameState(next);
       sceneRef.current?.syncState(next);
@@ -260,6 +345,7 @@ export default function App() {
         action.type === 'BUY_BAG_UPGRADE' ||
         action.type === 'BUY_TOOL_UPGRADE' ||
         action.type === 'BUY_MACHINE_UPGRADE' ||
+        action.type === 'BUY_HEALING' ||
         action.type === 'SELL_AT_LOAK'
       ) {
         persistenceRef.current?.save(next);
@@ -280,13 +366,21 @@ export default function App() {
     const scene = new GameScene(host, {
       onPlayerMove: (x, z) => {
         const prev = stateRef.current;
-        const { state: next } = dispatchAction(prev, { type: 'SET_PLAYER_POS', x, z });
+        const { state: next } = dispatchAction(
+          prev,
+          { type: 'SET_PLAYER_POS', x, z },
+          configRef.current,
+        );
         stateRef.current = next;
         setGameState(next);
       },
       onActivePadChange: (padId) => {
         setActivePad(padId);
         setSelectedRackIdx(0);
+        setSelectedWarungIdx(0);
+      },
+      onTriggerSinkTrap: (hasSharpInCell, depthMeters) => {
+        handleDispatch({ type: 'TRIGGER_SINK_TRAP', hasSharpInCell, depthMeters });
       },
       onInspectDepthTeaser: () => {
         unlockAudio();
@@ -305,7 +399,7 @@ export default function App() {
       scene.dispose();
       sceneRef.current = null;
     };
-  }, [pushToast]);
+  }, [handleDispatch, pushToast]);
 
   // 10Hz simulation tick + periodic autosave
   useEffect(() => {
@@ -318,7 +412,7 @@ export default function App() {
       lastTickMs = now;
 
       const prev = stateRef.current;
-      const { state: next, events } = stepSimulation(prev, dtSec);
+      const { state: next, events } = stepSimulation(prev, dtSec, configRef.current);
       stateRef.current = next;
       setGameState(next);
       sceneRef.current?.syncState(next);
@@ -337,7 +431,7 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [handleEvents]);
 
-  // 60fps Spatial HUD screen anchor projection (only re-renders if moved >0.75px)
+  // 60fps Spatial HUD screen anchor projection
   useEffect(() => {
     let rafId = 0;
     let lastX = -999;
@@ -363,7 +457,6 @@ export default function App() {
     return () => window.cancelAnimationFrame(rafId);
   }, []);
 
-  // Nearby trash candidates for manual [F] sorting ("Needle in a Haystack")
   const nearbyCandidates = useMemo(
     () => getNearbyTrashItems(gameState, gameState.player.x, gameState.player.z),
     [gameState],
@@ -379,17 +472,37 @@ export default function App() {
     ? Math.min(selectedRackIdx, getRackEntryCount(activeRackId) - 1)
     : 0;
 
-  // Highlight currently selected [F] trash node in 3D & capture wheel when list/rack is active
+  const isWarungActive = activePad === 'warung_p3k';
+  const warungCount = gameConfig.healingItems.length;
+  const clampedWarungIdx =
+    warungCount === 0 ? 0 : Math.min(selectedWarungIdx, warungCount - 1);
+
+  // Highlight selected [F] trash node in 3D & capture wheel when any scrollable UI is open
   useEffect(() => {
+    const isTrapped = Boolean(gameState.player.sinkTrap?.active);
     const highlightedUid =
-      !activeRackId && nearbyCandidates.length > 0
+      !encyclopediaOpen &&
+      !isTrapped &&
+      !activeRackId &&
+      !isWarungActive &&
+      nearbyCandidates.length > 0
         ? (nearbyCandidates[clampedPickupIdx]?.node.uid ?? null)
         : null;
     sceneRef.current?.setHighlightedTrashUid(highlightedUid);
     sceneRef.current?.setWheelCapturedByUi(
-      Boolean(activeRackId) || nearbyCandidates.length > 0,
+      encyclopediaOpen ||
+        Boolean(activeRackId) ||
+        isWarungActive ||
+        nearbyCandidates.length > 0,
     );
-  }, [activeRackId, nearbyCandidates, clampedPickupIdx]);
+  }, [
+    encyclopediaOpen,
+    gameState.player.sinkTrap?.active,
+    activeRackId,
+    isWarungActive,
+    nearbyCandidates,
+    clampedPickupIdx,
+  ]);
 
   // Diegetic near-full bag pill above character
   const nearFullBagLabel = useMemo(() => {
@@ -415,11 +528,39 @@ export default function App() {
     return null;
   }, [gameState, lang]);
 
-  // Primary [F] interaction handler (Rack upgrade -> Lapak sell -> Machine build/deposit -> Trash pickup)
+  // Primary [F] interaction handler
   const triggerPrimaryInteract = useCallback(() => {
     const current = stateRef.current;
 
-    // 1. Tempat Singgah Tool Rack
+    // 0. Terjeblos QTE struggle takes absolute top priority!
+    if (current.player.sinkTrap?.active) {
+      handleDispatch({ type: 'STRUGGLE_SINK_TRAP' });
+      return;
+    }
+
+    // 1. Physical Waste Encyclopedia Podium
+    if (activePad === 'book_podium') {
+      unlockAudio();
+      playPickup();
+      setEncyclopediaOpen((prev) => !prev);
+      return;
+    }
+
+    // 2. Warung Kopi & Pos P3K
+    if (isWarungActive) {
+      const item = configRef.current.healingItems[clampedWarungIdx];
+      if (item) {
+        if (current.rupiah >= item.costRp) {
+          handleDispatch({ type: 'BUY_HEALING', healingId: item.id });
+        } else {
+          playReject();
+          pushToast(t(langRef.current, 'shopNotEnoughRp'), 'warn');
+        }
+      }
+      return;
+    }
+
+    // 3. Tempat Singgah Tool Rack
     if (activeRackId) {
       if (activeRackId === 'rack_bags') {
         const bagId = RACK_BAG_ORDER[clampedRackIdx];
@@ -431,7 +572,7 @@ export default function App() {
       return;
     }
 
-    // 2. Lapak Loak selective sell
+    // 4. Lapak Loak selective sell
     if (activePad === 'lapak_loak') {
       const washerOwned = current.machines.washer.level >= 1;
       const cleanPreview = evaluateLapakSell(current, 'clean_only');
@@ -443,7 +584,7 @@ export default function App() {
       return;
     }
 
-    // 3. Tier 2 Machine Pad (Build if locked, Deposit if unlocked)
+    // 5. Tier 2 Machine Pad
     if (isMachinePad(activePad)) {
       const mState = current.machines[activePad];
       if (mState.level === 0) {
@@ -460,7 +601,7 @@ export default function App() {
       return;
     }
 
-    // 4. Manual [F] Trash Pickup from Proximity List
+    // 6. Manual [F] Trash Pickup from Proximity List
     const selected = nearbyCandidates[clampedPickupIdx];
     if (selected) {
       handleDispatch({ type: 'PICK_TRASH', uid: selected.node.uid });
@@ -470,18 +611,56 @@ export default function App() {
     activeRackId,
     clampedPickupIdx,
     clampedRackIdx,
+    clampedWarungIdx,
     handleDispatch,
+    isWarungActive,
     nearbyCandidates,
     pushToast,
   ]);
 
-  // Global keyboard ([F], ArrowUp, ArrowDown) + mouse wheel scrolling for Spatial List / Tool Rack
+  // Global keyboard ([F], [Space], [B], [Escape], ArrowUp/Down) + Wheel scrolling
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat && e.key.toLowerCase() === 'f') return;
+      if (e.key === 'Escape' && encyclopediaOpen) {
+        e.preventDefault();
+        setEncyclopediaOpen(false);
+        return;
+      }
+
+      if (e.key === 'b' || e.key === 'B') {
+        if (!e.repeat) {
+          e.preventDefault();
+          unlockAudio();
+          setEncyclopediaOpen((prev) => !prev);
+        }
+        return;
+      }
+
+      if (encyclopediaOpen) return;
+
+      if (e.code === 'Space' && stateRef.current.player.sinkTrap?.active) {
+        if (!e.repeat) {
+          e.preventDefault();
+          handleDispatch({ type: 'STRUGGLE_SINK_TRAP' });
+        }
+        return;
+      }
+
       if (e.key === 'f' || e.key === 'F') {
+        if (e.repeat) return;
         e.preventDefault();
         triggerPrimaryInteract();
+        return;
+      }
+
+      if (isWarungActive && warungCount > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setSelectedWarungIdx((prev) => (prev + 1) % warungCount);
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setSelectedWarungIdx((prev) => (prev - 1 + warungCount) % warungCount);
+        }
         return;
       }
 
@@ -510,7 +689,14 @@ export default function App() {
     };
 
     const onWheel = (e: WheelEvent) => {
-      if (e.ctrlKey || e.shiftKey) return; // Shift/Ctrl+Wheel reserved for chase camera zoom
+      if (encyclopediaOpen || e.ctrlKey || e.shiftKey) return;
+      if (isWarungActive && warungCount > 1) {
+        e.preventDefault();
+        const dir = e.deltaY > 0 ? 1 : -1;
+        setSelectedWarungIdx((prev) => (prev + dir + warungCount) % warungCount);
+        return;
+      }
+
       if (activeRackId) {
         const count = getRackEntryCount(activeRackId);
         if (count > 1) {
@@ -535,7 +721,15 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('wheel', onWheel);
     };
-  }, [activeRackId, nearbyCandidates.length, triggerPrimaryInteract]);
+  }, [
+    activeRackId,
+    encyclopediaOpen,
+    handleDispatch,
+    isWarungActive,
+    nearbyCandidates.length,
+    triggerPrimaryInteract,
+    warungCount,
+  ]);
 
   const handleCycleQuality = useCallback(() => {
     setQuality((prev) => {
@@ -571,6 +765,10 @@ export default function App() {
         onToggleLang={() => setLang((prev) => (prev === 'id' ? 'en' : 'id'))}
         onCycleQuality={handleCycleQuality}
         onToggleMute={handleToggleMute}
+        onOpenEncyclopedia={() => {
+          unlockAudio();
+          setEncyclopediaOpen((prev) => !prev);
+        }}
         onRecenter={() => sceneRef.current?.recenterCamera()}
         onResetSave={() => handleDispatch({ type: 'RESET_SAVE' })}
       />
@@ -579,11 +777,14 @@ export default function App() {
         anchor={playerAnchor}
         state={gameState}
         lang={lang}
-        candidates={activeRackId ? [] : nearbyCandidates}
+        candidates={
+          encyclopediaOpen || activeRackId || isWarungActive ? [] : nearbyCandidates
+        }
         selectedIndex={clampedPickupIdx}
         nearFullBagLabel={nearFullBagLabel}
         onSelectIndex={setSelectedPickupIdx}
         onPick={(uid) => handleDispatch({ type: 'PICK_TRASH', uid })}
+        onStruggleSinkTrap={() => handleDispatch({ type: 'STRUGGLE_SINK_TRAP' })}
       />
 
       <ToolRackPrompt
@@ -595,11 +796,30 @@ export default function App() {
         onDispatch={handleDispatch}
       />
 
+      <WarungP3KPrompt
+        open={isWarungActive && !encyclopediaOpen}
+        state={gameState}
+        config={gameConfig}
+        lang={lang}
+        selectedIndex={clampedWarungIdx}
+        onSelectIndex={setSelectedWarungIdx}
+        onDispatch={handleDispatch}
+      />
+
       <ContextualTray
         state={gameState}
         lang={lang}
         activePad={activePad}
         onDispatch={handleDispatch}
+        onOpenEncyclopedia={() => setEncyclopediaOpen(true)}
+      />
+
+      <WasteEncyclopedia
+        open={encyclopediaOpen}
+        state={gameState}
+        config={gameConfig}
+        lang={lang}
+        onClose={() => setEncyclopediaOpen(false)}
       />
 
       <ToastAndMilestone

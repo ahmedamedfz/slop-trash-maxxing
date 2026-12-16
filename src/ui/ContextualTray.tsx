@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowRight,
   ArrowUpCircle,
+  BookOpen,
   Bot,
   Coins,
   Cog,
@@ -23,12 +24,14 @@ import type {
   WasteGroup,
 } from '../sim/types';
 import { formatGroupShort, formatRupiah, formatTag, getTranslations } from '../i18n';
+import { UI_THEME } from './theme';
 
 export interface ContextualTrayProps {
   state: GameState;
   lang: Language;
   activePad: PadId | null;
   onDispatch: (action: SimAction) => void;
+  onOpenEncyclopedia?: () => void;
 }
 
 interface LapakPreview {
@@ -52,10 +55,8 @@ function isToolRackPad(pad: PadId): boolean {
 function Keycap({ active = true }: { active?: boolean }) {
   return (
     <kbd
-      className={`inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded px-1 font-mono text-[10px] font-black ${
-        active
-          ? 'bg-slate-950/25 text-current ring-1 ring-current/25'
-          : 'bg-white/10 text-slate-400'
+      className={`${UI_THEME.keycap} ${
+        active ? UI_THEME.keycapInline : UI_THEME.keycapMuted
       }`}
     >
       F
@@ -161,15 +162,51 @@ export function ContextualTray({
   lang,
   activePad,
   onDispatch,
+  onOpenEncyclopedia,
 }: ContextualTrayProps) {
-  if (!activePad || isToolRackPad(activePad)) return null;
+  if (!activePad || isToolRackPad(activePad) || activePad === 'warung_p3k') return null;
 
   const dict = getTranslations(lang);
+
+  // 0. Diegetic Waste Encyclopedia Podium
+  if (activePad === 'book_podium') {
+    return (
+      <section
+        className={`pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-sm -translate-x-1/2 rounded-3xl border border-amber-300/45 p-3 sm:bottom-5 sm:p-3.5 ${UI_THEME.cardSurface}`}
+      >
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-400/20 text-amber-300 ring-1 ring-amber-300/40">
+            <BookOpen className="h-4 w-4" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h3 className={`truncate text-sm font-extrabold leading-tight ${UI_THEME.textPrimary}`}>
+              {dict.podiumPromptTitle}
+            </h3>
+            <p className={`truncate text-[11px] ${UI_THEME.textMuted}`}>
+              {dict.podiumPromptSubtitle}
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onOpenEncyclopedia?.()}
+          className="mt-2.5 flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl border border-amber-200/70 bg-gradient-to-b from-amber-300 to-amber-500 px-3 py-2 text-xs font-extrabold text-slate-950 shadow-lg transition active:scale-95 hover:from-amber-200 hover:to-amber-400"
+        >
+          <Keycap />
+          <BookOpen className="h-4 w-4 shrink-0" />
+          <span>{dict.podiumPromptBtn}</span>
+        </button>
+      </section>
+    );
+  }
 
   // 1. Pos Bot Preview (Tier 2.5 Teaser)
   if (activePad === 'pos_bot_preview') {
     return (
-      <section className="pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl border border-indigo-400/45 bg-slate-950/90 p-3.5 text-white shadow-2xl backdrop-blur-lg sm:bottom-5">
+      <section
+        className={`pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl border border-indigo-400/45 p-3.5 sm:bottom-5 ${UI_THEME.cardSurface}`}
+      >
         <div className="flex items-start gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-indigo-500/25 text-indigo-300 ring-1 ring-indigo-400/40">
             <Bot className="h-5 w-5" />
@@ -199,7 +236,9 @@ export function ContextualTray({
     const preferClean = hasWasher && preview.dirtyCount > 0 && preview.cleanCount > 0;
 
     return (
-      <section className="pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl border border-sky-400/45 bg-slate-950/90 p-3 text-white shadow-2xl backdrop-blur-lg sm:bottom-5 sm:p-3.5">
+      <section
+        className={`pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl border border-sky-400/45 p-3 sm:bottom-5 sm:p-3.5 ${UI_THEME.cardSurface}`}
+      >
         {/* Header */}
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-sky-500/25 text-sky-300 ring-1 ring-sky-400/40">
@@ -346,7 +385,9 @@ export function ContextualTray({
     const canAfford = state.rupiah >= buildCost;
 
     return (
-      <section className="pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl border border-white/20 bg-slate-950/90 p-3.5 text-white shadow-2xl backdrop-blur-lg sm:bottom-5">
+      <section
+        className={`pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl p-3.5 sm:bottom-5 ${UI_THEME.cardBorder} ${UI_THEME.cardSurface}`}
+      >
         <div className="flex items-start gap-2.5">
           <div
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl"
@@ -411,7 +452,9 @@ export function ContextualTray({
   const hasPendingPayout = machine.pendingPayoutRp > 0;
 
   return (
-    <section className="pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl border border-white/20 bg-slate-950/90 p-3 text-white shadow-2xl backdrop-blur-lg sm:bottom-5 sm:p-3.5">
+    <section
+      className={`pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl p-3 sm:bottom-5 sm:p-3.5 ${UI_THEME.cardBorder} ${UI_THEME.cardSurface}`}
+    >
       {/* Header + Inline Upgrade */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">

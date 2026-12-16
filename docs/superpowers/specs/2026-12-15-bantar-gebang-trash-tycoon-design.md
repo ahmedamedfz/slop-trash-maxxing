@@ -145,34 +145,42 @@ Phase 1 delivers a complete, playable, polished, client-only 3D prototype of **T
   - When near trash heaps, a **Spatial vertical loot list** (Genshin Impact style) floats to the right of the character showing **ALL** nearby trash items returned by pure-TS `getNearbyTrashItems(state, x, z, radius)`.
   - **Critical Friction Rule:** Unpickable/locked/hazardous/bag-full items **MUST remain visible in the list** (never auto-filtered out), rendered dimmed with lock or hazard (`Sharp`/`Dirty`) badges. Pressing `[F]` on a locked item displays immediate localized feedback (and still triggers `Sharp` stamina injury if unprotected). Early on, players must actively scroll (Mouse Wheel / Arrow Up-Down / mobile swipe-tap) through dozens of locked items to fish out a single clear PET bottle!
   - **QoL Upgrade Synergy:** Upgrading `Pengait Sortir` (Lv.2+) and `Magnet Tangan` elevates eligible pickable items / `Metallic` items to the top of the `[F]` list.
-- **Minimalist 2D HUD + Spatial, Diegetic & Meta UI:**
-  - **Ultra-Minimalist 2D HUD:** Removes all large top metric cards, the static bottom 5-bag bar, and the floating `Toko Upgrade` button. Retains ONLY a compact corner pill for **Rupiah (`Rp`)** + **Compact Progress** (`Total Olah` / `Sisa Gunung` + mini truck countdown) and minimal icon toggles (Language `ID/EN`, Quality, Audio, Reset).
-  - **Spatial UI (Anchored to Character):** Curved **Stamina Arc** floating beside the character (Genshin-style, auto-hidden when full and visible only while draining or recovering), plus the vertical **`[F]` proximity list** on the character's right.
-  - **Diegetic UI (In-World 3D):** Bag/cart fill levels appear physically on the character's backpack/sacks and handcart cargo pile (plus minimal world-space near-full indicator). Tier 2 machines display live processing progress and hopper fill gauges directly on/above their 3D bodies.
-  - **Meta UI (Character & Screen-Edge Status):** Subtle red pulse screen-edge vignette + recoil shake on `Sharp` injury; grime/sweat droplets + slowed walk cadence when handling `Dirty` without rubber gloves; panting/slouched posture + soft breathing vignette at `0` stamina exhaustion.
+- **Minimalist 2D HUD + Spatial, Diegetic, Themeable & Meta UI:**
+  - **Ultra-Minimalist 2D HUD:** Removes all large top metric cards, the static bottom 5-bag bar, and the floating `Toko Upgrade` button. Retains ONLY a compact corner pill for **Rupiah (`Rp`)** + **Compact Progress** (`Total Olah` / `Sisa Gunung` + mini truck countdown) and minimal icon toggles (Language `ID/EN`, Quality, Audio, Pocket Encyclopedia `[B]`, Reset).
+  - **Centralized Themeable UI Layer (`src/ui/theme.ts`):** All React/Tailwind presentation tokens (surfaces, borders, colors, typography, keycaps) live in one centralized theme module so future total visual reskins never touch `src/sim/` or `src/scene/`.
+  - **Two-Layer Stamina (Cumulative Fatigue + Injury Max Stamina Cap):**
+    - `Effective Max Stamina = max(minCap, 100 - fatiguePenalty - injuryPenalty)`.
+    - **Cumulative Fatigue:** Picking, carrying load, and walking on trash piles gradually accumulates `fatiguePenalty` (shrinking Effective Max Stamina down to ~35–40%).
+    - **Injury Cap Penalty:** Touching `Sharp` waste without `cutproof_gloves` or taking damage while stuck (`Terjeblos`) permanently cuts `Effective Max Stamina` by `-15%` to `-25%` per incident until treated!
+    - **Spatial Stamina Arc:** Floating Genshin-style curved SVG arc beside the character clearly renders **grey segments for Fatigue** and **striped-red segments for Injury** alongside live current stamina.
+  - **Paid Healing / Rest (`Warung Kopi & Pos P3K`):** Physical diegetic stall near Tempat Singgah / Lapak Loak where players spend in-game Rupiah (`Rp`) on **Es Teh / Kopi + Jamu Tolak Pegal** (clears Fatigue) and **Plester / Obat Merah / Paket P3K** (heals Injury), delivering Tier 1 Indonesian satire (*working without PPE drains your profits into bandages and coffee!*).
+  - **Diegetic Waste Encyclopedia (`Buku Catatan Lapangan`):** Physical binder on a podium at Tempat Singgah (`[F]`) + portable pocket book (`[B]` or tiny book icon). Styled as an open field journal with paper texture, 5 colored group tabs, and collection kg stamps — 100% data-driven from `GameConfig` covering the **11-Tag Dictionary** and **23-Item Catalog**.
+  - **Meta UI (Character & Screen-Edge Status):** Red pulse edge vignette + recoil shake on `Sharp` injury; grime/sweat droplets + slowed walk cadence when handling `Dirty` without rubber gloves; panting/slouched posture + soft breathing vignette at `0` stamina exhaustion; pulsing struggle prompt when `Terjeblos`.
 
-### 5.2 Pre-Mapped TPA Spatial Layout & Dense Bantar Gebang Environment (Zona 1)
-All stations occupy pre-mapped structured zones integrated seamlessly into a dense, lively landfill environment:
-1. **Kaki Gunung Bantar Gebang & Layered Trash Heaps (North/Back — Dense Mound Environment):**
-   - Eliminates the sparse "props scattered on flat sand" look. A terraced, multi-tiered `64×64` Bantar Gebang landfill mountain rises behind the player, spilling **dense, overlapping merged trash heaps** right into the player's work zone.
-   - Interactive pickable items are embedded **on top of and nestled between** high-density `InstancedMesh` mixed clutter (crushed plastic, wet cardboard, organic mounds, rusty metal, glass shards) so the visual world matches the "needle in a haystack" `[F]` list while staying `< 80` draw calls and keeping a vibrant tropical semi-realism palette.
-   - **Deterministic Excavation Heightfield:** The `64×64` mountain face recedes smoothly as a deterministic visual function of monotonic `totalClearedKg`, revealing strata color transitions and glinting **#22 E-Waste** depth teaser props.
+### 5.2 Pre-Mapped TPA Spatial Layout & Depletable Physical Pile (Zona 1)
+All stations occupy pre-mapped structured zones integrated seamlessly into a dense, physically depletable landfill:
+1. **Depletable Physical Trash Pile (Verlet + Environment SDF + 3D Spatial Hash Grid + Sleep/Wake):**
+   - **No fake brown dirt hills & no black jagged mountain seam:** The active work zone sits directly on flat compacted landfill ground with layered physical trash particles resting on top of each other. Picking items continuously depletes the pile, triggers local mini-avalanches, and can clear all the way down to the bare floor!
+   - **Lightweight Physics Architecture (`< 80` draw calls, 60fps mobile/desktop):**
+     - *Verlet Point Particles:* Active physical trash nodes act as simple point particles (no heavy rigid-body rotational inertia) with distance/overlap constraints rendered via `THREE.InstancedMesh`.
+     - *Environment SDF:* Ground floor, truck lane boundaries, and facility perimeters are evaluated via a lightweight analytical Signed Distance Field so particles never clip into terrain or stalls.
+     - *3D Spatial Hash Grid + Sleep/Wake:* Divides the active pile into local 3D cells for O(1) neighbor collision checks; settled particles enter **Sleep (0 CPU)** and local cells **Wake** briefly when the player picks an item, walks across them, or when the Orange Truck dumps fresh waste.
+   - **Walkable Pile & "Terjeblos" Struggle QTE:**
+     - Player height tracks the local Spatial Grid surface so the scavenger climbs and walks directly atop deep trash piles.
+     - Walking across deep/loose pile cells has a chance to trigger **Terjeblos** (foot sinks into trash gap, movement temporarily locked). A spatial prompt beside the character instructs spamming **`[F]` / `[Space]`** (or rapid tap on mobile) to pull free.
+     - **Time-Scaled Injury:** Faster escape = smaller `injuryPenalty`; lingering longer — especially in cells containing `Sharp` items — inflicts heavier Max Stamina injury. `Sepatu Boot` and `APD Lengkap` sharply reduce sink chance and injury.
+   - **Macro Background Mountain:** Seamless terraced `64×64` Bantar Gebang backdrop with fixed base skirt (zero black seam) that recedes deterministically with `totalClearedKg` and feeds fresh layers as the foreground pile empties.
 2. **Jalur Truk Inflow (West Road → Dumping Edge):**
-   - Every **90 seconds**, the vibrant orange **Truk Sampah DKI** drives in along the spline road, tips its bed, spawns a fresh dense burst of debris onto the foot-slope heaps, adds **+8,000 kg (8 tons)** to the remaining TPA counter, and drives out with a satirical toast.
-   - In **Phase 1 (Tier 1–2)**, `Laju Net TPA` intentionally remains **net-negative**, motivating Tier 2.5 (Workers/Bots) and Tier 3–4 (Industrial Automation).
+   - Every **90 seconds** (config-driven via `world_tuning`), the vibrant orange **Truk Sampah DKI** drives in along the spline road, tips its bed, wakes local physics cells, spawns a fresh physical burst of Verlet trash particles, adds **+8,000 kg (8 tons)** to the remaining TPA counter, and drives out with a satirical toast.
 3. **Lapak Loak "Bang Udin" (South-West — Scrap Dealer & Scale):**
-   - Weathered corrugated-metal stall, hanging scale, vibrant blue tarp.
-   - Stepping onto the scale pad displays a compact contextual **`[F]` Selective Sell** prompt (`Jual Bersih Saja` / `Jual Semua` / per-group) preventing accidental `-60%` dumps of `Dirty` items once Washer is unlocked. Pure Rupiah (`Rp`) economy in Phase 1.
-4. **Tempat Singgah / Pos Alat (South-West/Center — Diegetic Upgrade Hub):**
-   - Replaces the floating HUD `Toko Upgrade` button completely! A physical shaded bamboo/corrugated-tin shelter near the start & Lapak Loak displaying all personal equipment across **4 physical diegetic racks/bays**:
-     - **Rak 5 Tas Kelompok (`rack_bags`)**: Hanging sacks/buckets/crates physically showing unlocked/locked status and level.
-     - **Rak APD & Pelindung (`rack_ppe`)**: Rubber gloves, cut-proof gloves, safety boots, and Full Pro PPE suit displayed on hooks.
-     - **Meja Alat Sortir (`rack_tools`)**: Sorting hook and hand magnet laid out on a workbench.
-     - **Parkiran Gerobak (`rack_carts`)**: Physical parking bay displaying the Push Handcart and Motorized Waste Cart.
-   - Walking near any rack/bay opens a compact **in-world diegetic `[F]` upgrade prompt** showing current level, model preview, tag benefit, and Rupiah cost — purchasing immediately updates both the physical rack and the character's back-view model!
-5. **Zona Pengolahan Value-Add (East — Tier 2 Structured Machine Slots):**
-   Five pre-mapped build pads (`washer`, `composter`, `crusher`, `thrift`, `press_rdf`) with **diegetic world-space progress bars & hopper gauges** mounted directly on/above each machine body. Walking up allows `[F]` build/upgrade/deposit (and Composter `Kompos` vs `Maggot BSF` toggle). All stations auto-sell finished outputs directly (with generalized Washer `chainToMachineId` auto-forwarding into unlocked `thrift`/`press_rdf`).
-6. **Reserved Pad: Pos Pekerja / Bot (South-East — Locked Preview in Phase 1, Active in Tier 2.5):**
+   - Weathered corrugated-metal stall, hanging scale, vibrant blue tarp; stepping onto the scale pad opens `[F]` Selective Sell (`Jual Bersih Saja` / `Jual Semua` / per-group).
+4. **Tempat Singgah / Pos Alat & Buku Panduan (South-West/Center — Diegetic Upgrade Hub):**
+   - Physical bamboo/corrugated-tin shelter housing **4 physical diegetic racks/bays** (`rack_bags`, `rack_ppe`, `rack_tools`, `rack_carts`) plus the **Podium Buku Ensiklopedia (`book_podium`)** readable via `[F]`.
+5. **Warung Kopi & Pos P3K (South-West — Diegetic Paid Healing/Rest Station):**
+   - Small wooden roadside hut (`warung_p3k`) with coffee thermos, wooden bench, and red-cross P3K box where players buy Fatigue rest & Injury healing via `[F]`.
+6. **Zona Pengolahan Value-Add (East — Tier 2 Structured Machine Slots):**
+   Five pre-mapped build pads (`washer`, `composter`, `crusher`, `thrift`, `press_rdf`) with diegetic floating world-space progress & hopper gauges and `[F]` interaction.
+7. **Reserved Pad: Pos Pekerja / Bot (South-East — Tier 2.5 Preview):**
    - Physical signpost pad previewing Tier 2.5 worker/bot hiring.
 
 ### 5.3 Exact Tier 1 → Tier 2 Progression Ladder
@@ -235,6 +243,13 @@ All stations occupy pre-mapped structured zones integrated seamlessly into a den
 
 Documented now so Phase 1 lays exact architectural seams; **not implemented in Phase 1**.
 
+### 6.0 Config-Driven Supabase Backend & Separate Developer Control Panel (Active in v2.1)
+- **Supabase Live Backend (`ekkjvogdpqzybvmsbmpj`, `ap-southeast-1`):**
+  - Tables: `waste_tags`, `waste_items`, `upgrade_routes` (bags/tools/machines/Warung P3K healing), `world_tuning`, `asset_manifest`, `config_versions` (draft/published/archived), and `admin_users` with strict RLS (public read-only for published config & `game-assets` Storage bucket; authenticated admin write).
+  - **Architectural Boundary:** `src/sim/` remains 100% pure TypeScript with zero Supabase SDK imports and accepts a validated `GameConfig`. `src/adapters/configLoader.ts` fetches the latest published `GameConfig` from Supabase REST at startup and seamlessly falls back to the local snapshot when offline.
+- **Standalone Developer Control Panel (`/Users/ahmadfariz/Projects/antigravity/slop-trash-admin`):**
+  - Separate web application built in its own workspace & conversation, featuring Supabase Auth admin login + 4 modules: Waste Catalog & 11-Tag Manager, Upgrade Route & Warung P3K Editor, World & Physics Tuning Studio, and Asset Manager with interactive Three.js `.glb` 3D Previewer.
+
 ### 6.1 Phase 1.5 — Tier 2.5 (Workers/Bots) & Full 23-Item Activation
 - **Pos Pekerja / Bot (Single Flexible Pool):** Hire general-purpose workers/bots (up to 30 in Tier 2.5) and freely assign them across unlocked roles (`Loak`, `Washer`, `Komposter`, `Maggot`, `Crusher`, `Thrift`, `Press/RDF`) via the Pos panel. Point-to-point instanced locomotion with visible carried cargo and stamina/battery recharge cycles (tap-to-nudge + battery upgrades).
 - **Activate Remaining 13 Waste Items (Full 23-Item Catalog):** Flip `enabledInPhase1` items on across Groups A–D plus unlock **Group E (`bag_hazmat`)**: `Baterai Bekas`, `Lampu Neon`, `HP / Elektronik Rusak`, `Popok / Residu Medis` along with **Masker Respirator/APD**, **Skor Lingkungan** penalty system for lingering `Toxic` waste, **Ruang Netralisasi B3**, **Meja Bongkar E-Waste**, and **High-Heat Incinerator**.
@@ -271,7 +286,9 @@ Documented now so Phase 1 lays exact architectural seams; **not implemented in P
 3. **Rigid Multi-Part `.glb` Contract for Instanced Entities:** Trash props and future Tier 2.5/Phase 2 instanced bots use rigid multi-part `InstancedMesh` transform animation (no `SkinnedMesh`), guaranteeing `< 80` draw calls on mobile when R2 `.glb` upgrades are added; hero entities (player, truck, machines) support `AnimationMixer` `.glb`s.
 4. **Two-Layer Tag + Recipe Engine:** Tags govern PPE/tool gates, penalties, default Lapak acceptance, and station tag constraints, while declarative per-item `recipes[]` specify exact station outputs and optional `chainToMachineId` links (`#7 Pakaian Bekas` carries `Dirty` so Washer cleans it before Thrift).
 5. **Generalized Washer Auto-Chain + Pure Rupiah in Phase 1:** Washer strips `Dirty` and either auto-sells at clean value (if the downstream station is locked) or auto-forwards cleanly into the unlocked downstream station (`Press/RDF` for `#10`/`#12`, `Lapak Thrift` for `#7`) with zero extra player bags. All Phase 1 upgrades cost **pure Rupiah (`Rp`)** (steel-ingot material crafting deferred to Phase 2 Tier 3–4).
-6. **Diegetic Upgrade Hub (Tempat Singgah), Manual `[F]` Sorting & Hazard-Only Stamina:** All personal tool/bag/APD/cart upgrades happen in-world at the 4 physical racks inside **Tempat Singgah** (`rack_bags`, `rack_ppe`, `rack_tools`, `rack_carts`) via `[F]` (zero HUD Shop button). Trash pickup is strictly manual via `[F]` + scrollable Genshin-style proximity list showing ALL nearby items (including locked/hazardous ones). Stamina is a self-regenerating curved Spatial arc beside the character driven by `Sharp`/`Dirty` PPE penalties — no consumable shop in Phase 1.
+6. **Diegetic Upgrade Hub (Tempat Singgah), Warung P3K, Encyclopedia & Manual `[F]` Sorting:** All personal tool/bag/APD/cart upgrades happen in-world at Tempat Singgah (`rack_bags`, `rack_ppe`, `rack_tools`, `rack_carts`) via `[F]`; paid Fatigue/Injury healing happens at **Warung Kopi & Pos P3K** (`warung_p3k`); the data-driven Waste Encyclopedia is accessible via the physical podium (`book_podium`) or pocket key `[B]`. Trash pickup is strictly manual via `[F]` + scrollable Genshin-style proximity list showing ALL nearby items.
+7. **Depletable Verlet/SDF/Spatial-Grid Pile & Terjeblos QTE:** Replaces fake brown dirt hills with real layered `InstancedMesh` Verlet point particles using an analytical Environment SDF + 3D Spatial Hash Grid with Sleep/Wake (0 CPU when settled) and walkable surface height queries, plus time-scaled Terjeblos struggle QTE.
+8. **Config-Driven GameConfig + Themeable UI Layer:** `src/sim/` takes a pure validated `GameConfig` loaded from Supabase REST (`src/adapters/configLoader.ts`) with offline local fallback, and all React/Tailwind UI visual tokens live in `src/ui/theme.ts` for easy future reskinning.
 7. **Phase 1 `Toxic` / `Skor Lingkungan` Scoping:** All 11 tags live in `src/sim/` from day 1, while `Toxic` spawning & the `Skor Lingkungan` fine meter activate in Phase 1.5 with Group E (`#22 E-Waste` appears as a depth-layer teaser in Phase 1).
 
 ### Explicitly Left to the Builder
