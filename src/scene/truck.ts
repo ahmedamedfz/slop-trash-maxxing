@@ -2,19 +2,26 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { TruckState } from '../sim/types';
 
-// Preallocated scratch vectors for zero-allocation cubic Bezier spline along the TPST Haul Road:
-// Enters from West Cikiwul Entrance (-108, 10), passes through the Main Entrance Weighbridge (-78, 6),
-// curves NE onto the ZONA 1 Haul Road spur, and dumps right onto ZONA 1 (-58, -14).
-const _p0 = new THREE.Vector3(-108.0, 0, 10.0);
-const _p1 = new THREE.Vector3(-88.0, 0, 8.5);
-const _p2 = new THREE.Vector3(-73.0, 0, 4.5);
-const _p3 = new THREE.Vector3(-58.0, 0, -14.0);
+// Preallocated Catmull-Rom spline along the updated West Entrance & ZONA 1 Truck Spur:
+// [-108, 10] -> [-78, 6] -> [-76, -6] -> [-66, -15] -> [-58, -15], dumping at (-58, -15).
+const TRUCK_ROAD_SPLINE = new THREE.CatmullRomCurve3(
+  [
+    new THREE.Vector3(-108.0, 0, 10.0),
+    new THREE.Vector3(-78.0, 0, 6.0),
+    new THREE.Vector3(-76.0, 0, -6.0),
+    new THREE.Vector3(-66.0, 0, -15.0),
+    new THREE.Vector3(-58.0, 0, -15.0),
+  ],
+  false,
+  'centripetal',
+  0.35,
+);
 const _pos = new THREE.Vector3();
 const _look = new THREE.Vector3();
 const _tmpCol = new THREE.Color();
 
 const DUMP_EDGE_X = -58.0;
-const DUMP_EDGE_Z = -14.0;
+const DUMP_EDGE_Z = -15.0;
 
 function smoothstep(t: number): number {
   const c = Math.max(0, Math.min(1, t));
@@ -237,19 +244,12 @@ export class OrangeGarbageTruck {
   }
 
   /**
-   * Evaluates cubic Bezier along SW Cikiwul Access Road -> West Main Entrance Weighbridge -> ZONA 1 dump edge.
+   * Evaluates smooth Catmull-Rom spline along West Entrance -> ZONA 1 Truck Spur to (-58, -15).
    */
   private evalRoadPoint(t: number, out: THREE.Vector3): THREE.Vector3 {
-    const u = 1 - t;
-    const u2 = u * u;
-    const u3 = u2 * u;
-    const t2 = t * t;
-    const t3 = t2 * t;
-    out.set(
-      u3 * _p0.x + 3 * u2 * t * _p1.x + 3 * u * t2 * _p2.x + t3 * _p3.x,
-      0,
-      u3 * _p0.z + 3 * u2 * t * _p1.z + 3 * u * t2 * _p2.z + t3 * _p3.z,
-    );
+    const clamped = Math.max(0, Math.min(1, t));
+    TRUCK_ROAD_SPLINE.getPoint(clamped, out);
+    out.y = 0;
     return out;
   }
 

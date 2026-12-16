@@ -177,7 +177,7 @@ function smoothstep01(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-type InspectionCamMode = 'front' | 'aerial' | 'side';
+type InspectionCamMode = 'front' | 'aerial' | 'side' | 'facilities' | 'ponds';
 
 function parseInspectionQueryParams(): {
   camMode: InspectionCamMode;
@@ -189,7 +189,13 @@ function parseInspectionQueryParams(): {
   const params = new URLSearchParams(window.location.search);
   const rawCam = params.get('cam')?.toLowerCase();
   const camMode: InspectionCamMode =
-    rawCam === 'aerial' || rawCam === 'side' || rawCam === 'front' ? rawCam : 'front';
+    rawCam === 'aerial' ||
+    rawCam === 'side' ||
+    rawCam === 'front' ||
+    rawCam === 'facilities' ||
+    rawCam === 'ponds'
+      ? rawCam
+      : 'front';
 
   const rawTime = params.get('time');
   let lockedTimeHours: number | null = null;
@@ -269,6 +275,7 @@ export class GameScene {
   private rafId = 0;
   private lastFrameMs = 0;
   private elapsedSec = 0;
+  private frameCounter = 0;
   private disposed = false;
   private resizeObserver: ResizeObserver | null = null;
 
@@ -353,18 +360,18 @@ export class GameScene {
     this.backdrop = new LandfillZoneBackdrop(this.textures);
     this.scene.add(this.backdrop.group);
 
-    // Authoritative uncapped physical trash pile store (6,000+ real 3D pickable objects across all 5 zones)
+    // Authoritative physical trash pile store (550,000 real 3D pickable objects across all 5 zones)
     if (options?.pileStore) {
       this.pileStore = options.pileStore;
     } else {
       this.pileStore = new PhysicalPileStore();
-      this.pileStore.populateInitialMountain(options?.initialPileCount ?? 6000);
+      this.pileStore.populateInitialMountain(
+        options?.initialPileCount ?? DEFAULT_WORLD_TUNING.activePileTargetCount,
+      );
     }
 
     this.trashManager = new TrashInstanceManager(this.textures);
     this.scene.add(this.trashManager.group);
-    // Upload initial mountain matrices immediately for crisp frame 1
-    this.trashManager.syncFromPileStore(this.pileStore, 0);
 
     this.facilities = new FacilitiesManager(this.textures);
     this.scene.add(this.facilities.group);
@@ -385,6 +392,10 @@ export class GameScene {
     // Position camera initially behind character facing the real Bantar Gebang trash mountain
     this.camTarget.set(this.playerX, this.playerY + 1.35, this.playerZ);
     this.updateCameraTransform();
+
+    // Upload initial culled mountain matrices immediately and paint frame 1 synchronously
+    this.trashManager.syncFromPile(this.pileStore, this.camera, isAerial, 0);
+    this.renderer.render(this.scene, this.camera);
 
     // Bind events & resize observer
     this.bindEvents();
@@ -673,18 +684,54 @@ export class GameScene {
   }
 
   private update(dt: number): void {
+    this.frameCounter++;
+    const isAerial = this.inspectionCamMode === 'aerial';
     const timeOfDay = this.lockedTimeHours ?? this.latestState?.clock?.timeOfDayHours ?? 10;
     const nightFactor = this.updateDayNightCycle(timeOfDay);
 
-    this.pileStore.step(dt);
-    this.trashManager.syncFromPileStore(this.pileStore, this.elapsedSec);
+    // Physics culling: pass camera XZ so distant chunks stay asleep
+    const pileWithPhysics = this.pileStore as PhysicalPileStore & {
+      stepPhysics?: (dt: number, camX: number, camZ: number) => void;
+    };
+    if (typeof pileWithPhysics.stepPhysics === 'function') {
+      pileWithPhysics.stepPhysics(dt, this.camera.position.x, this.camera.position.z);
+    } else {
+      (this.pileStore.step as (dt: number, camX?: number, camZ?: number) => void)(
+        dt,
+        this.camera.position.x,
+        this.camera.position.z,
+      );
+    }
+
     this.updatePlayerMovement(dt);
     this.updateCameraFollow(dt);
+
+    // Multi-layer culled trash sync using latest camera frustum & position
+    this.trashManager.syncFromPile(this.pileStore, this.camera, isAerial, this.elapsedSec);
     this.updateParticles(dt);
-    this.backdrop.update(this.elapsedSec, nightFactor);
+
+    // Tick-throttle non-critical distant backdrop animations (aerator spinners, glow pulses) to every 2nd frame
+    if ((this.frameCounter & 1) === 0 || this.frameCounter === 1) {
+      this.backdrop.update(
+        this.elapsedSec,
+        nightFactor,
+        isAerial ? undefined : this.camera.position.x,
+        isAerial ? undefined : this.camera.position.z,
+      );
+    }
 
     if (this.latestState) {
-      this.facilities.syncFacilities(this.latestState, dt, nightFactor);
+      // Tick-throttle facility animations to every 2nd frame + distance-cull far machines
+      if ((this.frameCounter & 1) === 1 || this.frameCounter === 2) {
+        this.facilities.syncFacilities(
+          this.latestState,
+          this.frameCounter <= 2 ? dt : dt * 2,
+          nightFactor,
+          this.camera.position.x,
+          this.camera.position.z,
+          isAerial,
+        );
+      }
       this.truck.update(
         this.latestState.truck,
         this.handleTruckDumpBurst,
@@ -890,6 +937,18 @@ export class GameScene {
       // Clear close side-profile view of ZONA 1 trash mountain silhouette
       this.camera.position.set(-88, 11, -18);
       this.camera.lookAt(-52, 4.5, -28);
+      return;
+    }
+    if (this.inspectionCamMode === 'facilities') {
+      // Close-up view of West-South facilities, Tempat Singgah, Warung P3K & service road clearance
+      this.camera.position.set(-46, 13, 2);
+      this.camera.lookAt(-68, 3.2, 16);
+      return;
+    }
+    if (this.inspectionCamMode === 'ponds') {
+      // Close-up view of South IPL Leachate Ponds + road T-junction
+      this.camera.position.set(-6, 12, 34);
+      this.camera.lookAt(-10, 0.8, 52);
       return;
     }
 

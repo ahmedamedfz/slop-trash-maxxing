@@ -386,23 +386,23 @@ export interface ZoneLayout {
  * - Both IPL Leachate Pond Complexes: South (below ZONA 2) & East (between ZONA 3/4/5)
  */
 export const WORLD_ZONES: Record<PadId, ZoneLayout> = {
-  // Main Entrance & Weighbridge (West Entrance)
-  lapak_loak: { id: 'lapak_loak', x: -78, z: 6, radius: 4.0 },
-  // Warung Kopi & Pos P3K (beside Main Entrance Courtyard)
+  // Main Entrance & Weighbridge — Lapak Loak "Bang Udin" (South of West Entrance Road, facing NE inward)
+  lapak_loak: { id: 'lapak_loak', x: -77, z: 10.5, radius: 4.0 },
+  // Warung Kopi & Pos P3K (North of West Entrance Road, back wall outward West, open front East)
   warung_p3k: { id: 'warung_p3k', x: -82, z: -2, radius: 3.2 },
-  // Tempat Singgah / Pos Alat + Buku Panduan (Open Courtyard right between Entrance & ZONA 1)
-  book_podium: { id: 'book_podium', x: -73, z: -3, radius: 2.2 },
-  rack_bags: { id: 'rack_bags', x: -69, z: -3, radius: 2.3 },
-  rack_ppe: { id: 'rack_ppe', x: -65, z: -3, radius: 2.3 },
-  rack_tools: { id: 'rack_tools', x: -61, z: -3, radius: 2.3 },
-  rack_carts: { id: 'rack_carts', x: -56.5, z: -3, radius: 2.6 },
-  // West-South Industrial Strip (EXACT top-to-bottom-to-right order from topographic denah!)
-  composter: { id: 'composter', x: -74, z: 16, radius: 3.4 }, // Composting Facility
+  // Tempat Singgah / Pos Alat + Buku Panduan (South of Central Haul Road with clear road margin, back wall South, open front North toward ZONA 1)
+  book_podium: { id: 'book_podium', x: -66.5, z: 10.0, radius: 2.2 },
+  rack_bags: { id: 'rack_bags', x: -62.5, z: 10.0, radius: 2.3 },
+  rack_ppe: { id: 'rack_ppe', x: -58.5, z: 10.0, radius: 2.3 },
+  rack_tools: { id: 'rack_tools', x: -54.5, z: 10.0, radius: 2.3 },
+  rack_carts: { id: 'rack_carts', x: -50.0, z: 10.0, radius: 2.6 },
+  // West-South Industrial Strip (clear of service road; back walls face outer boundary, fronts face inward!)
+  composter: { id: 'composter', x: -74, z: 17, radius: 3.4 }, // Composting Facility
   washer: { id: 'washer', x: -71, z: 27, radius: 3.4 }, // Pusat Pembersihan Limbah
-  thrift: { id: 'thrift', x: -68, z: 38, radius: 3.4 }, // Pusat Produksi Garmen
-  crusher: { id: 'crusher', x: -63, z: 48, radius: 3.4 }, // Pusat Smelter Logam Bekas (Non-B3)
-  pos_bot_preview: { id: 'pos_bot_preview', x: -53, z: 54, radius: 3.4 }, // Plant Netralisasi Zat B3 / Tier 2.5
-  press_rdf: { id: 'press_rdf', x: -41, z: 56, radius: 3.6 }, // Plant Pengolahan Bijih Plastik
+  thrift: { id: 'thrift', x: -68, z: 37, radius: 3.4 }, // Pusat Produksi Garmen
+  crusher: { id: 'crusher', x: -64, z: 47, radius: 3.4 }, // Pusat Smelter Logam Bekas (Non-B3)
+  pos_bot_preview: { id: 'pos_bot_preview', x: -54, z: 55, radius: 3.4 }, // Plant Netralisasi Zat B3 / Tier 2.5
+  press_rdf: { id: 'press_rdf', x: -41, z: 57, radius: 3.6 }, // Plant Pengolahan Bijih Plastik
 };
 
 export const INITIAL_MOUNTAIN_KG = 55_000_000_000; // 55,000,000 tons

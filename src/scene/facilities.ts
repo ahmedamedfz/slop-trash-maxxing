@@ -13,6 +13,24 @@ const ALL_PAD_IDS = Object.keys(WORLD_ZONES) as PadId[];
 const _dummy = new THREE.Object3D();
 const _tmpCol = new THREE.Color();
 
+/**
+ * Building yaw (radians around +Y) where local -Z = solid back wall (facing outward)
+ * and local +Z = open front & overhead fascia signboard (facing inward toward roads/arena).
+ */
+const FACILITY_YAW: Readonly<Record<
+  'lapak_loak' | 'warung_p3k' | 'pos_bot_preview' | MachineId,
+  number
+>> = {
+  warung_p3k: Math.PI / 2, // Back wall West (-X), open front East (+X)
+  lapak_loak: (3 * Math.PI) / 4, // Back wall SW, open front NE
+  composter: Math.PI / 2, // Back wall West (-X), open front East (+X)
+  washer: Math.PI / 2, // Back wall West (-X), open front East (+X)
+  thrift: Math.PI / 2, // Back wall West (-X), open front East (+X)
+  crusher: (3 * Math.PI) / 4, // Back wall SW, open front NE
+  pos_bot_preview: Math.PI, // Back wall South (+Z), open front North (-Z)
+  press_rdf: Math.PI, // Back wall South (+Z), open front North (-Z)
+};
+
 const MACHINE_SHORT_LABEL: Record<MachineId, string> = {
   washer: 'WASHER',
   composter: 'KOMPOSTER',
@@ -125,8 +143,11 @@ export class FacilitiesManager {
       this.buildMachinePad(MACHINE_IDS[i], i, textures);
     }
 
-    // Tier 2.5 Pos Pekerja / Bot preview pad
+    // Tier 2.5 Pos Pekerja / Bot preview pad (Netralisasi B3)
     this.buildPosBotPreview(textures);
+
+    // Unified crisp 2× tall front fascia signboards for all 8 facilities (1 draw call total!)
+    this.buildFacilitySignboardAtlas();
 
     // Warm Night Work-Lamp bulbs on Lapak Loak, Warung P3K, and Tempat Singgah (1 draw call!)
     this.workLampMat = this.buildNightWorkLamps();
@@ -196,19 +217,28 @@ export class FacilitiesManager {
     const zone = WORLD_ZONES.lapak_loak;
     const root = new THREE.Group();
     root.position.set(zone.x, 0, zone.z);
+    root.rotation.y = FACILITY_YAW.lapak_loak; // Back wall SW, open front NE
     root.name = 'pad_lapak_loak';
 
-    // Concrete platform + 4 canopy support poles batched into 1 InstancedMesh (1 draw call)
+    // Concrete platform + 2× tall canopy support poles + fascia backing batched into 1 InstancedMesh (1 draw call)
     const unitBox = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
     const frameMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.86 }),
+      new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        roughness: 0.86,
+        side: THREE.FrontSide,
+      }),
     );
     const frameParts: Array<[number, number, number, number, number, number, string]> = [
-      [0, 0.12, -0.4, 4.8, 0.24, 3.6, '#94a3b8'],
-      [-2.1, 1.35, -1.7, 0.16, 2.6, 0.16, '#78350f'],
-      [2.1, 1.35, -1.7, 0.16, 2.6, 0.16, '#78350f'],
-      [-2.1, 1.2, 1.3, 0.16, 2.4, 0.16, '#78350f'],
-      [2.1, 1.2, 1.3, 0.16, 2.4, 0.16, '#78350f'],
+      [0, 0.14, 0, 5.2, 0.28, 4.0, '#94a3b8'],
+      [-2.35, 2.85, -1.75, 0.22, 5.5, 0.22, '#78350f'],
+      [2.35, 2.85, -1.75, 0.22, 5.5, 0.22, '#78350f'],
+      [-2.35, 2.65, 1.7, 0.22, 5.1, 0.22, '#78350f'],
+      [2.35, 2.65, 1.7, 0.22, 5.1, 0.22, '#78350f'],
+      // Overhead crossbeam for hanging scale
+      [0, 4.15, 0.75, 4.8, 0.18, 0.18, '#78350f'],
+      // High front fascia signboard backing board
+      [0, 4.95, 1.72, 5.1, 1.24, 0.14, '#0f172a'],
     ];
     const frameInst = new THREE.InstancedMesh(unitBox, frameMat, frameParts.length);
     for (let i = 0; i < frameParts.length; i++) {
@@ -227,8 +257,8 @@ export class FacilitiesManager {
     if (frameInst.instanceColor) frameInst.instanceColor.needsUpdate = true;
     root.add(frameInst);
 
-    // Corrugated metal back wall
-    const wallGeo = this.trackGeo(new THREE.BoxGeometry(4.4, 2.3, 0.22));
+    // 2× tall corrugated metal solid back wall (local -Z -> faces SW outward)
+    const wallGeo = this.trackGeo(new THREE.BoxGeometry(4.8, 4.95, 0.26));
     const wallMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         map: textures.corrugatedAlbedo,
@@ -236,39 +266,42 @@ export class FacilitiesManager {
         bumpScale: 0.15,
         roughness: 0.62,
         metalness: 0.45,
+        side: THREE.FrontSide,
       }),
     );
     const wall = new THREE.Mesh(wallGeo, wallMat);
-    wall.position.set(0, 1.38, -1.9);
+    wall.position.set(0, 2.72, -1.9);
     wall.castShadow = true;
     wall.receiveShadow = true;
     root.add(wall);
 
-    // Vibrant blue tarp canopy pitched forward
-    const tarpGeo = this.trackGeo(new THREE.BoxGeometry(5.2, 0.12, 4.1));
+    // Vibrant blue tarp canopy pitched forward at ~5.75m height
+    const tarpGeo = this.trackGeo(new THREE.BoxGeometry(5.6, 0.18, 4.5));
     const tarpMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         map: textures.blueTarpAlbedo,
         bumpMap: textures.blueTarpBump,
         bumpScale: 0.08,
         roughness: 0.55,
+        side: THREE.FrontSide,
       }),
     );
     const tarp = new THREE.Mesh(tarpGeo, tarpMat);
-    tarp.position.set(0, 2.75, -0.2);
-    tarp.rotation.x = 0.16;
+    tarp.position.set(0, 5.72, -0.05);
+    tarp.rotation.x = 0.14;
     tarp.castShadow = true;
     root.add(tarp);
 
-    // Hanging scale ("timbangan") merged dial + pan (1 draw call)
+    // Hanging scale ("timbangan") suspended from crossbeam (1 draw call)
     const scalePivot = new THREE.Group();
-    scalePivot.position.set(0.9, 2.35, 0.75);
-    const dialGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.14, 12);
+    scalePivot.position.set(0.95, 4.05, 0.75);
+    const dialGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.16, 12);
     dialGeo.rotateX(Math.PI / 2);
     const scaleGeo = this.trackGeo(
       mergeColoredParts([
-        { geo: dialGeo, color: '#ef4444', py: -0.35 },
-        { geo: new THREE.CylinderGeometry(0.45, 0.36, 0.12, 12), color: '#e2e8f0', py: -1.05 },
+        { geo: new THREE.CylinderGeometry(0.04, 0.04, 1.35, 6), color: '#475569', py: -0.68 },
+        { geo: dialGeo, color: '#ef4444', py: -1.4 },
+        { geo: new THREE.CylinderGeometry(0.52, 0.42, 0.14, 12), color: '#e2e8f0', py: -2.2 },
       ]),
     );
     const scaleMat = this.trackMat(
@@ -277,6 +310,7 @@ export class FacilitiesManager {
         vertexColors: true,
         roughness: 0.35,
         metalness: 0.55,
+        side: THREE.FrontSide,
       }),
     );
     scalePivot.add(new THREE.Mesh(scaleGeo, scaleMat));
@@ -290,34 +324,46 @@ export class FacilitiesManager {
     const zone = WORLD_ZONES.warung_p3k;
     const root = new THREE.Group();
     root.position.set(zone.x, 0, zone.z);
+    root.rotation.y = FACILITY_YAW.warung_p3k; // Solid back wall West (-X), open front East (+X)
     root.name = 'pad_warung_p3k';
 
-    // 1. Warm wooden warung structure + crisp white Kotak P3K with red cross (+) in 1 InstancedMesh!
+    // 1. 2× tall warm wooden warung structure + crisp white Kotak P3K with red cross (+) in 1 InstancedMesh!
+    // Local -Z = solid back wall (West), local +Z = open front & counter (East)
     const unitBox = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
     const woodMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.78 }),
+      new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        roughness: 0.78,
+        side: THREE.FrontSide,
+      }),
     );
     const boxParts: Array<[number, number, number, number, number, number, string]> = [
-      // Deck, back wall, counter, 4 posts, bench
-      [0, 0.1, 0.15, 4.6, 0.2, 3.4, '#a8a29e'],
-      [0, 1.32, 1.55, 4.2, 2.25, 0.18, '#b08968'],
-      [-0.45, 0.62, 0.35, 3.1, 0.92, 0.72, '#92400e'],
-      [-0.45, 1.12, 0.35, 3.28, 0.1, 0.88, '#d4a373'],
-      [-2.05, 1.4, -1.25, 0.16, 2.6, 0.16, '#78350f'],
-      [2.05, 1.4, -1.25, 0.16, 2.6, 0.16, '#78350f'],
-      [-2.05, 1.32, 1.55, 0.16, 2.45, 0.16, '#78350f'],
-      [2.05, 1.32, 1.55, 0.16, 2.45, 0.16, '#78350f'],
-      [-0.45, 0.48, -0.78, 2.5, 0.1, 0.44, '#b45309'],
-      [-1.45, 0.24, -0.78, 0.14, 0.44, 0.38, '#78350f'],
-      [0.55, 0.24, -0.78, 0.14, 0.44, 0.38, '#78350f'],
-      // Wall-mounted P3K cabinet + red cross
-      [1.35, 1.62, 1.36, 0.78, 0.64, 0.26, '#f8fafc'],
-      [1.35, 1.62, 1.22, 0.42, 0.12, 0.04, '#ef4444'],
-      [1.35, 1.62, 1.22, 0.12, 0.42, 0.04, '#ef4444'],
+      // Deck
+      [0, 0.12, 0, 5.0, 0.24, 3.8, '#a8a29e'],
+      // 2× tall solid back wall at local -Z (West)
+      [0, 2.6, -1.72, 4.7, 4.75, 0.22, '#b08968'],
+      // Service counter facing local +Z (East)
+      [-0.45, 0.62, -0.35, 3.2, 0.94, 0.74, '#92400e'],
+      [-0.45, 1.13, -0.35, 3.38, 0.1, 0.9, '#d4a373'],
+      // 4 tall timber posts (~5.3m tall)
+      [-2.25, 2.75, -1.72, 0.22, 5.3, 0.22, '#78350f'],
+      [2.25, 2.75, -1.72, 0.22, 5.3, 0.22, '#78350f'],
+      [-2.25, 2.6, 1.65, 0.22, 5.0, 0.22, '#78350f'],
+      [2.25, 2.6, 1.65, 0.22, 5.0, 0.22, '#78350f'],
+      // High front fascia signboard backing board
+      [0, 4.95, 1.72, 5.0, 1.24, 0.14, '#0f172a'],
+      // Customer bench on open front (+Z)
+      [-0.45, 0.48, 0.85, 2.6, 0.1, 0.44, '#b45309'],
+      [-1.45, 0.24, 0.85, 0.14, 0.44, 0.38, '#78350f'],
+      [0.55, 0.24, 0.85, 0.14, 0.44, 0.38, '#78350f'],
+      // Wall-mounted P3K cabinet + red cross on back wall facing +Z
+      [1.4, 2.15, -1.5, 0.95, 0.82, 0.28, '#f8fafc'],
+      [1.4, 2.15, -1.35, 0.52, 0.14, 0.04, '#ef4444'],
+      [1.4, 2.15, -1.35, 0.14, 0.52, 0.04, '#ef4444'],
       // Countertop P3K kit box + red cross
-      [0.82, 1.33, 0.36, 0.46, 0.32, 0.32, '#f8fafc'],
-      [0.82, 1.33, 0.19, 0.24, 0.07, 0.03, '#ef4444'],
-      [0.82, 1.33, 0.19, 0.07, 0.24, 0.03, '#ef4444'],
+      [0.82, 1.34, -0.35, 0.48, 0.34, 0.34, '#f8fafc'],
+      [0.82, 1.34, -0.17, 0.26, 0.08, 0.03, '#ef4444'],
+      [0.82, 1.34, -0.17, 0.08, 0.26, 0.03, '#ef4444'],
     ];
     const boxInst = new THREE.InstancedMesh(unitBox, woodMat, boxParts.length);
     for (let i = 0; i < boxParts.length; i++) {
@@ -336,7 +382,7 @@ export class FacilitiesManager {
     if (boxInst.instanceColor) boxInst.instanceColor.needsUpdate = true;
     root.add(boxInst);
 
-    // 2. Striped tropical warung awning roof
+    // 2. 2× tall striped tropical warung awning roof (~5.65m high)
     const awningCanvas = document.createElement('canvas');
     awningCanvas.width = 256;
     awningCanvas.height = 64;
@@ -352,33 +398,39 @@ export class FacilitiesManager {
     awningTex.colorSpace = THREE.SRGBColorSpace;
     this.texturesToDispose.push(awningTex);
 
-    const awningGeo = this.trackGeo(new THREE.BoxGeometry(4.9, 0.14, 3.85));
+    const awningGeo = this.trackGeo(new THREE.BoxGeometry(5.4, 0.18, 4.3));
     const awningMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         map: awningTex,
         bumpMap: textures.corrugatedBump,
         bumpScale: 0.08,
         roughness: 0.56,
+        side: THREE.FrontSide,
       }),
     );
     const awning = new THREE.Mesh(awningGeo, awningMat);
-    awning.position.set(0, 2.74, 0.15);
-    awning.rotation.x = -0.14;
+    awning.position.set(0, 5.64, 0.0);
+    awning.rotation.x = 0.12;
     awning.castShadow = true;
     root.add(awning);
 
     // 3. Coffee thermos & colorful cups on the counter (1 InstancedMesh)
     const cylGeo = this.trackGeo(new THREE.CylinderGeometry(0.5, 0.5, 1, 10));
     const propMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.32, metalness: 0.25 }),
+      new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        roughness: 0.32,
+        metalness: 0.25,
+        side: THREE.FrontSide,
+      }),
     );
     const drinkProps: Array<[number, number, number, number, number, number, string]> = [
-      [-1.45, 1.44, 0.38, 0.22, 0.54, 0.22, '#ef4444'],
-      [-1.45, 1.74, 0.38, 0.16, 0.1, 0.16, '#cbd5e1'],
-      [-0.85, 1.29, 0.26, 0.15, 0.24, 0.15, '#f59e0b'],
-      [-0.5, 1.29, 0.32, 0.15, 0.24, 0.15, '#78350f'],
-      [-0.12, 1.29, 0.24, 0.15, 0.24, 0.15, '#22c55e'],
-      [0.35, 1.38, 0.42, 0.14, 0.42, 0.14, '#eab308'],
+      [-1.45, 1.44, -0.38, 0.22, 0.54, 0.22, '#ef4444'],
+      [-1.45, 1.74, -0.38, 0.16, 0.1, 0.16, '#cbd5e1'],
+      [-0.85, 1.29, -0.26, 0.15, 0.24, 0.15, '#f59e0b'],
+      [-0.5, 1.29, -0.32, 0.15, 0.24, 0.15, '#78350f'],
+      [-0.12, 1.29, -0.24, 0.15, 0.24, 0.15, '#22c55e'],
+      [0.35, 1.38, -0.42, 0.14, 0.42, 0.14, '#eab308'],
     ];
     const drinkInst = new THREE.InstancedMesh(cylGeo, propMat, drinkProps.length);
     for (let i = 0; i < drinkProps.length; i++) {
@@ -396,62 +448,170 @@ export class FacilitiesManager {
     if (drinkInst.instanceColor) drinkInst.instanceColor.needsUpdate = true;
     root.add(drinkInst);
 
-    // 4. Diegetic CanvasTexture signboard ("WARUNG KOPI & POS P3K") facing -Z
-    const signCanvas = document.createElement('canvas');
-    signCanvas.width = 320;
-    signCanvas.height = 84;
-    const sCtx = signCanvas.getContext('2d');
-    if (sCtx) {
-      sCtx.fillStyle = '#0f172a';
-      sCtx.fillRect(0, 0, signCanvas.width, signCanvas.height);
-      sCtx.fillStyle = '#ef4444';
-      sCtx.fillRect(0, 0, signCanvas.width, 10);
-      sCtx.strokeStyle = '#ef4444';
-      sCtx.lineWidth = 4;
-      sCtx.strokeRect(2, 2, signCanvas.width - 4, signCanvas.height - 4);
-
-      sCtx.fillStyle = '#f8fafc';
-      sCtx.font = 'bold 23px system-ui, sans-serif';
-      sCtx.textAlign = 'center';
-      sCtx.textBaseline = 'middle';
-      sCtx.fillText('WARUNG KOPI & POS P3K', signCanvas.width / 2, 36);
-
-      sCtx.fillStyle = '#fde047';
-      sCtx.font = 'bold 17px system-ui, sans-serif';
-      sCtx.fillText('KOPI · JAMU · OBAT LUKA [F]', signCanvas.width / 2, 62);
-
-      const signTex = new THREE.CanvasTexture(signCanvas);
-      signTex.colorSpace = THREE.SRGBColorSpace;
-      this.texturesToDispose.push(signTex);
-
-      const signGeo = this.trackGeo(new THREE.PlaneGeometry(3.2, 0.84));
-      const signMat = this.trackMat(
-        new THREE.MeshBasicMaterial({ map: signTex, side: THREE.DoubleSide }),
-      );
-      const signMesh = new THREE.Mesh(signGeo, signMat);
-      signMesh.position.set(0, 2.38, -1.28);
-      signMesh.rotation.y = Math.PI;
-      root.add(signMesh);
-    }
-
     this.group.add(root);
   }
 
   private buildLockedMachinesInstanced(): THREE.InstancedMesh {
-    // 2 boxes per locked machine (hologram plinth + top sign), all 5 machines in 1 InstancedMesh!
+    // 3 boxes per locked machine (2× tall translucent blueprint shell + roof frame + high caution fascia),
+    // all 5 machines in 1 single InstancedMesh!
     const boxGeo = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
     const mat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: '#ffffff',
         transparent: true,
-        opacity: 0.45,
+        opacity: 0.42,
         roughness: 0.45,
+        side: THREE.FrontSide,
       }),
     );
-    const inst = new THREE.InstancedMesh(boxGeo, mat, MACHINE_IDS.length * 2);
+    const inst = new THREE.InstancedMesh(boxGeo, mat, MACHINE_IDS.length * 3);
     inst.count = 0;
     this.group.add(inst);
     return inst;
+  }
+
+  private buildFacilitySignboardAtlas(): void {
+    // Unified 4×2 CanvasTexture atlas (2048×256) for all 8 high-mounted front fascia signboards (1 draw call!)
+    const specs: Array<{
+      id: keyof typeof FACILITY_YAW;
+      title: string;
+      subtitle: string;
+      accent: string;
+    }> = [
+      {
+        id: 'lapak_loak',
+        title: 'LAPAK LOAK BANG UDIN',
+        subtitle: 'TIMBANG & JUAL SAMPAH [F]',
+        accent: '#38bdf8',
+      },
+      {
+        id: 'warung_p3k',
+        title: 'WARUNG KOPI & POS P3K',
+        subtitle: 'KOPI · JAMU · OBAT LUKA [F]',
+        accent: '#ef4444',
+      },
+      {
+        id: 'composter',
+        title: 'PLANT KOMPOSTING',
+        subtitle: 'KOMPOS & MAGGOT BSF [F]',
+        accent: MACHINE_DEFS.composter.accentHex,
+      },
+      {
+        id: 'washer',
+        title: 'PUSAT CUCI LIMBAH',
+        subtitle: 'BERSIHKAN SAMPAH KOTOR [F]',
+        accent: MACHINE_DEFS.washer.accentHex,
+      },
+      {
+        id: 'thrift',
+        title: 'PUSAT GARMEN THRIFT',
+        subtitle: 'OLAH TEKSTIL & KAIN [F]',
+        accent: MACHINE_DEFS.thrift.accentHex,
+      },
+      {
+        id: 'crusher',
+        title: 'SMELTER LOGAM BEKAS',
+        subtitle: 'PRES LOGAM & KACA [F]',
+        accent: MACHINE_DEFS.crusher.accentHex,
+      },
+      {
+        id: 'press_rdf',
+        title: 'PLANT BIJIH PLASTIK',
+        subtitle: 'PRESS RDF & PELLET [F]',
+        accent: MACHINE_DEFS.press_rdf.accentHex,
+      },
+      {
+        id: 'pos_bot_preview',
+        title: 'NETRALISASI ZAT B3',
+        subtitle: 'TIER 2.5 · POS PEKERJA & BOT',
+        accent: '#facc15',
+      },
+    ];
+
+    const cols = 4;
+    const rows = 2;
+    const slotW = 512;
+    const slotH = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = cols * slotW;
+    canvas.height = rows * slotH;
+    const ctx = canvas.getContext('2d');
+
+    if (ctx) {
+      for (let i = 0; i < specs.length; i++) {
+        const sp = specs[i];
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        const ox = col * slotW;
+        const oy = row * slotH;
+
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(ox, oy, slotW, slotH);
+        ctx.fillStyle = sp.accent;
+        ctx.fillRect(ox, oy, slotW, 16);
+        ctx.strokeStyle = sp.accent;
+        ctx.lineWidth = 6;
+        ctx.strokeRect(ox + 3, oy + 3, slotW - 6, slotH - 6);
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 34px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(sp.title, ox + slotW / 2, oy + 54);
+
+        ctx.fillStyle = '#fde047';
+        ctx.font = 'bold 22px system-ui, sans-serif';
+        ctx.fillText(sp.subtitle, ox + slotW / 2, oy + 96);
+      }
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.texturesToDispose.push(tex);
+
+    const quads: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < specs.length; i++) {
+      const sp = specs[i];
+      const zone = WORLD_ZONES[sp.id];
+      const yaw = FACILITY_YAW[sp.id];
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+
+      const g = new THREE.PlaneGeometry(4.85, 1.16).toNonIndexed();
+      const uvAttr = g.getAttribute('uv');
+      const uMin = col / cols;
+      const uMax = (col + 1) / cols;
+      // Canvas Y=0 is top (V=1 in Three.js)
+      const vMax = 1 - row / rows;
+      const vMin = 1 - (row + 1) / rows;
+      for (let k = 0; k < uvAttr.count; k++) {
+        const u = uvAttr.getX(k);
+        const v = uvAttr.getY(k);
+        uvAttr.setXY(k, uMin + u * (uMax - uMin), vMin + v * (vMax - vMin));
+      }
+
+      // Position high on front fascia (local +Z = +1.82, y = 4.95), then rotate by building yaw & place at zone
+      g.translate(0, 4.95, 1.82);
+      g.rotateY(yaw);
+      g.translate(zone.x, 0, zone.z);
+      quads.push(g);
+    }
+
+    const merged = mergeGeometries(quads, false);
+    for (let i = 0; i < quads.length; i++) {
+      quads[i].dispose();
+    }
+    if (!merged) {
+      throw new Error('Failed to merge facility fascia signboard atlas');
+    }
+    this.trackGeo(merged);
+
+    const mat = this.trackMat(
+      new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }),
+    );
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.name = 'FacilityFasciaSignboardAtlas';
+    this.group.add(mesh);
   }
 
   private buildMachineBeaconsInstanced(): THREE.InstancedMesh {
@@ -486,17 +646,17 @@ export class FacilitiesManager {
     const rackZ = WORLD_ZONES.rack_bags.z;
 
     const lampPositions: Array<[number, number, number]> = [
-      // Lapak Loak canopy work-lamps
-      [loak.x - 1.4, 2.52, loak.z + 0.3],
-      [loak.x + 1.4, 2.52, loak.z + 0.3],
-      // Warung P3K awning warm bulbs
-      [warung.x - 1.3, 2.52, warung.z - 0.55],
-      [warung.x + 1.3, 2.52, warung.z - 0.55],
-      // Tempat Singgah / Pos Alat work-lamps (1 per rack bay)
-      [WORLD_ZONES.rack_bags.x, 2.66, rackZ - 0.2],
-      [WORLD_ZONES.rack_ppe.x, 2.66, rackZ - 0.2],
-      [WORLD_ZONES.rack_tools.x, 2.66, rackZ - 0.2],
-      [WORLD_ZONES.rack_carts.x, 2.66, rackZ - 0.2],
+      // Lapak Loak 2× tall canopy work-lamps
+      [loak.x - 1.1, 5.1, loak.z - 0.6],
+      [loak.x + 1.1, 5.1, loak.z + 0.6],
+      // Warung P3K 2× tall awning warm bulbs
+      [warung.x + 0.65, 5.05, warung.z - 1.2],
+      [warung.x + 0.65, 5.05, warung.z + 1.2],
+      // Tempat Singgah / Pos Alat 2× tall work-lamps (1 per rack bay)
+      [WORLD_ZONES.rack_bags.x, 5.35, rackZ - 0.2],
+      [WORLD_ZONES.rack_ppe.x, 5.35, rackZ - 0.2],
+      [WORLD_ZONES.rack_tools.x, 5.35, rackZ - 0.2],
+      [WORLD_ZONES.rack_carts.x, 5.35, rackZ - 0.2],
     ];
 
     const lampsInst = new THREE.InstancedMesh(lampGeo, lampMat, lampPositions.length);
@@ -512,14 +672,14 @@ export class FacilitiesManager {
     lampsInst.name = 'FacilityNightWorkLamps';
     this.group.add(lampsInst);
 
-    // 2 lightweight non-shadow-casting warm PointLights that softly illuminate shelters at night
+    // 2 lightweight non-shadow-casting warm PointLights that softly illuminate 2× tall shelters at night
     const lightPositions: Array<[number, number, number]> = [
-      [loak.x, 3.1, (loak.z + warung.z) * 0.5],
-      [(WORLD_ZONES.rack_bags.x + WORLD_ZONES.rack_carts.x) * 0.5, 3.0, rackZ - 0.4],
+      [loak.x, 5.4, (loak.z + warung.z) * 0.5],
+      [(WORLD_ZONES.rack_bags.x + WORLD_ZONES.rack_carts.x) * 0.5, 5.4, rackZ - 0.4],
     ];
     for (let i = 0; i < lightPositions.length; i++) {
       const [px, py, pz] = lightPositions[i];
-      const pl = new THREE.PointLight('#ffcf70', 0, 14, 1.5);
+      const pl = new THREE.PointLight('#ffcf70', 0, 20, 1.4);
       pl.position.set(px, py, pz);
       pl.visible = false;
       this.group.add(pl);
@@ -548,8 +708,8 @@ export class FacilitiesManager {
       }),
     );
     const sprite = new THREE.Sprite(mat);
-    sprite.scale.set(2.35, 0.82, 1);
-    sprite.position.set(0, 3.45, 0);
+    sprite.scale.set(2.85, 0.98, 1);
+    sprite.position.set(0, 6.85, 0);
     sprite.name = `gauge_${id}`;
 
     return { sprite, canvas, ctx, texture, lastKey: '' };
@@ -628,6 +788,7 @@ export class FacilitiesManager {
     const def = MACHINE_DEFS[id];
     const root = new THREE.Group();
     root.position.set(zone.x, 0, zone.z);
+    root.rotation.y = FACILITY_YAW[id]; // Solid back wall outward (-Z), open front inward (+Z)
     root.name = `pad_${id}`;
 
     // ---- ACTIVE GROUP (level >= 1) ----
@@ -640,23 +801,57 @@ export class FacilitiesManager {
         vertexColors: true,
         roughness: 0.42,
         metalness: 0.35,
+        side: THREE.FrontSide,
       }),
     );
     const steelMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.38, metalness: 0.72 }),
+      new THREE.MeshStandardMaterial({
+        color: '#cbd5e1',
+        roughness: 0.38,
+        metalness: 0.72,
+        side: THREE.FrontSide,
+      }),
     );
     const accentMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: def.accentHex, roughness: 0.35, metalness: 0.35 }),
+      new THREE.MeshStandardMaterial({
+        color: def.accentHex,
+        roughness: 0.35,
+        metalness: 0.35,
+        side: THREE.FrontSide,
+      }),
     );
 
+    // Shared 2× tall open-front industrial bay shell (~5.8m tall, solid back wall on local -Z, open front +Z)
+    const bayShellParts = (): Array<{
+      geo: THREE.BufferGeometry;
+      color: string;
+      px?: number;
+      py?: number;
+      pz?: number;
+    }> => [
+      // Foundation slab
+      { geo: new THREE.BoxGeometry(5.0, 0.28, 4.0), color: '#94a3b8', py: 0.14 },
+      // Solid 2× tall industrial back wall (local -Z facing outward)
+      { geo: new THREE.BoxGeometry(4.8, 5.0, 0.26), color: '#475569', py: 2.74, pz: -1.86 },
+      // 4 tall steel H-pillars
+      { geo: new THREE.BoxGeometry(0.24, 5.5, 0.24), color: '#334155', px: -2.3, py: 2.9, pz: -1.75 },
+      { geo: new THREE.BoxGeometry(0.24, 5.5, 0.24), color: '#334155', px: 2.3, py: 2.9, pz: -1.75 },
+      { geo: new THREE.BoxGeometry(0.24, 5.4, 0.24), color: '#334155', px: -2.3, py: 2.85, pz: 1.72 },
+      { geo: new THREE.BoxGeometry(0.24, 5.4, 0.24), color: '#334155', px: 2.3, py: 2.85, pz: 1.72 },
+      // High industrial canopy roof (~5.78m)
+      { geo: new THREE.BoxGeometry(5.5, 0.26, 4.4), color: def.accentHex, py: 5.78 },
+      // Front fascia signboard backing bar
+      { geo: new THREE.BoxGeometry(5.05, 1.24, 0.14), color: '#0f172a', py: 4.95, pz: 1.72 },
+    ];
+
     let animatedPart: THREE.Object3D;
-    let baseAnimY = 1.2;
+    let baseAnimY = 2.2;
 
     if (id === 'washer') {
       const staticGeo = this.trackGeo(
         mergeColoredParts([
-          { geo: new THREE.BoxGeometry(3.0, 0.22, 2.6), color: '#facc15', py: 0.11 },
-          { geo: new THREE.BoxGeometry(2.3, 1.9, 1.9), color: def.accentHex, py: 1.15, pz: -0.1 },
+          ...bayShellParts(),
+          { geo: new THREE.BoxGeometry(2.8, 3.2, 2.2), color: def.accentHex, py: 1.85, pz: -0.25 },
         ]),
       );
       const body = new THREE.Mesh(staticGeo, bodyMat);
@@ -664,18 +859,18 @@ export class FacilitiesManager {
       body.receiveShadow = true;
       activeGroup.add(body);
 
-      const drumGeo = this.trackGeo(new THREE.CylinderGeometry(0.68, 0.68, 0.45, 14));
+      const drumGeo = this.trackGeo(new THREE.CylinderGeometry(0.95, 0.95, 0.6, 14));
       drumGeo.rotateX(Math.PI / 2);
       const drum = new THREE.Mesh(drumGeo, steelMat);
-      drum.position.set(0, 1.15, 0.85);
+      drum.position.set(0, 2.05, 0.95);
       activeGroup.add(drum);
       animatedPart = drum;
-      baseAnimY = 1.15;
+      baseAnimY = 2.05;
     } else if (id === 'composter') {
       const staticGeo = this.trackGeo(
         mergeColoredParts([
-          { geo: new THREE.BoxGeometry(3.0, 0.22, 2.6), color: '#facc15', py: 0.11 },
-          { geo: new THREE.BoxGeometry(2.4, 0.9, 1.6), color: '#cbd5e1', py: 0.65 },
+          ...bayShellParts(),
+          { geo: new THREE.BoxGeometry(3.0, 1.5, 1.9), color: '#cbd5e1', py: 1.0, pz: -0.15 },
         ]),
       );
       const cradle = new THREE.Mesh(staticGeo, bodyMat);
@@ -683,19 +878,19 @@ export class FacilitiesManager {
       cradle.receiveShadow = true;
       activeGroup.add(cradle);
 
-      const binGeo = this.trackGeo(new THREE.CylinderGeometry(0.75, 0.75, 2.1, 12));
+      const binGeo = this.trackGeo(new THREE.CylinderGeometry(1.05, 1.05, 2.8, 12));
       binGeo.rotateZ(Math.PI / 2);
       const bin = new THREE.Mesh(binGeo, accentMat);
-      bin.position.set(0, 1.45, 0);
+      bin.position.set(0, 2.45, -0.1);
       bin.castShadow = true;
       activeGroup.add(bin);
       animatedPart = bin;
-      baseAnimY = 1.45;
+      baseAnimY = 2.45;
     } else if (id === 'crusher') {
       const staticGeo = this.trackGeo(
         mergeColoredParts([
-          { geo: new THREE.BoxGeometry(3.0, 0.22, 2.6), color: '#facc15', py: 0.11 },
-          { geo: new THREE.BoxGeometry(2.5, 2.3, 2.0), color: def.accentHex, py: 1.35, pz: -0.15 },
+          ...bayShellParts(),
+          { geo: new THREE.BoxGeometry(3.0, 3.8, 2.2), color: def.accentHex, py: 2.15, pz: -0.25 },
         ]),
       );
       const frame = new THREE.Mesh(staticGeo, bodyMat);
@@ -703,18 +898,18 @@ export class FacilitiesManager {
       frame.receiveShadow = true;
       activeGroup.add(frame);
 
-      const ramGeo = this.trackGeo(new THREE.BoxGeometry(1.6, 0.75, 1.4));
+      const ramGeo = this.trackGeo(new THREE.BoxGeometry(1.9, 1.15, 1.5));
       const ram = new THREE.Mesh(ramGeo, steelMat);
-      ram.position.set(0, 1.55, 0.35);
+      ram.position.set(0, 2.5, 0.45);
       ram.castShadow = true;
       activeGroup.add(ram);
       animatedPart = ram;
-      baseAnimY = 1.55;
+      baseAnimY = 2.5;
     } else if (id === 'thrift') {
       const staticGeo = this.trackGeo(
         mergeColoredParts([
-          { geo: new THREE.BoxGeometry(3.0, 0.22, 2.6), color: '#facc15', py: 0.11 },
-          { geo: new THREE.BoxGeometry(2.8, 0.24, 2.2), color: def.accentHex, py: 2.35 },
+          ...bayShellParts(),
+          { geo: new THREE.BoxGeometry(3.4, 0.24, 2.4), color: '#e2e8f0', py: 3.65, pz: -0.1 },
         ]),
       );
       const awning = new THREE.Mesh(staticGeo, bodyMat);
@@ -722,21 +917,25 @@ export class FacilitiesManager {
       awning.receiveShadow = true;
       activeGroup.add(awning);
 
-      const rackGeo = this.trackGeo(new THREE.BoxGeometry(2.0, 1.1, 0.45));
+      const rackGeo = this.trackGeo(new THREE.BoxGeometry(2.6, 1.9, 0.65));
       const rackMat = this.trackMat(
-        new THREE.MeshStandardMaterial({ color: '#f4a261', roughness: 0.85 }),
+        new THREE.MeshStandardMaterial({
+          color: '#f4a261',
+          roughness: 0.85,
+          side: THREE.FrontSide,
+        }),
       );
       const rack = new THREE.Mesh(rackGeo, rackMat);
-      rack.position.set(0, 1.2, 0);
+      rack.position.set(0, 1.85, 0);
       rack.castShadow = true;
       activeGroup.add(rack);
       animatedPart = rack;
-      baseAnimY = 1.2;
+      baseAnimY = 1.85;
     } else {
       const staticGeo = this.trackGeo(
         mergeColoredParts([
-          { geo: new THREE.BoxGeometry(3.0, 0.22, 2.6), color: '#facc15', py: 0.11 },
-          { geo: new THREE.BoxGeometry(2.6, 2.4, 2.1), color: def.accentHex, py: 1.4, pz: -0.1 },
+          ...bayShellParts(),
+          { geo: new THREE.BoxGeometry(3.1, 3.9, 2.3), color: def.accentHex, py: 2.2, pz: -0.2 },
         ]),
       );
       const press = new THREE.Mesh(staticGeo, bodyMat);
@@ -744,13 +943,13 @@ export class FacilitiesManager {
       press.receiveShadow = true;
       activeGroup.add(press);
 
-      const platenGeo = this.trackGeo(new THREE.CylinderGeometry(0.65, 0.65, 0.55, 12));
+      const platenGeo = this.trackGeo(new THREE.CylinderGeometry(0.85, 0.85, 0.85, 12));
       const platen = new THREE.Mesh(platenGeo, steelMat);
-      platen.position.set(0, 1.55, 0.45);
+      platen.position.set(0, 2.55, 0.55);
       platen.castShadow = true;
       activeGroup.add(platen);
       animatedPart = platen;
-      baseAnimY = 1.55;
+      baseAnimY = 2.55;
     }
 
     // Diegetic world-space progress & hopper gauge mounted above unlocked machine
@@ -777,22 +976,40 @@ export class FacilitiesManager {
     const zone = WORLD_ZONES.pos_bot_preview;
     const root = new THREE.Group();
     root.position.set(zone.x, 0, zone.z);
+    root.rotation.y = FACILITY_YAW.pos_bot_preview; // Back wall South (+Z), open front North (-Z)
     root.name = 'pad_pos_bot_preview';
 
-    const slabGeo = this.trackGeo(new THREE.BoxGeometry(2.8, 0.18, 2.2));
+    const slabGeo = this.trackGeo(new THREE.BoxGeometry(5.0, 0.24, 4.0));
     const slabMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ map: textures.hazardStripeAlbedo, roughness: 0.7 }),
+      new THREE.MeshStandardMaterial({
+        map: textures.hazardStripeAlbedo,
+        roughness: 0.7,
+        side: THREE.FrontSide,
+      }),
     );
     const slab = new THREE.Mesh(slabGeo, slabMat);
-    slab.position.y = 0.09;
+    slab.position.y = 0.12;
     slab.receiveShadow = true;
     root.add(slab);
 
-    // Stylized locked bot-head signpost merged with cyan visor (1 draw call!)
+    // 2× tall Netralisasi B3 / Tier 2.5 open-front shelter + stylized bot containment monolith (1 draw call!)
     const botGeo = this.trackGeo(
       mergeColoredParts([
-        { geo: new THREE.BoxGeometry(0.95, 0.75, 0.75), color: '#64748b', py: 1.35 },
-        { geo: new THREE.BoxGeometry(0.7, 0.22, 0.1), color: '#38bdf8', py: 1.38, pz: 0.36 },
+        // Solid back wall on local -Z (South)
+        { geo: new THREE.BoxGeometry(4.8, 5.0, 0.26), color: '#475569', py: 2.74, pz: -1.86 },
+        // 4 tall steel corner pillars
+        { geo: new THREE.BoxGeometry(0.24, 5.5, 0.24), color: '#334155', px: -2.3, py: 2.9, pz: -1.75 },
+        { geo: new THREE.BoxGeometry(0.24, 5.5, 0.24), color: '#334155', px: 2.3, py: 2.9, pz: -1.75 },
+        { geo: new THREE.BoxGeometry(0.24, 5.4, 0.24), color: '#334155', px: -2.3, py: 2.85, pz: 1.72 },
+        { geo: new THREE.BoxGeometry(0.24, 5.4, 0.24), color: '#334155', px: 2.3, py: 2.85, pz: 1.72 },
+        // High roof slab (~5.78m)
+        { geo: new THREE.BoxGeometry(5.5, 0.26, 4.4), color: '#eab308', py: 5.78 },
+        // Front fascia signboard backing bar
+        { geo: new THREE.BoxGeometry(5.05, 1.24, 0.14), color: '#0f172a', py: 4.95, pz: 1.72 },
+        // Tall B3 containment pedestal + bot head + glowing cyan visor facing local +Z (North)
+        { geo: new THREE.BoxGeometry(1.5, 1.9, 1.3), color: '#475569', py: 1.15, pz: -0.2 },
+        { geo: new THREE.BoxGeometry(1.35, 1.15, 1.1), color: '#64748b', py: 2.7, pz: -0.2 },
+        { geo: new THREE.BoxGeometry(1.02, 0.34, 0.14), color: '#38bdf8', py: 2.78, pz: 0.38 },
       ]),
     );
     const botMat = this.trackMat(
@@ -801,6 +1018,7 @@ export class FacilitiesManager {
         vertexColors: true,
         roughness: 0.35,
         metalness: 0.58,
+        side: THREE.FrontSide,
       }),
     );
     const botMesh = new THREE.Mesh(botGeo, botMat);
@@ -812,13 +1030,28 @@ export class FacilitiesManager {
 
   /**
    * Synchronizes Tempat Singgah, locked/unlocked machine visuals, live world-space gauges,
-   * processing animations, and warm night work-lamps (zero per-frame heap allocations).
+   * processing animations (distance-culled), and warm night work-lamps (zero per-frame heap allocations).
    */
-  public syncFacilities(state: GameState, dt: number, nightFactor = 0): void {
+  public syncFacilities(
+    state: GameState,
+    dt: number,
+    nightFactor = 0,
+    camX?: number,
+    camZ?: number,
+    isAerial = false,
+  ): void {
     this.elapsed += dt;
 
     if (this.scalePanPivot) {
-      this.scalePanPivot.rotation.z = Math.sin(this.elapsed * 2.1) * 0.07;
+      const loak = WORLD_ZONES.lapak_loak;
+      const nearLoak =
+        isAerial ||
+        camX === undefined ||
+        camZ === undefined ||
+        (loak.x - camX) * (loak.x - camX) + (loak.z - camZ) * (loak.z - camZ) <= 55 * 55;
+      if (nearLoak) {
+        this.scalePanPivot.rotation.z = Math.sin(this.elapsed * 2.1) * 0.07;
+      }
     }
 
     // Update night work-lamps & warm shelter point lights
@@ -858,9 +1091,9 @@ export class FacilitiesManager {
       const busy = queueLen > 0;
       const speed = busy ? 4.5 + mState.level * 0.7 : 0.7;
 
-      // Update shared active beacon InstancedMesh
+      // Update shared active beacon InstancedMesh (mounted above 2× tall roof at y = 6.25)
       const bScale = busy ? 1.05 + Math.sin(this.elapsed * 8.0 + i) * 0.22 : 0.85;
-      _dummy.position.set(zone.x, 2.75, zone.z);
+      _dummy.position.set(zone.x, 6.25, zone.z);
       _dummy.rotation.set(0, 0, 0);
       _dummy.scale.set(bScale, bScale, bScale);
       _dummy.updateMatrix();
@@ -872,18 +1105,28 @@ export class FacilitiesManager {
       this.beaconsInst.setColorAt(activeBeaconCount, _tmpCol);
       activeBeaconCount++;
 
-      if (id === 'washer') {
-        rig.animatedPart.rotation.z += dt * speed;
-      } else if (id === 'composter') {
-        rig.animatedPart.rotation.x += dt * speed * 0.7;
-      } else if (id === 'crusher') {
-        rig.animatedPart.position.y =
-          rig.baseAnimY + Math.sin(this.elapsed * speed * 1.4) * (busy ? 0.36 : 0.05);
-      } else if (id === 'thrift') {
-        rig.animatedPart.rotation.y = Math.sin(this.elapsed * speed * 0.6) * (busy ? 0.28 : 0.06);
-      } else {
-        rig.animatedPart.position.y =
-          rig.baseAnimY + Math.sin(this.elapsed * speed * 1.2) * (busy ? 0.32 : 0.04);
+      // Animation culling: skip distant mechanical animations (> 65m from camera in gameplay mode)
+      const nearCam =
+        isAerial ||
+        camX === undefined ||
+        camZ === undefined ||
+        (zone.x - camX) * (zone.x - camX) + (zone.z - camZ) * (zone.z - camZ) <= 65 * 65;
+
+      if (nearCam) {
+        if (id === 'washer') {
+          rig.animatedPart.rotation.z += dt * speed;
+        } else if (id === 'composter') {
+          rig.animatedPart.rotation.x += dt * speed * 0.7;
+        } else if (id === 'crusher') {
+          rig.animatedPart.position.y =
+            rig.baseAnimY + Math.sin(this.elapsed * speed * 1.4) * (busy ? 0.55 : 0.08);
+        } else if (id === 'thrift') {
+          rig.animatedPart.rotation.y =
+            Math.sin(this.elapsed * speed * 0.6) * (busy ? 0.28 : 0.06);
+        } else {
+          rig.animatedPart.position.y =
+            rig.baseAnimY + Math.sin(this.elapsed * speed * 1.2) * (busy ? 0.5 : 0.06);
+        }
       }
 
       if (rig.gauge) {
@@ -918,7 +1161,7 @@ export class FacilitiesManager {
       if (this.beaconsInst.instanceColor) this.beaconsInst.instanceColor.needsUpdate = true;
     }
 
-    // Rebuild locked machines InstancedMesh ONLY when lock mask changes
+    // Rebuild locked machines InstancedMesh ONLY when lock mask changes (2× tall blueprint shells!)
     if (lockedMask !== this.lastLockedMask) {
       this.lastLockedMask = lockedMask;
       let count = 0;
@@ -927,20 +1170,34 @@ export class FacilitiesManager {
         const id = MACHINE_IDS[i];
         const zone = WORLD_ZONES[id];
         const accent = MACHINE_DEFS[id].accentHex;
+        const yaw = FACILITY_YAW[id];
 
-        // Hologram box
-        _dummy.position.set(zone.x, 0.68, zone.z);
-        _dummy.rotation.set(0, 0, 0);
-        _dummy.scale.set(2.6, 1.3, 2.2);
+        // 1. 2× tall translucent blueprint building volume (~4.8m tall)
+        _dummy.position.set(zone.x, 2.45, zone.z);
+        _dummy.rotation.set(0, yaw, 0);
+        _dummy.scale.set(4.8, 4.7, 3.8);
         _dummy.updateMatrix();
         this.lockedMachinesInst.setMatrixAt(count, _dummy.matrix);
         _tmpCol.set(accent);
         this.lockedMachinesInst.setColorAt(count, _tmpCol);
         count++;
 
-        // Amber caution sign bar on top
-        _dummy.position.set(zone.x, 1.48, zone.z);
-        _dummy.scale.set(1.4, 0.65, 0.14);
+        // 2. High blueprint roof cap (~5.65m)
+        _dummy.position.set(zone.x, 5.65, zone.z);
+        _dummy.rotation.set(0, yaw, 0);
+        _dummy.scale.set(5.3, 0.28, 4.2);
+        _dummy.updateMatrix();
+        this.lockedMachinesInst.setMatrixAt(count, _dummy.matrix);
+        _tmpCol.set('#94a3b8');
+        this.lockedMachinesInst.setColorAt(count, _tmpCol);
+        count++;
+
+        // 3. High front caution fascia bar backing the signboard
+        const fx = zone.x + Math.sin(yaw) * 1.72;
+        const fz = zone.z + Math.cos(yaw) * 1.72;
+        _dummy.position.set(fx, 4.95, fz);
+        _dummy.rotation.set(0, yaw, 0);
+        _dummy.scale.set(5.05, 1.24, 0.16);
         _dummy.updateMatrix();
         this.lockedMachinesInst.setMatrixAt(count, _dummy.matrix);
         _tmpCol.set('#facc15');

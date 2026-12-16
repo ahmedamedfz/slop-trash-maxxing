@@ -7,8 +7,8 @@ export const DEFAULT_WORLD_TUNING: WorldTuningConfig = {
   truckIntervalSec: 90,
   truckDumpTons: 7,
   initialMountainKg: 0, // Computed live from actual sum of real physical trash objects
-  baseDayDurationSec: 480, // 8 real mins per 24h in-game day at Tier 1 start (shrinks with progression!)
-  minDayDurationSec: 90, // Accelerates down to 90s per 24h day at high progression
+  baseDayDurationSec: 86400, // 24 real hours (1:1 real-time day cycle at start; 1 truck per day)
+  minDayDurationSec: 57600, // 16 real hours when all Tier 1 + Tier 2 equipment & machines are owned
   daySpeedProgressionScale: 0.0006,
   gravity: -38,
   variantCount: 4,
@@ -31,7 +31,7 @@ export const DEFAULT_WORLD_TUNING: WorldTuningConfig = {
   verletSubsteps: 2,
   particleRadius: 0.36,
   sleepVelocityThreshold: 0.045,
-  activePileTargetCount: 4200,
+  activePileTargetCount: 550000,
 };
 
 export const DEFAULT_GAME_CONFIG: GameConfig = {

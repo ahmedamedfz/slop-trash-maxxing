@@ -351,27 +351,32 @@ describe('tagEngine', () => {
     });
   });
 
-  describe('computeCurrentDayDurationSec (Progression-scaled 24h cycle)', () => {
-    it('starts at baseDayDurationSec (480s) and smoothly shrinks toward minDayDurationSec (90s) with progression', () => {
+  describe('computeCurrentDayDurationSec (True 1:1 real-time 24h -> 16h cycle)', () => {
+    it('starts at baseDayDurationSec (86400s) and scales linearly to minDayDurationSec (57600s) at 18/18 Tier 1+2 ownership', () => {
       const state = createInitialState();
       const baseDur = computeCurrentDayDurationSec(state);
-      expect(baseDur).toBeCloseTo(480, 5);
+      expect(baseDur).toBe(86400);
 
-      // Clearing waste + upgrading bags/tools/machines shrinks day duration
-      state.totalClearedKg = 500;
+      // Owning 3 of 18 items shrinks day duration linearly
       state.bags.bag_plastic = 3;
       state.tools.sorting_hook = 2;
       state.machines.washer.level = 2;
       const midDur = computeCurrentDayDurationSec(state);
+      expect(midDur).toBe(Math.round(86400 - (3 / 18) * (86400 - 57600)));
       expect(midDur).toBeLessThan(baseDur);
-      expect(midDur).toBeGreaterThan(90);
+      expect(midDur).toBeGreaterThan(57600);
 
-      // Massive progression approaches minDayDurationSec (90s) asymptotically without dropping below
-      state.totalClearedKg = 1_000_000;
-      const lateDur = computeCurrentDayDurationSec(state);
-      expect(lateDur).toBeLessThan(midDur);
-      expect(lateDur).toBeGreaterThanOrEqual(90);
-      expect(lateDur).toBeLessThan(95);
+      // Owning all 18 Tier 1 + Tier 2 items hits exact minDayDurationSec (57600s)
+      for (const k of Object.keys(state.bags) as Array<keyof typeof state.bags>) {
+        state.bags[k] = 1;
+      }
+      for (const k of Object.keys(state.tools) as Array<keyof typeof state.tools>) {
+        state.tools[k] = 1;
+      }
+      for (const m of Object.values(state.machines)) {
+        m.level = 1;
+      }
+      expect(computeCurrentDayDurationSec(state)).toBe(57600);
     });
   });
 });

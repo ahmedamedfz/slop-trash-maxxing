@@ -24,6 +24,17 @@ import {
 } from '../i18n';
 import { UI_THEME } from './theme';
 
+function formatTruckCountdown(sec: number): string {
+  const clamped = Math.max(0, Math.floor(sec));
+  if (clamped >= 3600) {
+    const hh = Math.floor(clamped / 3600);
+    const mm = Math.floor((clamped % 3600) / 60);
+    const ss = clamped % 60;
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  }
+  return formatCountdown(clamped);
+}
+
 export interface CompactHudProps {
   state: GameState;
   lang: Language;
@@ -68,7 +79,7 @@ export function CompactHud({
   const clockMm = clockTotalMinutes % 60;
   const formattedClock = `${String(clockHh).padStart(2, '0')}:${String(clockMm).padStart(2, '0')}`;
   const isNight = normalizedHours >= 19 || normalizedHours < 5;
-  const baseDaySec = DEFAULT_WORLD_TUNING.baseDayDurationSec ?? 480;
+  const baseDaySec = DEFAULT_WORLD_TUNING.baseDayDurationSec ?? 86400;
   const daySpeedMult =
     clock && clock.currentDayDurationSec > 0 ? baseDaySec / clock.currentDayDurationSec : 1;
   const hasMarketSurge = Boolean(clock && clock.dailySurgeMultiplier > 1);
@@ -187,7 +198,7 @@ export function CompactHud({
           title={dict.truckInLabel}
         >
           <Truck className="h-3 w-3 shrink-0" />
-          <span>{truckDumping ? '!' : formatCountdown(state.truck.countdownSec)}</span>
+          <span>{truckDumping ? '!' : formatTruckCountdown(state.truck.countdownSec)}</span>
         </span>
       </div>
 

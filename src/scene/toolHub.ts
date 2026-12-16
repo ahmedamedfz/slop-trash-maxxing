@@ -7,9 +7,9 @@ const LOCKED_COLOR = new THREE.Color('#64748b');
 const _tmpCol = new THREE.Color();
 const _dummy = new THREE.Object3D();
 
-const ATLAS_SLOT_W = 256;
-const ATLAS_SLOT_H = 72;
-const ATLAS_SLOTS = 5; // 0..3 = 4 racks, 4 = book podium
+const ATLAS_SLOT_W = 384;
+const ATLAS_SLOT_H = 108;
+const ATLAS_SLOTS = 6; // 0..3 = 4 racks, 4 = book podium, 5 = main overhead fascia banner
 
 interface SignboardSlot {
   id: ToolRackId;
@@ -257,7 +257,12 @@ export class ToolHubManager {
 
     const boxGeo = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
     const boxMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.55, metalness: 0.12 }),
+      new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        roughness: 0.55,
+        metalness: 0.12,
+        side: THREE.FrontSide,
+      }),
     );
     this.propBoxMesh = new THREE.InstancedMesh(boxGeo, boxMat, this.boxSlots.length);
     this.propBoxMesh.castShadow = true;
@@ -265,7 +270,12 @@ export class ToolHubManager {
 
     const cylGeo = this.trackGeo(new THREE.CylinderGeometry(0.5, 0.5, 1, 10));
     const cylMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.4, metalness: 0.55 }),
+      new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        roughness: 0.4,
+        metalness: 0.55,
+        side: THREE.FrontSide,
+      }),
     );
     this.propCylMesh = new THREE.InstancedMesh(cylGeo, cylMat, this.cylSlots.length);
     this.propCylMesh.castShadow = true;
@@ -303,8 +313,8 @@ export class ToolHubManager {
     const rightEdgeX = maxRackX + 1.85;
     const postSpan = rightEdgeX - leftEdgeX;
 
-    // Pitched corrugated-tin tropical roof (1 draw call)
-    const roofGeo = this.trackGeo(new THREE.BoxGeometry(shelterWidth + 0.6, 0.14, 4.4));
+    // 2× tall pitched corrugated-tin tropical roof (~5.95m high, open front facing North -Z, back wall South +Z)
+    const roofGeo = this.trackGeo(new THREE.BoxGeometry(shelterWidth + 0.8, 0.18, 4.6));
     const roofMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         map: textures.corrugatedAlbedo,
@@ -313,15 +323,16 @@ export class ToolHubManager {
         color: '#d97706',
         roughness: 0.58,
         metalness: 0.35,
+        side: THREE.FrontSide,
       }),
     );
     const roof = new THREE.Mesh(roofGeo, roofMat);
-    roof.position.set(centerX, 2.92, baseZ + 0.55);
+    roof.position.set(centerX, 5.95, baseZ + 0.55);
     roof.rotation.x = -0.14;
     roof.castShadow = true;
     this.group.add(roof);
 
-    // Batch deck + back wall + 10 posts + 4 shelves/fascia + book podium lectern + open journal
+    // Batch deck + 2× tall back wall + 10 tall posts + shelves/fascia + book podium lectern + open journal
     // into 1 single InstancedMesh with instanceColor (1 draw call!)
     const bookX = WORLD_ZONES.book_podium.x;
     const bookZ = WORLD_ZONES.book_podium.z;
@@ -329,17 +340,19 @@ export class ToolHubManager {
     // [px, py, pz, sx, sy, sz, rx, rz, colorHex]
     const pieces: Array<[number, number, number, number, number, number, number, number, string]> = [
       // Concrete/timber deck
-      [centerX, 0.11, baseZ + 0.55, shelterWidth, 0.22, 3.7, 0, 0, '#a8a29e'],
-      // Back bamboo/wood pegboard wall
-      [centerX, 1.38, baseZ + 1.85, shelterWidth - 0.5, 2.35, 0.18, 0, 0, '#b08968'],
+      [centerX, 0.12, baseZ + 0.55, shelterWidth, 0.24, 3.8, 0, 0, '#a8a29e'],
+      // 2× tall solid back bamboo/wood wall on South (+Z) facing outward
+      [centerX, 2.68, baseZ + 1.85, shelterWidth - 0.4, 4.92, 0.22, 0, 0, '#b08968'],
       // Hanging rail for rack_bags
-      [WORLD_ZONES.rack_bags.x, 1.78, baseZ + 0.9, 2.7, 0.1, 0.12, 0, 0, '#78350f'],
+      [WORLD_ZONES.rack_bags.x, 1.82, baseZ + 0.9, 2.7, 0.1, 0.12, 0, 0, '#78350f'],
       // Pegboard shelf for rack_ppe
       [WORLD_ZONES.rack_ppe.x, 0.95, baseZ + 1.0, 2.6, 0.12, 0.55, 0, 0, '#78350f'],
       // Workbench top for rack_tools
       [WORLD_ZONES.rack_tools.x, 0.96, baseZ + 0.72, 2.6, 0.14, 0.95, 0, 0, '#78350f'],
-      // Front fascia trim beam
-      [centerX, 2.74, baseZ - 1.0, shelterWidth - 0.3, 0.16, 0.18, 0, 0, '#78350f'],
+      // Upper front fascia trim beam (2× height)
+      [centerX, 5.62, baseZ - 1.0, shelterWidth - 0.2, 0.26, 0.24, 0, 0, '#78350f'],
+      // Fascia signboard backing board
+      [centerX, 4.92, baseZ - 1.04, 9.6, 1.56, 0.14, 0, 0, '#0f172a'],
 
       // Book Podium Lectern (WORLD_ZONES.book_podium)
       [bookX, 0.08, bookZ, 0.95, 0.16, 0.82, 0, 0, '#92400e'],
@@ -357,16 +370,20 @@ export class ToolHubManager {
       [bookX + 0.37, 1.18, bookZ - 0.16, 0.07, 0.02, 0.06, -0.34, -0.08, '#a855f7'],
     ];
 
-    // 5 front posts + 5 back posts evenly aligned across the 4 bays
+    // 5 tall front posts + 5 tall back posts (2× height) evenly aligned across the 4 bays
     for (let i = 0; i < 5; i++) {
       const px = leftEdgeX + (i / 4) * postSpan;
-      pieces.push([px, 1.5, baseZ - 1.0, 0.16, 2.85, 0.16, 0, 0, '#78350f']);
-      pieces.push([px, 1.38, baseZ + 1.85, 0.16, 2.55, 0.16, 0, 0, '#78350f']);
+      pieces.push([px, 2.95, baseZ - 1.0, 0.22, 5.7, 0.22, 0, 0, '#78350f']);
+      pieces.push([px, 2.7, baseZ + 1.85, 0.22, 5.2, 0.22, 0, 0, '#78350f']);
     }
 
     const boxGeo = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
     const boxMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.85 }),
+      new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        roughness: 0.85,
+        side: THREE.FrontSide,
+      }),
     );
     const inst = new THREE.InstancedMesh(boxGeo, boxMat, pieces.length);
     for (let i = 0; i < pieces.length; i++) {
@@ -415,14 +432,24 @@ export class ToolHubManager {
     for (let i = 0; i < rackIds.length; i++) {
       const id = rackIds[i];
       const zone = WORLD_ZONES[id];
-      quads.push(makeAtlasQuad(i, 2.55, 0.68, zone.x, 2.32, baseZ + 1.73));
+      quads.push(makeAtlasQuad(i, 3.1, 0.88, zone.x, 3.65, baseZ + 1.7));
       this.signboards.push({ id, slotIndex: i, lastSignature: '' });
     }
 
     // Slot 4: Buku Sampah podium signboard
     const bookZone = WORLD_ZONES.book_podium;
-    quads.push(makeAtlasQuad(4, 1.65, 0.48, bookZone.x, 1.72, bookZone.z + 0.32));
+    quads.push(makeAtlasQuad(4, 1.95, 0.56, bookZone.x, 2.32, bookZone.z + 0.32));
     this.drawAtlasSlot(4, 'BUKU SAMPAH [F]', 'CATATAN 11 TAG & 23 ITEM', '#f59e0b');
+
+    // Slot 5: Main 2× tall overhead fascia signboard facing North (-Z) toward Central Haul Road & ZONA 1
+    const centerX = (WORLD_ZONES.rack_bags.x + WORLD_ZONES.rack_carts.x) * 0.5;
+    quads.push(makeAtlasQuad(5, 9.2, 1.42, centerX, 4.92, baseZ - 1.13));
+    this.drawAtlasSlot(
+      5,
+      'TEMPAT SINGGAH · POS ALAT',
+      'UPGRADE TAS · APD · ALAT SORTIR · GEROBAK',
+      '#f97316',
+    );
 
     const merged = mergeGeometries(quads, false);
     for (let i = 0; i < quads.length; i++) {
@@ -456,20 +483,20 @@ export class ToolHubManager {
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(ox, 0, ATLAS_SLOT_W, ATLAS_SLOT_H);
     ctx.fillStyle = accentHex;
-    ctx.fillRect(ox, 0, ATLAS_SLOT_W, 10);
+    ctx.fillRect(ox, 0, ATLAS_SLOT_W, 14);
     ctx.strokeStyle = accentHex;
-    ctx.lineWidth = 4;
-    ctx.strokeRect(ox + 2, 2, ATLAS_SLOT_W - 4, ATLAS_SLOT_H - 4);
+    ctx.lineWidth = 6;
+    ctx.strokeRect(ox + 3, 3, ATLAS_SLOT_W - 6, ATLAS_SLOT_H - 6);
 
     ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 23px system-ui, sans-serif';
+    ctx.font = 'bold 28px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(title, ox + ATLAS_SLOT_W / 2, 32);
+    ctx.fillText(title, ox + ATLAS_SLOT_W / 2, 46);
 
-    ctx.fillStyle = '#cbd5e1';
-    ctx.font = 'bold 16px system-ui, sans-serif';
-    ctx.fillText(subtitle, ox + ATLAS_SLOT_W / 2, 56);
+    ctx.fillStyle = '#fde047';
+    ctx.font = 'bold 18px system-ui, sans-serif';
+    ctx.fillText(subtitle, ox + ATLAS_SLOT_W / 2, 82);
 
     this.atlasTexture.needsUpdate = true;
   }

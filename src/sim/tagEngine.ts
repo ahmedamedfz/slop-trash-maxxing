@@ -107,30 +107,31 @@ export function getEffectiveMaxStamina(
 
 /**
  * Computes current real seconds per 24 in-game hours.
- * Smoothly accelerates from baseDayDurationSec (480s) toward minDayDurationSec (90s)
- * as the player clears waste and upgrades bags, tools, and machines.
+ * Starts at 1:1 real-time (`baseDayDurationSec = 86400` = 24 real hours, 1 truck per day)
+ * and linearly scales down to `minDayDurationSec = 57600` (16 real hours) when all 18
+ * Tier 1 + Tier 2 items (5 bags + 8 tools + 5 machines) are owned.
  */
 export function computeCurrentDayDurationSec(
   state: GameState,
   tuning: WorldTuningConfig = DEFAULT_WORLD_TUNING,
 ): number {
-  const baseDay = tuning.baseDayDurationSec ?? 480;
-  const minDay = tuning.minDayDurationSec ?? 90;
-  const scale = tuning.daySpeedProgressionScale ?? 0.0006;
+  const baseDay = tuning.baseDayDurationSec ?? 86400;
+  const minDay = tuning.minDayDurationSec ?? 57600;
 
-  let totalLevels = 0;
+  let ownedCount = 0;
   for (const lv of Object.values(state.bags)) {
-    totalLevels += lv ?? 0;
+    if ((lv ?? 0) >= 1) ownedCount++;
   }
   for (const lv of Object.values(state.tools)) {
-    totalLevels += lv ?? 0;
+    if ((lv ?? 0) >= 1) ownedCount++;
   }
   for (const machine of Object.values(state.machines)) {
-    totalLevels += machine?.level ?? 0;
+    if ((machine?.level ?? 0) >= 1) ownedCount++;
   }
 
-  const prog = Math.max(0, state.totalClearedKg) + totalLevels * 45;
-  return minDay + (baseDay - minDay) / (1 + prog * scale);
+  const equipmentProgress = Math.max(0, Math.min(1, ownedCount / 18));
+  const raw = Math.round(baseDay - equipmentProgress * (baseDay - minDay));
+  return Math.max(minDay, Math.min(baseDay, raw));
 }
 
 export function evaluatePickup(state: GameState, item: WasteItemDef): PickupEvaluation {

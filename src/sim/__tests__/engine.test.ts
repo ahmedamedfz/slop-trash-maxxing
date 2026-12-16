@@ -44,14 +44,14 @@ describe('engine', () => {
     expect(state.clock).toMatchObject({
       dayNumber: 1,
       timeOfDayHours: 8.5,
-      currentDayDurationSec: 480,
+      currentDayDurationSec: 86400,
       dailySurgeGroup: 'C',
       dailySurgeMultiplier: 1.55,
     });
-    // Synced to remaining real seconds until next 06:00 morning truck: (21.5 / 24) * 480 = 430s
-    expect(state.truck.countdownSec).toBeCloseTo(430, 5);
+    // Synced to remaining real seconds until next 06:00 morning truck: (21.5 / 24) * 86400 = 77400s (21:30:00)
+    expect(state.truck.countdownSec).toBeCloseTo(77400, 5);
     expect(state.truck.dumpTonPerArrival).toBe(DEFAULT_WORLD_TUNING.truckDumpTons);
-    expect(state.worldTrash).toHaveLength(DEFAULT_WORLD_TUNING.activePileTargetCount);
+    expect(state.worldTrash).toHaveLength(Math.min(DEFAULT_WORLD_TUNING.activePileTargetCount, 240));
     expect(state.machines.composter.mode).toBe('compost');
 
     // Every initial node lies inside the active pile zone with stacked initial y
@@ -656,24 +656,24 @@ describe('engine', () => {
         ...base.clock!,
         dayNumber: 1,
         timeOfDayHours: 8.5,
-        currentDayDurationSec: 480,
+        currentDayDurationSec: 86400,
         lastWallClockMs: startMs,
         dailySurgeGroup: 'C',
         dailySurgeMultiplier: 1.55,
       },
     };
 
-    // 1. Short absence (200s = 10 in-game hours -> 18:30 same day, 0 morning crossings)
-    const shortRes = applyOfflineClockCatchup(savedState, startMs + 200_000);
+    // 1. Short absence (10 real hours = 36,000s = 10 in-game hours -> 18:30 same day, 0 morning crossings)
+    const shortRes = applyOfflineClockCatchup(savedState, startMs + 36_000_000);
     expect(shortRes.missedTruckDumps).toBe(0);
     expect(shortRes.state.clock?.dayNumber).toBe(1);
     expect(shortRes.state.clock?.timeOfDayHours).toBeCloseTo(18.5, 4);
-    expect(shortRes.state.clock?.lastWallClockMs).toBe(startMs + 200_000);
+    expect(shortRes.state.clock?.lastWallClockMs).toBe(startMs + 36_000_000);
     expect(shortRes.state.clock?.dailySurgeGroup).toBe('C');
     expect(shortRes.events).toHaveLength(0);
 
-    // 2. Multi-day absence (1000s = 50 in-game hours -> crosses 06:00 twice!)
-    const multiRes = applyOfflineClockCatchup(savedState, startMs + 1_000_000);
+    // 2. Multi-day absence (50 real hours = 180,000s -> crosses 06:00 twice!)
+    const multiRes = applyOfflineClockCatchup(savedState, startMs + 180_000_000);
     expect(multiRes.missedTruckDumps).toBe(2);
     expect(multiRes.state.clock?.dayNumber).toBe(3);
     expect(multiRes.state.clock?.timeOfDayHours).toBeCloseTo(10.5, 4);
@@ -688,8 +688,67 @@ describe('engine', () => {
     const twoWeeksMs = 14 * 24 * 3600 * 1000;
     const hugeRes = applyOfflineClockCatchup(savedState, startMs + twoWeeksMs);
     expect(hugeRes.missedTruckDumps).toBe(5);
-    expect(hugeRes.state.clock?.dayNumber).toBeGreaterThan(100);
+    expect(hugeRes.state.clock?.dayNumber).toBe(15);
     expect(hugeRes.state.truck.arrivalCount).toBe(5);
     expect(hugeRes.state.clock?.lastWallClockMs).toBe(startMs + twoWeeksMs);
+  });
+
+  it('computeCurrentDayDurationSec returns 86400s (24h) at start and 57600s (16h) when all 18 Tier 1+2 items are owned', () => {
+    const state = createInitialState();
+    expect(computeCurrentDayDurationSec(state)).toBe(86400);
+
+    // Halfway: 9 of 18 items owned -> 72000s (20h)
+    const midState: GameState = {
+      ...state,
+      bags: {
+        ...state.bags,
+        bag_organic: 1,
+        bag_paper_textile: 1,
+        bag_plastic: 1,
+        bag_metal_glass: 1,
+      },
+      tools: {
+        ...state.tools,
+        rubber_gloves: 1,
+        cutproof_gloves: 1,
+        safety_boots: 1,
+      },
+      machines: {
+        ...state.machines,
+        washer: { ...state.machines.washer, level: 1 },
+        composter: { ...state.machines.composter, level: 1 },
+      },
+    };
+    expect(computeCurrentDayDurationSec(midState)).toBe(72000);
+
+    // Full Tier 2: all 5 bags + 8 tools + 5 machines = 18/18 owned -> 57600s (16h)
+    const fullState: GameState = {
+      ...state,
+      bags: {
+        bag_organic: 1,
+        bag_paper_textile: 1,
+        bag_plastic: 1,
+        bag_metal_glass: 1,
+        bag_hazmat: 1,
+      },
+      tools: {
+        rubber_gloves: 1,
+        cutproof_gloves: 1,
+        safety_boots: 1,
+        sorting_hook: 1,
+        hand_magnet: 1,
+        handcart: 1,
+        motor_cart: 1,
+        apd_full: 1,
+      },
+      machines: {
+        washer: { ...state.machines.washer, level: 1 },
+        composter: { ...state.machines.composter, level: 1 },
+        crusher: { ...state.machines.crusher, level: 1 },
+        thrift: { ...state.machines.thrift, level: 1 },
+        press_rdf: { ...state.machines.press_rdf, level: 1 },
+      },
+    };
+    expect(computeCurrentDayDurationSec(fullState)).toBe(57600);
   });
 });

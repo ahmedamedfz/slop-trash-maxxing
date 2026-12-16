@@ -17,6 +17,8 @@ import {
   evaluatePickup,
   getEffectiveMaxStamina,
 } from './tagEngine';
+
+export { computeCurrentDayDurationSec };
 import {
   SAVE_VERSION,
   type ActionBatchEntry,
@@ -108,7 +110,7 @@ function createInitialClock(
   tuning: WorldTuningConfig,
   nowMs: number = Date.now(),
 ): WorldClockState {
-  const baseDay = tuning.baseDayDurationSec ?? 480;
+  const baseDay = tuning.baseDayDurationSec ?? 86400;
   return {
     dayNumber: 1,
     timeOfDayHours: INITIAL_TIME_OF_DAY_HOURS,
@@ -371,7 +373,10 @@ export function createInitialState(
     tools: createInitialTools(),
     inventory: {},
     machines: createInitialMachines(),
-    worldTrash: spawnTrashBatch(tuning.activePileTargetCount, { initial: true, rng }),
+    worldTrash: spawnTrashBatch(Math.min(tuning.activePileTargetCount, 240), {
+      initial: true,
+      rng,
+    }),
     truck: {
       countdownSec: initialTruckCountdownSec,
       intervalSec: clock.currentDayDurationSec,
@@ -428,7 +433,7 @@ function applyTruckInflow(state: GameState, config: GameConfig): SimStepResult {
   const addedKg = state.truck.dumpTonPerArrival * 1000;
   const nextArrivalCount = state.truck.arrivalCount + 1;
   const freshNodes = spawnTrashBatch(TRUCK_SPAWN_COUNT, { edgeDump: true });
-  const maxWorldTrash = Math.max(280, config.worldTuning.activePileTargetCount + 70);
+  const maxWorldTrash = Math.min(Math.max(280, config.worldTuning.activePileTargetCount + 70), 310);
   let nextWorldTrash = [...state.worldTrash, ...freshNodes];
   if (nextWorldTrash.length > maxWorldTrash) {
     nextWorldTrash = nextWorldTrash.slice(nextWorldTrash.length - maxWorldTrash);

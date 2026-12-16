@@ -29,27 +29,6 @@ const TPST_BOUNDARY_POLY: ReadonlyArray<readonly [number, number]> = [
 ];
 
 /**
- * 5 Active Landfill Zone Contour Pads matching the topographic denah & PhysicalPileStore:
- * ZONA 1 (NW), ZONA 2 (SW-Center), ZONA 3 (NE-Center), ZONA 4 (SE-Center), ZONA 5 (Far East).
- */
-interface ZoneContourDef {
-  name: string;
-  cx: number;
-  cz: number;
-  rx: number;
-  rz: number;
-  rotY: number;
-}
-
-const ZONE_CONTOURS: readonly ZoneContourDef[] = [
-  { name: 'ZONA 1', cx: -55, cz: -32, rx: 22.5, rz: 19.5, rotY: 0.14 },
-  { name: 'ZONA 2', cx: -20, cz: 14, rx: 23.0, rz: 20.5, rotY: -0.18 },
-  { name: 'ZONA 3', cx: 24, cz: -28, rx: 23.0, rz: 19.0, rotY: 0.1 },
-  { name: 'ZONA 4', cx: 32, cz: 30, rx: 20.0, rz: 19.0, rotY: -0.12 },
-  { name: 'ZONA 5', cx: 80, cz: -14, rx: 14.5, rz: 19.5, rotY: 0.06 },
-];
-
-/**
  * BOTH Leachate Treatment Pond Complexes (IPL / Kolam Lindi) exactly as on the denah:
  * 1) South IPL Complex: 3 bright blue-teal basins along South border below ZONA 2 (x = -26..-4, z = +45..+53, ENE-WSW)
  * 2) East IPL Complex: 3 bright blue-teal basins between ZONA 3, ZONA 4 & ZONA 5 (x = +50..+68, z = +6..+20, NW-SE)
@@ -393,10 +372,7 @@ export class LandfillZoneBackdrop {
     // 1. Compacted warm sandy-earth TPST interior polygon pad (1 draw call)
     this.groundPadMesh = this.buildCompactedTPSTPad(textures);
 
-    // 2. 5 Zone Contour Bases (ZONA 1..5) with subtle terraced earth & crisp contour rings (1 draw call)
-    this.buildFiveZoneContourBases();
-
-    // 3. Exact Internal Haul Road Network with warm curbs (1 draw call)
+    // 2. Exact Internal Haul Road Network (Pass 1 curbs+junction caps + Pass 2 asphalt decks = 2 draw calls)
     this.buildHaulRoadNetwork(textures);
 
     // 4. Exact Red TPST Facility Boundary Polygon (#dc2626, y = 0.16, DoubleSide) (1 draw call)
@@ -480,182 +456,179 @@ export class LandfillZoneBackdrop {
     return padMesh;
   }
 
-  private buildFiveZoneContourBases(): void {
-    // Merge all 5 Zone terraced pads + crisp topographic contour rings into 1 single draw call!
-    const parts: THREE.BufferGeometry[] = [];
-    const tierScales = [1.0, 0.78, 0.54];
-    const tierColors = ['#bc9a70', '#ad8a60', '#9f7c52'];
-    const tierHeights = [0.032, 0.048, 0.064];
+  private buildHaulRoadNetwork(textures: ProceduralTextureSet): void {
+    // Exact Internal Haul Road Network — ZERO overlap with facilities or booths, ZERO z-fighting at intersections
+    const roadPolylines: Array<{
+      pts: ReadonlyArray<readonly [number, number]>;
+      halfWidth: number;
+      closed?: boolean;
+    }> = [
+      // 1. West Entrance Road
+      {
+        pts: [
+          [-115, 10],
+          [-82, 8],
+          [-78, 6],
+        ],
+        halfWidth: 2.35,
+      },
+      // 2. ZONA 1 Truck Spur
+      {
+        pts: [
+          [-78, 6],
+          [-76, -6],
+          [-66, -15],
+          [-58, -15],
+        ],
+        halfWidth: 1.9,
+      },
+      // 3. Central Diagonal Haul Road
+      {
+        pts: [
+          [-78, 6],
+          [-42, -4],
+          [-26, -12],
+          [2, 2],
+          [12, 16],
+        ],
+        halfWidth: 2.15,
+      },
+      // 4. ZONA 4 Perimeter Loop
+      {
+        pts: [
+          [12, 16],
+          [8, 52],
+          [44, 58],
+          [56, 26],
+          [44, 4],
+          [12, 16],
+        ],
+        halfWidth: 1.95,
+        closed: true,
+      },
+      // 5. East Branch
+      {
+        pts: [
+          [44, 4],
+          [62, -16],
+          [66, -36],
+        ],
+        halfWidth: 1.95,
+      },
+      // 6. West-South Industrial Service Road (runs cleanly EAST/NORTH of the 6 facilities)
+      {
+        pts: [
+          [-78, 6],
+          [-65, 16],
+          [-62, 27],
+          [-59, 38],
+          [-54, 48],
+          [-46, 51],
+          [-35, 52],
+          [-24, 52],
+        ],
+        halfWidth: 2.0,
+      },
+    ];
 
-    const discParts: Array<{
+    // Pass 1: ALL road curb shoulders at y = 0.080 + clean flat circular junction caps at y = 0.098
+    // Rendered with vertex-colored material (NO asphalt yellow-stripe map) so NO curb or yellow dash cuts across junctions!
+    const curbAndCapGeos: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < roadPolylines.length; i++) {
+      const seg = roadPolylines[i];
+      curbAndCapGeos.push(
+        buildPolylineRibbon(
+          seg.pts,
+          seg.halfWidth + 0.52,
+          0.08 + i * 0.0002,
+          '#c8a96e',
+          0.08,
+          seg.closed ?? false,
+        ),
+      );
+    }
+
+    // Junction hub nodes: [x, z, asphaltCapRadius]
+    const junctions: ReadonlyArray<readonly [number, number, number]> = [
+      [-78, 6, 3.1], // 4-way West Entrance / ZONA 1 Spur / Central Diagonal / West-South Service hub
+      [12, 16, 2.75], // Central Diagonal / ZONA 4 Loop T-junction
+      [44, 4, 2.65], // ZONA 4 Loop / East Branch T-junction
+    ];
+    const capParts: Array<{
       geo: THREE.BufferGeometry;
       color: string;
       px: number;
       py: number;
       pz: number;
-      rx: number;
-      ry: number;
-      sx: number;
-      sy: number;
-      sz: number;
     }> = [];
-
-    for (let zIdx = 0; zIdx < ZONE_CONTOURS.length; zIdx++) {
-      const zc = ZONE_CONTOURS[zIdx];
-      for (let t = 0; t < tierScales.length; t++) {
-        const sc = tierScales[t];
-        // Flat horizontal cylinder so ry rotates purely in the XZ plane (never tilts into the sky!)
-        discParts.push({
-          geo: new THREE.CylinderGeometry(1, 1, 0.014, 28),
-          color: tierColors[t],
-          px: zc.cx,
-          py: tierHeights[t],
-          pz: zc.cz,
-          rx: 0,
-          ry: zc.rotY,
-          sx: zc.rx * sc,
-          sy: 1,
-          sz: zc.rz * sc,
-        });
-
-        // Crisp topographic contour ring outlining each terrace level
-        const ringPts: Array<[number, number]> = [];
-        const steps = 32;
-        const c = Math.cos(zc.rotY);
-        const s = Math.sin(zc.rotY);
-        for (let k = 0; k <= steps; k++) {
-          const a = (k / steps) * Math.PI * 2;
-          const lx = Math.cos(a) * zc.rx * sc;
-          const lz = Math.sin(a) * zc.rz * sc;
-          ringPts.push([zc.cx + lx * c + lz * s, zc.cz - lx * s + lz * c]);
-        }
-        parts.push(
-          buildPolylineRibbon(
-            ringPts,
-            t === 0 ? 0.55 : 0.38,
-            tierHeights[t] + 0.012,
-            t === 0 ? '#7c5d3b' : '#8c6d49',
-            0.05,
-            true,
-          ),
-        );
-      }
+    for (let i = 0; i < junctions.length; i++) {
+      const [jx, jz, jr] = junctions[i];
+      // Rounded curb apron beneath junction (y = 0.0815)
+      capParts.push({
+        geo: new THREE.CylinderGeometry(jr + 0.54, jr + 0.54, 0.004, 20),
+        color: '#c8a96e',
+        px: jx,
+        py: 0.0815,
+        pz: jz,
+      });
+      // Solid flat asphalt junction cap (#333a40, NO yellow stripe) cleanly covering intersections at y = 0.098
+      capParts.push({
+        geo: new THREE.CylinderGeometry(jr, jr, 0.004, 20),
+        color: '#333a40',
+        px: jx,
+        py: 0.098,
+        pz: jz,
+      });
     }
+    curbAndCapGeos.push(buildVertexColoredMerged(capParts));
 
-    parts.unshift(buildVertexColoredMerged(discParts));
-
-    const merged = mergeGeometries(parts, false);
-    for (let i = 0; i < parts.length; i++) {
-      parts[i].dispose();
+    const mergedCurbsAndCaps = mergeGeometries(curbAndCapGeos, false);
+    for (let i = 0; i < curbAndCapGeos.length; i++) {
+      curbAndCapGeos[i].dispose();
     }
-    if (!merged) {
-      throw new Error('Failed to merge 5-zone contour bases');
+    if (!mergedCurbsAndCaps) {
+      throw new Error('Failed to merge haul road curbs and junction caps');
     }
-    this.trackGeo(merged);
+    this.trackGeo(mergedCurbsAndCaps);
 
-    const contourMat = this.trackMat(
+    const curbCapMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: '#ffffff',
         vertexColors: true,
-        roughness: 0.92,
-        metalness: 0.02,
-        side: THREE.DoubleSide,
+        roughness: 0.88,
+        metalness: 0.04,
+        side: THREE.FrontSide,
       }),
     );
+    const curbCapMesh = new THREE.Mesh(mergedCurbsAndCaps, curbCapMat);
+    curbCapMesh.receiveShadow = true;
+    curbCapMesh.name = 'TPSTHaulRoadCurbsAndJunctions';
+    this.group.add(curbCapMesh);
 
-    const contourMesh = new THREE.Mesh(merged, contourMat);
-    contourMesh.receiveShadow = true;
-    contourMesh.name = 'FiveZoneContourBases';
-    this.group.add(contourMesh);
-  }
-
-  private buildHaulRoadNetwork(textures: ProceduralTextureSet): void {
-    // Exact Internal Haul Road Network from the topographic denah (warm tan-cream #e9d8a6 + curbs)
-    const roadPolylines: Array<{ pts: ReadonlyArray<readonly [number, number]>; halfWidth: number }> =
-      [
-        // 1. West Entrance Road from Cikiwul -> Weighbridge & Main Entrance
-        {
-          pts: [
-            [-115, 10],
-            [-82, 8],
-            [-78, 6],
-          ],
-          halfWidth: 2.35,
-        },
-        // 2. ZONA 1 Truck Dump Spur (from Main Entrance to ZONA 1 dump edge (-58, -14))
-        {
-          pts: [
-            [-78, 6],
-            [-69, -2],
-            [-58, -14],
-          ],
-          halfWidth: 1.9,
-        },
-        // 3. Central Diagonal Haul Road: NE between ZONA 1 & ZONA 2 -> SE between ZONA 2 & ZONA 3
-        {
-          pts: [
-            [-78, 6],
-            [-42, -4],
-            [-26, -12],
-            [2, 2],
-            [12, 16],
-          ],
-          halfWidth: 2.15,
-        },
-        // 4. ZONA 4 Perimeter Loop branching around ZONA 4
-        {
-          pts: [
-            [12, 16],
-            [8, 52],
-            [44, 58],
-            [56, 26],
-            [44, 4],
-            [12, 16],
-          ],
-          halfWidth: 1.95,
-        },
-        // 5. East Branch NE between ZONA 3 & ZONA 5
-        {
-          pts: [
-            [44, 4],
-            [62, -16],
-            [66, -36],
-          ],
-          halfWidth: 1.95,
-        },
-        // 6. West-South Industrial Service Road past the 6 facilities on the denah
-        {
-          pts: [
-            [-78, 6],
-            [-74, 16],
-            [-71, 27],
-            [-68, 38],
-            [-63, 48],
-            [-53, 54],
-            [-41, 56],
-            [-26, 52],
-          ],
-          halfWidth: 2.0,
-        },
-      ];
-
-    const parts: THREE.BufferGeometry[] = [];
+    // Pass 2: ALL asphalt decks at y = 0.095 (micro-staggered by 0.0003 so deck edges never z-fight)
+    const deckGeos: THREE.BufferGeometry[] = [];
     for (let i = 0; i < roadPolylines.length; i++) {
       const seg = roadPolylines[i];
-      // Warm curb shoulder slightly lower than deck
-      parts.push(buildPolylineRibbon(seg.pts, seg.halfWidth + 0.52, 0.085, '#c8a96e', 0.08));
-      // Warm tan-cream internal haul road deck (y = 0.10)
-      parts.push(buildPolylineRibbon(seg.pts, seg.halfWidth, 0.1, '#e9d8a6', 0.08));
+      deckGeos.push(
+        buildPolylineRibbon(
+          seg.pts,
+          seg.halfWidth,
+          0.095 + i * 0.0003,
+          '#cbd5e1',
+          0.08,
+          seg.closed ?? false,
+        ),
+      );
     }
 
-    const merged = mergeGeometries(parts, false);
-    for (let i = 0; i < parts.length; i++) {
-      parts[i].dispose();
+    const mergedDecks = mergeGeometries(deckGeos, false);
+    for (let i = 0; i < deckGeos.length; i++) {
+      deckGeos[i].dispose();
     }
-    if (!merged) {
-      throw new Error('Failed to merge haul road network');
+    if (!mergedDecks) {
+      throw new Error('Failed to merge haul road asphalt decks');
     }
-    this.trackGeo(merged);
+    this.trackGeo(mergedDecks);
 
     const roadMat = this.trackMat(
       new THREE.MeshStandardMaterial({
@@ -664,11 +637,11 @@ export class LandfillZoneBackdrop {
         vertexColors: true,
         roughness: 0.84,
         metalness: 0.04,
-        side: THREE.DoubleSide,
+        side: THREE.FrontSide,
       }),
     );
 
-    const roadMesh = new THREE.Mesh(merged, roadMat);
+    const roadMesh = new THREE.Mesh(mergedDecks, roadMat);
     roadMesh.receiveShadow = true;
     roadMesh.name = 'TPSTHaulRoadNetwork';
     this.group.add(roadMesh);
@@ -864,6 +837,7 @@ export class LandfillZoneBackdrop {
       pz: number;
       rx: number;
       ry: number;
+      rz: number;
     }> = [];
 
     for (let c = 0; c < IPL_COMPLEXES.length; c++) {
@@ -871,14 +845,16 @@ export class LandfillZoneBackdrop {
       for (let b = 0; b < comp.basins.length; b++) {
         const basin = comp.basins[b];
         const [wx, wz] = localToWorld(comp.cx, comp.cz, comp.rotY, basin.lx, basin.lz);
+        // Flat BoxGeometry rotated ONLY around Y so all 6 blue leachate surfaces sit 100% flat inside concrete walls
         basinParts.push({
-          geo: new THREE.PlaneGeometry(comp.basinW, comp.basinD),
+          geo: new THREE.BoxGeometry(comp.basinW - 0.45, 0.08, comp.basinD - 0.45),
           color: basin.color,
           px: wx,
-          py: 0.52,
+          py: 0.42,
           pz: wz,
-          rx: -Math.PI / 2,
+          rx: 0,
           ry: comp.rotY,
+          rz: 0,
         });
       }
     }
@@ -953,7 +929,7 @@ export class LandfillZoneBackdrop {
     const aeratorMesh = new THREE.InstancedMesh(aeratorGeo, aeratorMat, AERATOR_SPOTS.length);
     for (let i = 0; i < AERATOR_SPOTS.length; i++) {
       const spot = AERATOR_SPOTS[i];
-      _dummy.position.set(spot.x, 0.56, spot.z);
+      _dummy.position.set(spot.x, 0.48, spot.z);
       _dummy.rotation.set(0, i * 1.05, 0);
       _dummy.scale.set(1, 1, 1);
       _dummy.updateMatrix();
@@ -1216,23 +1192,32 @@ export class LandfillZoneBackdrop {
    * Animates buried #22 E-Waste glint pulse, rotating 6-basin South & East IPL aerators,
    * red boundary subtle glow, and night gantry sign glow. Zero per-frame heap allocations!
    */
-  public update(timeSec: number, nightFactor = 0): void {
+  public update(timeSec: number, nightFactor = 0, camX?: number, camZ?: number): void {
     this.teaserMat.emissiveIntensity = 0.28 + Math.sin(timeSec * 4.2) * 0.24;
     this.waterMat.emissiveIntensity = 0.16 + Math.sin(timeSec * 1.8) * 0.04 + nightFactor * 0.14;
     this.boundaryMat.emissiveIntensity = 0.42 + Math.sin(timeSec * 2.2) * 0.1 + nightFactor * 0.35;
     this.gantrySignMat.emissiveIntensity = 0.2 + nightFactor * 0.75;
 
-    // Smoothly rotate & pulse all 6 IPL leachate pond aerator foam rings (South + East complexes)
+    // Animation culling: only spin IPL aerators when camera is within 120m of an IPL complex (or aerial)
+    let anyAeratorUpdated = false;
     for (let i = 0; i < AERATOR_SPOTS.length; i++) {
       const spot = AERATOR_SPOTS[i];
+      if (camX !== undefined && camZ !== undefined) {
+        const dx = spot.x - camX;
+        const dz = spot.z - camZ;
+        if (dx * dx + dz * dz > 120 * 120) continue;
+      }
       const pulse = 0.94 + Math.sin(timeSec * 2.8 + i * 1.35) * 0.09;
-      _dummy.position.set(spot.x, 0.56, spot.z);
+      _dummy.position.set(spot.x, 0.48, spot.z);
       _dummy.rotation.set(0, timeSec * (0.9 + (i % 3) * 0.16) + i * 1.05, 0);
       _dummy.scale.set(pulse, 1, pulse);
       _dummy.updateMatrix();
       this.aeratorMesh.setMatrixAt(i, _dummy.matrix);
+      anyAeratorUpdated = true;
     }
-    this.aeratorMesh.instanceMatrix.needsUpdate = true;
+    if (anyAeratorUpdated) {
+      this.aeratorMesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   public dispose(): void {

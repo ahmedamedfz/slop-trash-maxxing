@@ -21,6 +21,7 @@ export interface SpawnObjectOptions {
   variantIdx?: number;
   radius?: number;
   asleep?: boolean;
+  occluded?: boolean;
   uid?: string;
 }
 
@@ -38,6 +39,20 @@ export interface PileSurfaceSample {
   hasSharp: boolean;
 }
 
+export interface PileChunk {
+  id: number;
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+  centerX: number;
+  centerZ: number;
+  surfaceIndices: Int32Array;
+  surfaceCount: number;
+}
+
 export interface LandfillZoneDef {
   id: string;
   name: string;
@@ -46,24 +61,79 @@ export interface LandfillZoneDef {
   rx: number;
   rz: number;
   peakH: number;
+  hectares: number;
   share: number;
 }
 
+const TOTAL_LANDFILL_HECTARES = 18.3 + 17.7 + 25.4 + 11.0 + 9.5; // 81.9 Ha
+
 /**
- * All 5 real waste mountain zones of TPST Bantar Gebang at hectare scale (~240m E-W × 160m N-S).
+ * All 5 real waste mountain zones of TPST Bantar Gebang at hectare scale (~240m E-W × 160m N-S),
+ * proportional to real hectare area (18.3, 17.7, 25.4, 11.0, 9.5 Ha).
  * North = -Z, South = +Z, West = -X, East = +X.
  */
 export const FIVE_ZONES: readonly LandfillZoneDef[] = [
-  { id: 'zona_1', name: 'ZONA 1', cx: -55, cz: -32, rx: 22, rz: 18, peakH: 9.5, share: 0.34 },
-  { id: 'zona_2', name: 'ZONA 2', cx: -20, cz: 14, rx: 21, rz: 17, peakH: 10.5, share: 0.22 },
-  { id: 'zona_3', name: 'ZONA 3', cx: 24, cz: -28, rx: 26, rz: 18, peakH: 10.0, share: 0.22 },
-  { id: 'zona_4', name: 'ZONA 4', cx: 32, cz: 30, rx: 18, rz: 16, peakH: 8.2, share: 0.12 },
-  { id: 'zona_5', name: 'ZONA 5', cx: 80, cz: -14, rx: 16, rz: 16, peakH: 7.5, share: 0.1 },
+  {
+    id: 'zona_1',
+    name: 'ZONA 1',
+    cx: -55,
+    cz: -32,
+    rx: 22,
+    rz: 18,
+    peakH: 17.5,
+    hectares: 18.3,
+    share: 18.3 / TOTAL_LANDFILL_HECTARES,
+  },
+  {
+    id: 'zona_2',
+    name: 'ZONA 2',
+    cx: -20,
+    cz: 14,
+    rx: 21,
+    rz: 17,
+    peakH: 18.0,
+    hectares: 17.7,
+    share: 17.7 / TOTAL_LANDFILL_HECTARES,
+  },
+  {
+    id: 'zona_3',
+    name: 'ZONA 3',
+    cx: 24,
+    cz: -28,
+    rx: 26,
+    rz: 18,
+    peakH: 19.8,
+    hectares: 25.4,
+    share: 25.4 / TOTAL_LANDFILL_HECTARES,
+  },
+  {
+    id: 'zona_4',
+    name: 'ZONA 4',
+    cx: 32,
+    cz: 30,
+    rx: 18,
+    rz: 16,
+    peakH: 15.0,
+    hectares: 11.0,
+    share: 11.0 / TOTAL_LANDFILL_HECTARES,
+  },
+  {
+    id: 'zona_5',
+    name: 'ZONA 5',
+    cx: 80,
+    cz: -14,
+    rx: 16,
+    rz: 16,
+    peakH: 13.8,
+    hectares: 9.5,
+    share: 9.5 / TOTAL_LANDFILL_HECTARES,
+  },
 ] as const;
 
 const DEFAULT_INITIAL_CAPACITY = 16384;
+const DEFAULT_POPULATE_COUNT = 550_000;
 const DEFAULT_DUMP_RATE_KG_PER_SEC = 2100;
-const DEFAULT_CELL_SIZE = 1.6; // >= 2 * MAX_PARTICLE_RADIUS (0.56m), tuned for hectare-scale grid
+const DEFAULT_CELL_SIZE = 1.6; // Fine collision/pickup spatial grid cell size
 const DEFAULT_VERLET_SUBSTEPS = 4;
 const MAX_PARTICLE_RADIUS = 0.56;
 const VERTICAL_SQUASH = 0.62;
@@ -83,6 +153,8 @@ const ROLL_ROTATION_MIN_HORIZ_SPEED = 0.9;
 const MAX_SUBSTEP_DT = 0.05;
 const MAX_STEP_DISPLACEMENT = 0.45;
 const MAX_NEIGHBOR_CHECKS = 256;
+const OCCLUSION_SHELL_DEPTH = 2.15;
+const UNOCCLUDE_HORIZ_MARGIN = 1.8;
 
 // Hectare-scale TPST Bantar Gebang playable landfill bounds (~240m × 160m)
 const LANDFILL_MIN_X = -102;
@@ -90,13 +162,91 @@ const LANDFILL_MAX_X = 102;
 const LANDFILL_MIN_Z = -68;
 const LANDFILL_MAX_Z = 66;
 
-// 3D Spatial Hash Grid bounds (covers full hectare-scale world with headroom)
+// 3D Spatial Hash Grid & Chunk Grid bounds
 const GRID_MIN_X = -112;
 const GRID_MAX_X = 112;
 const GRID_MIN_Y = 0.0;
-const GRID_MAX_Y = 20;
+const GRID_MAX_Y = 26.0;
 const GRID_MIN_Z = -74;
 const GRID_MAX_Z = 74;
+
+// Heightfield resolution (0.8m cells across [-112, 112] x [-74, 74])
+const HF_CELL_SIZE = 0.8;
+const HF_INV_CELL_SIZE = 1 / HF_CELL_SIZE;
+const HF_NX = Math.ceil((GRID_MAX_X - GRID_MIN_X) / HF_CELL_SIZE); // 280
+const HF_NZ = Math.ceil((GRID_MAX_Z - GRID_MIN_Z) / HF_CELL_SIZE); // 185
+
+// Spatial partitioning chunks (12m x 12m world chunks)
+const CHUNK_SIZE = 12;
+const INV_CHUNK_SIZE = 1 / CHUNK_SIZE;
+const CHUNK_NX = Math.ceil((GRID_MAX_X - GRID_MIN_X) / CHUNK_SIZE); // 19
+const CHUNK_NZ = Math.ceil((GRID_MAX_Z - GRID_MIN_Z) / CHUNK_SIZE); // 13
+const CHUNK_COUNT = CHUNK_NX * CHUNK_NZ; // 247
+
+// Internal haul road polylines matching TPST Bantar Gebang denah (kept clear of trash)
+const ROAD_POLYLINES: ReadonlyArray<{
+  pts: ReadonlyArray<readonly [number, number]>;
+  halfWidth: number;
+}> = [
+  {
+    pts: [
+      [-115, 10],
+      [-82, 8],
+      [-78, 6],
+    ],
+    halfWidth: 2.6,
+  },
+  {
+    pts: [
+      [-78, 6],
+      [-69, -2],
+      [-58, -14],
+    ],
+    halfWidth: 2.2,
+  },
+  {
+    pts: [
+      [-78, 6],
+      [-42, -4],
+      [-26, -12],
+      [2, 2],
+      [12, 16],
+    ],
+    halfWidth: 2.4,
+  },
+  {
+    pts: [
+      [12, 16],
+      [8, 52],
+      [44, 58],
+      [56, 26],
+      [44, 4],
+      [12, 16],
+    ],
+    halfWidth: 2.2,
+  },
+  {
+    pts: [
+      [44, 4],
+      [62, -16],
+      [66, -36],
+    ],
+    halfWidth: 2.2,
+  },
+  {
+    pts: [
+      [-78, 6],
+      [-74, 16],
+      [-71, 27],
+      [-68, 38],
+      [-63, 48],
+      [-53, 54],
+      [-41, 56],
+      [-26, 52],
+    ],
+    halfWidth: 2.3,
+  },
+];
 
 // Precomputed lookup tables for PHASE1_ACTIVE_WASTE
 const ITEM_ID_TO_TYPE_IDX: Readonly<Record<string, number>> = Object.fromEntries(
@@ -128,8 +278,7 @@ const TYPE_IS_SHARP = Uint8Array.from(PHASE1_ACTIVE_WASTE, (item) =>
 const PET_CLEAR_TYPE_IDX = ITEM_ID_TO_TYPE_IDX['plastic_pet_clear'] ?? 0;
 
 // Real Kumparan / UPST DLH 2025 Bantar Gebang composition weights:
-// ~45% Organic (veg 3.5 + bone 0.8), ~34% Plastic (dirty PET 1.6 + sachet 1.2 + clear PET 0.45),
-// ~8% Textile (0.8), ~5% Paper (0.5), ~8% Metal & Glass (0.25 each)
+// ~45% Organic, ~34% Plastic, ~8% Textile, ~5% Paper, ~8% Metal & Glass
 const PILE_SPAWN_WEIGHTS: ReadonlyArray<{ typeIdx: number; weight: number }> = [
   { typeIdx: ITEM_ID_TO_TYPE_IDX['organic_veg'] ?? 0, weight: 3.5 },
   { typeIdx: ITEM_ID_TO_TYPE_IDX['organic_bone'] ?? 0, weight: 0.8 },
@@ -145,124 +294,189 @@ const PILE_SPAWN_WEIGHTS: ReadonlyArray<{ typeIdx: number; weight: number }> = [
 
 const TOTAL_PILE_SPAWN_WEIGHT = PILE_SPAWN_WEIGHTS.reduce((sum, entry) => sum + entry.weight, 0);
 
+// Fast 256-entry lookup table for O(1) weighted type selection in 550K tight loop
+const TYPE_LUT = new Uint8Array(256);
+(() => {
+  let cursor = 0;
+  let acc = 0;
+  for (let i = 0; i < PILE_SPAWN_WEIGHTS.length; i++) {
+    acc += PILE_SPAWN_WEIGHTS[i].weight;
+    const end =
+      i === PILE_SPAWN_WEIGHTS.length - 1
+        ? 256
+        : Math.min(256, Math.round((acc / TOTAL_PILE_SPAWN_WEIGHT) * 256));
+    while (cursor < end) {
+      TYPE_LUT[cursor++] = PILE_SPAWN_WEIGHTS[i].typeIdx;
+    }
+  }
+})();
+
 const FACILITY_ZONES = Object.values(WORLD_ZONES);
 
 function clamp(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value;
 }
 
-function pickWeightedTypeIdx(rng: () => number): number {
-  let roll = rng() * TOTAL_PILE_SPAWN_WEIGHT;
-  for (let i = 0; i < PILE_SPAWN_WEIGHTS.length; i++) {
-    roll -= PILE_SPAWN_WEIGHTS[i].weight;
-    if (roll <= 0) {
-      return PILE_SPAWN_WEIGHTS[i].typeIdx;
+function pointToSegmentDistSq(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): number {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const abLenSq = abx * abx + abz * abz;
+  if (abLenSq <= 1e-8) {
+    const dx = px - ax;
+    const dz = pz - az;
+    return dx * dx + dz * dz;
+  }
+  let t = ((px - ax) * abx + (pz - az) * abz) / abLenSq;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  const cx = ax + t * abx;
+  const cz = az + t * abz;
+  const dx = px - cx;
+  const dz = pz - cz;
+  return dx * dx + dz * dz;
+}
+
+// Lazily built static 0.8m blocked mask (roads + facilities) shared across instances
+let cachedBlockedMask: Uint8Array | null = null;
+
+function getBlockedHeightfieldMask(): Uint8Array {
+  if (cachedBlockedMask) return cachedBlockedMask;
+  const mask = new Uint8Array(HF_NX * HF_NZ);
+
+  // 1. Mark facility pads
+  for (let f = 0; f < FACILITY_ZONES.length; f++) {
+    const pad = FACILITY_ZONES[f];
+    const r = pad.radius + 1.0;
+    const rSq = r * r;
+    const minCx = clamp(Math.floor((pad.x - r - GRID_MIN_X) * HF_INV_CELL_SIZE), 0, HF_NX - 1);
+    const maxCx = clamp(Math.floor((pad.x + r - GRID_MIN_X) * HF_INV_CELL_SIZE), 0, HF_NX - 1);
+    const minCz = clamp(Math.floor((pad.z - r - GRID_MIN_Z) * HF_INV_CELL_SIZE), 0, HF_NZ - 1);
+    const maxCz = clamp(Math.floor((pad.z + r - GRID_MIN_Z) * HF_INV_CELL_SIZE), 0, HF_NZ - 1);
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      const wz = GRID_MIN_Z + (cz + 0.5) * HF_CELL_SIZE;
+      const dz = wz - pad.z;
+      const dzSq = dz * dz;
+      const row = cz * HF_NX;
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const wx = GRID_MIN_X + (cx + 0.5) * HF_CELL_SIZE;
+        const dx = wx - pad.x;
+        if (dx * dx + dzSq <= rSq) {
+          mask[row + cx] = 1;
+        }
+      }
     }
   }
-  return PILE_SPAWN_WEIGHTS[0].typeIdx;
-}
 
-/**
- * Analytical mountain peak envelope inside a single TPST Bantar Gebang zone.
- * Produces an organic terraced conical peak (plus a front accessible shoulder on ZONA 1
- * facing player spawn (-64, -10)) scaled cleanly to the zone's target particle budget.
- */
-function zonePeakHeight(
-  zone: LandfillZoneDef,
-  x: number,
-  z: number,
-  coreRx: number,
-  coreRz: number,
-  effectivePeakH: number,
-): number {
-  // Primary peak centered in the zone
-  const nx = (x - zone.cx) / coreRx;
-  const nz = (z - zone.cz) / coreRz;
-  const rMain = Math.sqrt(nx * nx + nz * nz);
-  let h = effectivePeakH * (1 - rMain);
-
-  // Secondary shoulder lobe for natural asymmetric Bantar Gebang ridgeline
-  const sx = (x - (zone.cx + coreRx * 0.38)) / (coreRx * 0.72);
-  const sz = (z - (zone.cz - coreRz * 0.25)) / (coreRz * 0.72);
-  const hShoulder = effectivePeakH * 0.72 * (1 - Math.sqrt(sx * sx + sz * sz));
-  if (hShoulder > h) h = hShoulder;
-
-  // ZONA 1 gets a generous front toe/slope extending south toward z ≈ -14.5 (facing spawn (-64, -10))
-  if (zone.id === 'zona_1') {
-    const fx = (x - -58) / 8.5;
-    const fz = (z - -20.5) / 6.5;
-    const hFront = effectivePeakH * 0.48 * (1 - Math.sqrt(fx * fx + fz * fz));
-    if (hFront > h) h = hFront;
+  // 2. Mark haul road polylines
+  for (let rIdx = 0; rIdx < ROAD_POLYLINES.length; rIdx++) {
+    const road = ROAD_POLYLINES[rIdx];
+    const r = road.halfWidth + 0.6;
+    const rSq = r * r;
+    for (let s = 0; s < road.pts.length - 1; s++) {
+      const [ax, az] = road.pts[s];
+      const [bx, bz] = road.pts[s + 1];
+      const minX = Math.min(ax, bx) - r;
+      const maxX = Math.max(ax, bx) + r;
+      const minZ = Math.min(az, bz) - r;
+      const maxZ = Math.max(az, bz) + r;
+      const minCx = clamp(Math.floor((minX - GRID_MIN_X) * HF_INV_CELL_SIZE), 0, HF_NX - 1);
+      const maxCx = clamp(Math.floor((maxX - GRID_MIN_X) * HF_INV_CELL_SIZE), 0, HF_NX - 1);
+      const minCz = clamp(Math.floor((minZ - GRID_MIN_Z) * HF_INV_CELL_SIZE), 0, HF_NZ - 1);
+      const maxCz = clamp(Math.floor((maxZ - GRID_MIN_Z) * HF_INV_CELL_SIZE), 0, HF_NZ - 1);
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const wz = GRID_MIN_Z + (cz + 0.5) * HF_CELL_SIZE;
+        const row = cz * HF_NX;
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          if (mask[row + cx] === 1) continue;
+          const wx = GRID_MIN_X + (cx + 0.5) * HF_CELL_SIZE;
+          if (pointToSegmentDistSq(wx, wz, ax, az, bx, bz) <= rSq) {
+            mask[row + cx] = 1;
+          }
+        }
+      }
+    }
   }
 
-  if (h <= 0.35) return 0;
+  cachedBlockedMask = mask;
+  return mask;
+}
 
-  // Clip strictly to the zone's real elliptic boundary
-  const zNx = (x - zone.cx) / zone.rx;
-  const zNz = (z - zone.cz) / zone.rz;
-  const zR2 = zNx * zNx + zNz * zNz;
-  if (zR2 > 0.98) return 0;
-
-  const edgeSoft = clamp((0.98 - zR2) * 3.0, 0, 1);
-  h *= edgeSoft;
-  if (h <= 0.3) return 0;
-
-  // Subtle organic ridgeline undulation
-  h += 0.14 * Math.sin(x * 0.32 + 0.7) * Math.cos(z * 0.34 - 0.4);
-  return clamp(h, 0, zone.peakH);
+function pickWeightedTypeIdx(rng: () => number): number {
+  return TYPE_LUT[(rng() * 256) | 0];
 }
 
 /**
- * Uncapped, growable Struct-of-Arrays (SoA) physical trash pile store.
+ * Uncapped, growable Struct-of-Arrays (SoA) physical trash pile store scaled to 550,000+ objects.
  * 100% pure TypeScript with zero DOM/Three.js/React/Supabase imports.
- * Uses an intrusive 3D spatial hash linked list + active awake list for O(1) idle cost.
+ *
+ * Architecture:
+ * - Compact SoA TypedArrays (< 35MB at 550,000 capacity) with compact awake-body sidecar pool
+ * - Heightfield-driven 5-zone mountain population (< 150ms for 550,000 objects, 0 floating)
+ * - Surface/core occlusion culling (`occluded: Uint8Array`) with layer-by-layer excavation
+ * - 12m × 12m spatial partitioning (`PileChunk[]`) for frustum/distance culling
+ * - 1.6m fine 3D spatial hash grid for exposed surface collision & O(1) pickup queries
+ * - Distance-culled Verlet physics with strict Zero-Spin guarantee
  */
 export class PhysicalPileStore {
   public capacity: number;
   public count = 0;
 
-  // Dynamic growable SoA TypedArrays (zero hard cap)
+  // Dynamic growable SoA TypedArrays (53 bytes/particle -> ~29.2MB at 550,000)
   public x: Float32Array;
   public y: Float32Array;
   public z: Float32Array;
-  public prevX: Float32Array;
-  public prevY: Float32Array;
-  public prevZ: Float32Array;
   public rotX: Float32Array;
   public rotY: Float32Array;
   public rotZ: Float32Array;
-  public scale: Float32Array;
   public sizeMult: Float32Array;
-  public weightKg: Float32Array;
+  /** Aliases sizeMult to avoid duplicate 2.2MB allocation when scale === sizeMult. */
+  public scale: Float32Array;
   public radius: Float32Array;
   public typeIdx: Uint8Array;
   public variantIdx: Uint8Array;
   public alive: Uint8Array;
   public asleep: Uint8Array;
-  public sleepTimer: Float32Array;
+  /** 1 = buried inside mountain core (hidden from renderer & fine grid), 0 = exposed surface shell. */
+  public occluded: Uint8Array;
 
-  // UID tracking & slot reuse
+  // UID tracking & slot reuse (populated for exposed surface objects, lazily assigned on un-occlusion)
   public uidList: string[];
   public uidToIndex: Map<string, number> = new Map();
   public freeIndices: number[] = [];
 
-  // Live O(1) counters
+  // Live O(1) counters & version tracking
   public aliveCount = 0;
+  public surfaceCount = 0;
   public totalWeightKg = 0;
   public dirtyTypeMask = 0;
+  public version = 0;
 
-  // Active awake list & net-frame-velocity / force-sleep trackers
+  // Active awake list & compact awake-body sidecar pool (0 overhead for 550K sleeping particles)
   public awakeIndices: number[] = [];
-  private isInAwakeList: Uint8Array;
-  private frameStartX: Float32Array;
-  private frameStartY: Float32Array;
-  private frameStartZ: Float32Array;
-  private awakeAge: Float32Array;
+  private awakeCap = 4096;
+  private awakeCount = 0;
+  private awakeFreeSlots: number[] = [];
+  private awakeSlotByParticle: Map<number, number> = new Map();
+  private awakePrevX: Float32Array;
+  private awakePrevY: Float32Array;
+  private awakePrevZ: Float32Array;
+  private awakeFrameStartX: Float32Array;
+  private awakeFrameStartY: Float32Array;
+  private awakeFrameStartZ: Float32Array;
+  private awakeSleepTimer: Float32Array;
+  private awakeAgePool: Float32Array;
 
   // Streaming truck dump state (defaulting to ZONA 1 front slope)
   public pendingDumpKg = 0;
   public dumpX = -58;
-  public dumpZ = -14;
+  public dumpZ = -15;
   public dumpRateKgPerSec: number;
 
   // Tuning parameters
@@ -277,7 +491,7 @@ export class PhysicalPileStore {
   private readonly sizeScaleMax: number;
   private readonly rng: () => number;
 
-  // Intrusive 3D spatial hash grid (zero allocations during physics & queries)
+  // Intrusive 3D spatial hash grid (exposed surface particles only)
   private readonly gridNx: number;
   private readonly gridNy: number;
   private readonly gridNz: number;
@@ -285,6 +499,13 @@ export class PhysicalPileStore {
   private particleCell: Int32Array;
   private cellPrev: Int32Array;
   private cellNext: Int32Array;
+
+  // 12m × 12m spatial partitioning chunks (all alive particles via chunkHead/chunkNext)
+  private readonly chunks: PileChunk[];
+  private readonly chunkDirty: Uint8Array;
+  private dirtyChunkCount = 0;
+  private readonly chunkHead: Int32Array;
+  private chunkNext: Int32Array;
 
   private uidCounter = 1;
 
@@ -316,29 +537,31 @@ export class PhysicalPileStore {
     this.x = new Float32Array(this.capacity);
     this.y = new Float32Array(this.capacity);
     this.z = new Float32Array(this.capacity);
-    this.prevX = new Float32Array(this.capacity);
-    this.prevY = new Float32Array(this.capacity);
-    this.prevZ = new Float32Array(this.capacity);
     this.rotX = new Float32Array(this.capacity);
     this.rotY = new Float32Array(this.capacity);
     this.rotZ = new Float32Array(this.capacity);
-    this.scale = new Float32Array(this.capacity);
     this.sizeMult = new Float32Array(this.capacity);
-    this.weightKg = new Float32Array(this.capacity);
+    this.scale = this.sizeMult;
     this.radius = new Float32Array(this.capacity);
     this.typeIdx = new Uint8Array(this.capacity);
     this.variantIdx = new Uint8Array(this.capacity);
     this.alive = new Uint8Array(this.capacity);
     this.asleep = new Uint8Array(this.capacity);
-    this.sleepTimer = new Float32Array(this.capacity);
-    this.isInAwakeList = new Uint8Array(this.capacity);
-    this.frameStartX = new Float32Array(this.capacity);
-    this.frameStartY = new Float32Array(this.capacity);
-    this.frameStartZ = new Float32Array(this.capacity);
-    this.awakeAge = new Float32Array(this.capacity);
+    this.occluded = new Uint8Array(this.capacity);
 
     this.uidList = new Array<string>(this.capacity).fill('');
 
+    // Compact awake physics sidecar pool
+    this.awakePrevX = new Float32Array(this.awakeCap);
+    this.awakePrevY = new Float32Array(this.awakeCap);
+    this.awakePrevZ = new Float32Array(this.awakeCap);
+    this.awakeFrameStartX = new Float32Array(this.awakeCap);
+    this.awakeFrameStartY = new Float32Array(this.awakeCap);
+    this.awakeFrameStartZ = new Float32Array(this.awakeCap);
+    this.awakeSleepTimer = new Float32Array(this.awakeCap);
+    this.awakeAgePool = new Float32Array(this.awakeCap);
+
+    // Fine 1.6m 3D spatial hash grid
     this.gridNx = Math.ceil((GRID_MAX_X - GRID_MIN_X) / this.cellSize);
     this.gridNy = Math.ceil((GRID_MAX_Y - GRID_MIN_Y) / this.cellSize);
     this.gridNz = Math.ceil((GRID_MAX_Z - GRID_MIN_Z) / this.cellSize);
@@ -347,6 +570,34 @@ export class PhysicalPileStore {
     this.particleCell = new Int32Array(this.capacity).fill(-1);
     this.cellPrev = new Int32Array(this.capacity).fill(-1);
     this.cellNext = new Int32Array(this.capacity).fill(-1);
+
+    // 12m × 12m world chunks
+    this.chunkHead = new Int32Array(CHUNK_COUNT).fill(-1);
+    this.chunkNext = new Int32Array(this.capacity).fill(-1);
+    this.chunkDirty = new Uint8Array(CHUNK_COUNT);
+    this.chunks = new Array<PileChunk>(CHUNK_COUNT);
+    for (let cz = 0; cz < CHUNK_NZ; cz++) {
+      const minZ = GRID_MIN_Z + cz * CHUNK_SIZE;
+      const maxZ = Math.min(GRID_MAX_Z, minZ + CHUNK_SIZE);
+      for (let cx = 0; cx < CHUNK_NX; cx++) {
+        const minX = GRID_MIN_X + cx * CHUNK_SIZE;
+        const maxX = Math.min(GRID_MAX_X, minX + CHUNK_SIZE);
+        const id = cz * CHUNK_NX + cx;
+        this.chunks[id] = {
+          id,
+          minX,
+          minY: 0,
+          minZ,
+          maxX,
+          maxY: 0,
+          maxZ,
+          centerX: (minX + maxX) * 0.5,
+          centerZ: (minZ + maxZ) * 0.5,
+          surfaceIndices: new Int32Array(0),
+          surfaceCount: 0,
+        };
+      }
+    }
   }
 
   public clearDirtyMask(): void {
@@ -359,6 +610,37 @@ export class PhysicalPileStore {
 
   public getItemDefByTypeIdx(tIdx: number): WasteItemDef | undefined {
     return PHASE1_ACTIVE_WASTE[tIdx];
+  }
+
+  public getObjectWeightKg(idx: number): number {
+    return TYPE_WEIGHT_KG[this.typeIdx[idx]] * this.sizeMult[idx];
+  }
+
+  public getTypedArrayByteLength(): number {
+    return (
+      this.x.byteLength +
+      this.y.byteLength +
+      this.z.byteLength +
+      this.rotX.byteLength +
+      this.rotY.byteLength +
+      this.rotZ.byteLength +
+      this.sizeMult.byteLength +
+      this.radius.byteLength +
+      this.typeIdx.byteLength +
+      this.variantIdx.byteLength +
+      this.alive.byteLength +
+      this.asleep.byteLength +
+      this.occluded.byteLength +
+      this.particleCell.byteLength +
+      this.cellPrev.byteLength +
+      this.cellNext.byteLength +
+      this.chunkNext.byteLength +
+      this.gridHead.byteLength +
+      this.chunkHead.byteLength +
+      this.chunkDirty.byteLength +
+      this.awakePrevX.byteLength * 8 +
+      this.chunks.reduce((sum, c) => sum + c.surfaceIndices.byteLength, 0)
+    );
   }
 
   public getIndexByUid(uid: string): number {
@@ -379,11 +661,83 @@ export class PhysicalPileStore {
     };
   }
 
+  public getChunks(): readonly PileChunk[] {
+    return this.chunks;
+  }
+
+  /**
+   * Rebuilds ONLY dirty 12m × 12m chunks so steady-state frame cost is 0.
+   */
+  public rebuildDirtyChunks(): void {
+    if (this.dirtyChunkCount === 0) return;
+
+    const aliveArr = this.alive;
+    const occArr = this.occluded;
+    const yArr = this.y;
+    const radArr = this.radius;
+    const chunkNextArr = this.chunkNext;
+
+    for (let cid = 0; cid < CHUNK_COUNT; cid++) {
+      if (this.chunkDirty[cid] === 0) continue;
+      this.chunkDirty[cid] = 0;
+
+      const chunk = this.chunks[cid];
+      // First count exposed surface objects in this chunk
+      let sCount = 0;
+      let minY = Infinity;
+      let maxY = 0;
+
+      let i = this.chunkHead[cid];
+      while (i !== -1) {
+        if (aliveArr[i] === 1 && occArr[i] === 0) {
+          sCount++;
+          const r = radArr[i];
+          const lo = yArr[i] - r * VERTICAL_SQUASH;
+          const hi = yArr[i] + r * VERTICAL_SQUASH;
+          if (lo < minY) minY = lo;
+          if (hi > maxY) maxY = hi;
+        }
+        i = chunkNextArr[i];
+      }
+
+      if (sCount === 0) {
+        chunk.surfaceCount = 0;
+        chunk.minY = 0;
+        chunk.maxY = 0;
+        continue;
+      }
+
+      if (chunk.surfaceIndices.length < sCount) {
+        chunk.surfaceIndices = new Int32Array(Math.max(sCount, chunk.surfaceIndices.length * 2));
+      }
+
+      let w = 0;
+      i = this.chunkHead[cid];
+      while (i !== -1) {
+        if (aliveArr[i] === 1 && occArr[i] === 0) {
+          chunk.surfaceIndices[w++] = i;
+        }
+        i = chunkNextArr[i];
+      }
+
+      chunk.surfaceCount = w;
+      chunk.minY = minY < 0 ? 0 : minY;
+      chunk.maxY = maxY;
+    }
+
+    this.dirtyChunkCount = 0;
+    this.version++;
+  }
+
   /**
    * Doubles SoA capacity cleanly with zero hard cap (16384 -> 32768 -> 65536 -> ...).
    */
   public grow(): void {
-    const nextCap = this.capacity * 2;
+    this.resizeCapacity(this.capacity * 2);
+  }
+
+  private resizeCapacity(nextCap: number): void {
+    if (nextCap <= this.capacity) return;
 
     const growFloat = (src: Float32Array): Float32Array => {
       const dst = new Float32Array(nextCap);
@@ -406,30 +760,22 @@ export class PhysicalPileStore {
     this.x = growFloat(this.x);
     this.y = growFloat(this.y);
     this.z = growFloat(this.z);
-    this.prevX = growFloat(this.prevX);
-    this.prevY = growFloat(this.prevY);
-    this.prevZ = growFloat(this.prevZ);
     this.rotX = growFloat(this.rotX);
     this.rotY = growFloat(this.rotY);
     this.rotZ = growFloat(this.rotZ);
-    this.scale = growFloat(this.scale);
     this.sizeMult = growFloat(this.sizeMult);
-    this.weightKg = growFloat(this.weightKg);
+    this.scale = this.sizeMult;
     this.radius = growFloat(this.radius);
     this.typeIdx = growUint8(this.typeIdx);
     this.variantIdx = growUint8(this.variantIdx);
     this.alive = growUint8(this.alive);
     this.asleep = growUint8(this.asleep);
-    this.sleepTimer = growFloat(this.sleepTimer);
-    this.isInAwakeList = growUint8(this.isInAwakeList);
-    this.frameStartX = growFloat(this.frameStartX);
-    this.frameStartY = growFloat(this.frameStartY);
-    this.frameStartZ = growFloat(this.frameStartZ);
-    this.awakeAge = growFloat(this.awakeAge);
+    this.occluded = growUint8(this.occluded);
 
     this.particleCell = growInt32(this.particleCell);
     this.cellPrev = growInt32(this.cellPrev);
     this.cellNext = growInt32(this.cellNext);
+    this.chunkNext = growInt32(this.chunkNext);
 
     const oldLen = this.uidList.length;
     this.uidList.length = nextCap;
@@ -438,6 +784,79 @@ export class PhysicalPileStore {
     }
 
     this.capacity = nextCap;
+  }
+
+  private growAwakePool(): void {
+    const nextCap = this.awakeCap * 2;
+    const growF = (src: Float32Array): Float32Array => {
+      const dst = new Float32Array(nextCap);
+      dst.set(src);
+      return dst;
+    };
+    this.awakePrevX = growF(this.awakePrevX);
+    this.awakePrevY = growF(this.awakePrevY);
+    this.awakePrevZ = growF(this.awakePrevZ);
+    this.awakeFrameStartX = growF(this.awakeFrameStartX);
+    this.awakeFrameStartY = growF(this.awakeFrameStartY);
+    this.awakeFrameStartZ = growF(this.awakeFrameStartZ);
+    this.awakeSleepTimer = growF(this.awakeSleepTimer);
+    this.awakeAgePool = growF(this.awakeAgePool);
+    this.awakeCap = nextCap;
+  }
+
+  private allocAwakeSlot(idx: number, vx = 0, vy = 0, vz = 0): number {
+    const existing = this.awakeSlotByParticle.get(idx);
+    if (existing !== undefined) {
+      this.awakeSleepTimer[existing] = 0;
+      this.awakeAgePool[existing] = 0;
+      return existing;
+    }
+
+    let slot: number;
+    if (this.awakeFreeSlots.length > 0) {
+      slot = this.awakeFreeSlots.pop()!;
+    } else {
+      if (this.awakeCount >= this.awakeCap) {
+        this.growAwakePool();
+      }
+      slot = this.awakeCount++;
+    }
+
+    const subDt = 1 / (60 * this.verletSubsteps);
+    const px = this.x[idx];
+    const py = this.y[idx];
+    const pz = this.z[idx];
+
+    this.awakePrevX[slot] = px - vx * subDt;
+    this.awakePrevY[slot] = py - vy * subDt;
+    this.awakePrevZ[slot] = pz - vz * subDt;
+    this.awakeFrameStartX[slot] = px;
+    this.awakeFrameStartY[slot] = py;
+    this.awakeFrameStartZ[slot] = pz;
+    this.awakeSleepTimer[slot] = 0;
+    this.awakeAgePool[slot] = 0;
+    this.awakeSlotByParticle.set(idx, slot);
+    return slot;
+  }
+
+  private freeAwakeSlot(idx: number): void {
+    const slot = this.awakeSlotByParticle.get(idx);
+    if (slot === undefined) return;
+    this.awakeSlotByParticle.delete(idx);
+    this.awakeFreeSlots.push(slot);
+  }
+
+  /**
+   * Wakes a single alive particle and registers it in the active awake list & pool.
+   */
+  public wakeIndex(idx: number, vx = 0, vy = 0, vz = 0): void {
+    if (idx < 0 || idx >= this.count || this.alive[idx] === 0) return;
+    this.asleep[idx] = 0;
+    const alreadyAwake = this.awakeSlotByParticle.has(idx);
+    this.allocAwakeSlot(idx, vx, vy, vz);
+    if (!alreadyAwake) {
+      this.awakeIndices.push(idx);
+    }
   }
 
   /**
@@ -477,612 +896,363 @@ export class PhysicalPileStore {
     const typeBaseR = TYPE_RADIUS[tIdx] ?? this.baseParticleRadius;
     const radiusVal =
       opts.radius ?? clamp(typeBaseR * Math.pow(sizeMultVal, 0.48), 0.22, MAX_PARTICLE_RADIUS);
-    const objectWeightKg = TYPE_WEIGHT_KG[tIdx] * sizeMultVal;
+    const objectWeightKg = TYPE_WEIGHT_KG[tIdx] * scaleVal;
     const rotXVal = opts.rotX ?? (this.rng() - 0.5) * Math.PI * 1.25;
     const rotYVal = opts.rotY ?? this.rng() * Math.PI * 2;
     const rotZVal = opts.rotZ ?? (this.rng() - 0.5) * Math.PI * 1.25;
     const isAsleep = opts.asleep ?? false;
-    const subDt = 1 / (60 * this.verletSubsteps);
-    const vx = opts.vx ?? 0;
-    const vy = opts.vy ?? 0;
-    const vz = opts.vz ?? 0;
+    const isOccluded = opts.occluded ?? false;
 
     this.x[idx] = px;
     this.y[idx] = py;
     this.z[idx] = pz;
-    this.prevX[idx] = isAsleep ? px : px - vx * subDt;
-    this.prevY[idx] = isAsleep ? py : py - vy * subDt;
-    this.prevZ[idx] = isAsleep ? pz : pz - vz * subDt;
     this.rotX[idx] = rotXVal;
     this.rotY[idx] = rotYVal;
     this.rotZ[idx] = rotZVal;
-    this.scale[idx] = scaleVal;
-    this.sizeMult[idx] = sizeMultVal;
-    this.weightKg[idx] = objectWeightKg;
+    this.sizeMult[idx] = scaleVal;
     this.radius[idx] = radiusVal;
     this.typeIdx[idx] = tIdx;
     this.variantIdx[idx] = variantVal;
     this.alive[idx] = 1;
     this.asleep[idx] = isAsleep ? 1 : 0;
-    this.sleepTimer[idx] = 0;
-    this.awakeAge[idx] = 0;
-    this.frameStartX[idx] = px;
-    this.frameStartY[idx] = py;
-    this.frameStartZ[idx] = pz;
+    this.occluded[idx] = isOccluded ? 1 : 0;
 
-    const uid = opts.uid ?? `pile_${this.uidCounter++}`;
-    this.uidList[idx] = uid;
-    this.uidToIndex.set(uid, idx);
+    // Add to 12m × 12m chunk list
+    const cid = this.worldToChunk(px, pz);
+    this.chunkInsert(idx, cid);
 
-    this.gridInsert(idx);
+    if (!isOccluded) {
+      const uid = opts.uid ?? `pile_${this.uidCounter++}`;
+      this.uidList[idx] = uid;
+      this.uidToIndex.set(uid, idx);
+      this.gridInsert(idx);
+      this.surfaceCount += 1;
+      this.markChunkDirty(cid);
+    } else {
+      this.uidList[idx] = '';
+    }
 
-    if (!isAsleep && this.isInAwakeList[idx] === 0) {
-      this.isInAwakeList[idx] = 1;
-      this.awakeIndices.push(idx);
+    if (!isAsleep) {
+      this.wakeIndex(idx, opts.vx ?? 0, opts.vy ?? 0, opts.vz ?? 0);
     }
 
     this.aliveCount += 1;
     this.totalWeightKg += objectWeightKg;
     this.dirtyTypeMask |= 1 << tIdx;
+    this.version++;
 
     return idx;
   }
 
   /**
-   * Populates ALL 5 towering TPST Bantar Gebang trash mountains (ZONA 1–5) at hectare scale,
-   * made 100% of real individual pickable objects using bottom-up 3D hexagonal close-packed (HCP)
-   * layered cones/ridges. Zero initial overlap, ZERO floating particles, pre-settled (asleep = 1)
-   * for 0 ms/frame idle cost.
+   * Resets the store cleanly before bulk repopulation (e.g. RESET_SAVE).
    */
-  public populateInitialMountain(targetCount = 6000, rng: () => number = this.rng): void {
-    if (targetCount <= 0) return;
-
-    const dx = 1.02;
-    const dz = 0.88; // dx * sqrt(3)/2 for hexagonal close-packing
-    const dy = 0.46; // vertical layer step tuned for ellipsoidal vertical stacking (0.62 squash)
-    const baseR = 0.22;
-    const jitter = 0.04;
-
-    // Allocate exact per-zone counts summing to targetCount according to FIVE_ZONES shares
-    const zoneTargets = FIVE_ZONES.map((z) => Math.floor(targetCount * z.share));
-    const assigned = zoneTargets.reduce((sum, n) => sum + n, 0);
-    zoneTargets[0] += targetCount - assigned;
-
-    for (let zDefIdx = 0; zDefIdx < FIVE_ZONES.length; zDefIdx++) {
-      const zone = FIVE_ZONES[zDefIdx];
-      const zoneTarget = zoneTargets[zDefIdx];
-      if (zoneTarget <= 0) continue;
-
-      const effectivePeakH = clamp(
-        3.6 + Math.pow(zoneTarget, 0.36) * 0.24,
-        3.0,
-        Math.min(zone.peakH, 9.2),
-      );
-      const aspect = zone.rx / zone.rz;
-      // Scale HCP core ellipse so site count closely matches zoneTarget for dense, tall mountains
-      const coreArea = (0.38 * zoneTarget) / effectivePeakH;
-      const coreRz = clamp(Math.sqrt(coreArea / aspect), 2.4, zone.rz - 0.8);
-      const coreRx = clamp(coreRz * aspect, 2.4, zone.rx - 0.8);
-      const maxLayers = Math.ceil(effectivePeakH / dy) + 1;
-
-      const minX = Math.max(LANDFILL_MIN_X + 0.5, zone.cx - zone.rx);
-      const maxX = Math.min(LANDFILL_MAX_X - 0.5, zone.cx + zone.rx);
-      const minZ = Math.max(LANDFILL_MIN_Z + 0.5, zone.cz - zone.rz);
-      const maxZ = Math.min(LANDFILL_MAX_Z - 0.5, zone.cz + zone.rz);
-
-      const sites: Array<{ x: number; y: number; z: number; layer: number }> = [];
-
-      for (let layer = 0; layer < maxLayers; layer++) {
-        const layerY = baseR + layer * dy;
-        const layerOffsetX = (layer & 1) === 1 ? dx * 0.5 : 0;
-        const layerOffsetZ = (layer & 1) === 1 ? dz / 3 : 0;
-
-        let rowIdx = 0;
-        for (let gz = maxZ - 0.4; gz >= minZ + 0.4; gz -= dz) {
-          const pzBase = gz - layerOffsetZ;
-          if (pzBase < minZ + 0.35 || pzBase > maxZ - 0.2) {
-            rowIdx++;
-            continue;
-          }
-          const rowOffsetX = (rowIdx & 1) === 1 ? dx * 0.5 : 0;
-
-          for (let gx = minX + 0.4; gx <= maxX - 0.4; gx += dx) {
-            const pxBase = gx + rowOffsetX + layerOffsetX;
-            if (pxBase < minX + 0.35 || pxBase > maxX - 0.35) continue;
-
-            const peakH = zonePeakHeight(zone, pxBase, pzBase, coreRx, coreRz, effectivePeakH);
-            if (peakH < layerY) continue;
-
-            // Keep clear of facility pads
-            let insideFacility = false;
-            for (let fIdx = 0; fIdx < FACILITY_ZONES.length; fIdx++) {
-              const pad = FACILITY_ZONES[fIdx];
-              const fdx = pxBase - pad.x;
-              const fdz = pzBase - pad.z;
-              const padR = pad.radius + MAX_PARTICLE_RADIUS + 0.1;
-              if (fdx * fdx + fdz * fdz < padR * padR) {
-                insideFacility = true;
-                break;
-              }
-            }
-            if (insideFacility) continue;
-
-            sites.push({ x: pxBase, y: layerY, z: pzBase, layer });
-          }
-          rowIdx++;
-        }
-      }
-
-      const totalSites = sites.length;
-      const spawnLimit = Math.min(zoneTarget, totalSites);
-      let spawnedInZone = 0;
-
-      if (totalSites <= zoneTarget) {
-        for (let s = 0; s < totalSites; s++) {
-          this.spawnMountainSite(sites[s], zone, jitter, rng);
-          spawnedInZone++;
-        }
-      } else {
-        // Deterministic Bresenham selection preserves bottom-up order AND upper peak silhouette
-        let acc = 0;
-        for (let s = 0; s < totalSites && spawnedInZone < spawnLimit; s++) {
-          acc += spawnLimit;
-          if (acc >= totalSites) {
-            acc -= totalSites;
-            this.spawnMountainSite(sites[s], zone, jitter, rng);
-            spawnedInZone++;
-          }
-        }
-      }
-
-      // If zoneTarget exceeds the HCP envelope, distribute remaining objects across the zone's footprint
-      if (spawnedInZone < zoneTarget) {
-        const spanX = Math.max(1, maxX - minX - 0.8);
-        const spanZ = Math.max(1, maxZ - minZ - 0.8);
-        const hmCols = 16;
-        const hmRows = 16;
-        const colCounts = new Uint16Array(hmCols * hmRows);
-
-        let guard = 0;
-        while (spawnedInZone < zoneTarget && guard < zoneTarget * 10) {
-          guard++;
-          let bestX = zone.cx;
-          let bestZ = zone.cz;
-          let bestPeak = 0;
-          let bestScore = Infinity;
-          let bestCell = -1;
-
-          for (let c = 0; c < 4; c++) {
-            const px = minX + 0.4 + rng() * spanX;
-            const pz = minZ + 0.4 + rng() * spanZ;
-            const peakH = zonePeakHeight(zone, px, pz, coreRx, coreRz, effectivePeakH);
-            if (peakH <= 0.15) continue;
-
-            let insideFacility = false;
-            for (let fIdx = 0; fIdx < FACILITY_ZONES.length; fIdx++) {
-              const pad = FACILITY_ZONES[fIdx];
-              const fdx = px - pad.x;
-              const fdz = pz - pad.z;
-              const padR = pad.radius + MAX_PARTICLE_RADIUS + 0.1;
-              if (fdx * fdx + fdz * fdz < padR * padR) {
-                insideFacility = true;
-                break;
-              }
-            }
-            if (insideFacility) continue;
-
-            const hx = clamp(Math.floor(((px - minX) / (maxX - minX)) * hmCols), 0, hmCols - 1);
-            const hz = clamp(Math.floor(((pz - minZ) / (maxZ - minZ)) * hmRows), 0, hmRows - 1);
-            const cellIdx = hz * hmCols + hx;
-            const score = colCounts[cellIdx] - peakH * 1.1;
-            if (score < bestScore) {
-              bestScore = score;
-              bestX = px;
-              bestZ = pz;
-              bestPeak = peakH;
-              bestCell = cellIdx;
-            }
-          }
-
-          if (bestCell === -1) continue;
-          colCounts[bestCell]++;
-
-          this.spawnMountainSite(
-            {
-              x: bestX,
-              y: baseR + rng() * bestPeak,
-              z: bestZ,
-              layer: maxLayers,
-            },
-            zone,
-            jitter,
-            rng,
-          );
-          spawnedInZone++;
-        }
-      }
+  private resetForBulkPopulate(targetCount: number): void {
+    if (targetCount > this.capacity) {
+      this.resizeCapacity(targetCount);
     }
 
-    // Mathematically guarantee ZERO floating particles and tight ellipsoidal seating
-    this.groundAllParticlesBottomUp();
+    this.count = 0;
+    this.aliveCount = 0;
+    this.surfaceCount = 0;
+    this.totalWeightKg = 0;
+    this.freeIndices.length = 0;
+    this.uidToIndex.clear();
+    this.awakeIndices.length = 0;
+    this.awakeSlotByParticle.clear();
+    this.awakeFreeSlots.length = 0;
+    this.awakeCount = 0;
+    this.pendingDumpKg = 0;
 
-    // Run 12 quick real-gravity Verlet settling steps (dt = 1/60) on the top 25% highest
-    // particles so EVERY top object genuinely falls & seats itself tightly before sleeping.
-    const aliveSorted: number[] = [];
-    for (let i = 0; i < this.count; i++) {
-      if (this.alive[i] === 1) {
-        aliveSorted.push(i);
-      }
-    }
-    if (aliveSorted.length > 0) {
-      aliveSorted.sort((a, b) => this.y[a] - this.y[b]);
-      const startTop = Math.floor(aliveSorted.length * 0.75);
-      for (let k = startTop; k < aliveSorted.length; k++) {
-        const idx = aliveSorted[k];
-        this.asleep[idx] = 0;
-        this.sleepTimer[idx] = 0;
-        this.awakeAge[idx] = 0;
-        if (this.isInAwakeList[idx] === 0) {
-          this.isInAwakeList[idx] = 1;
-          this.awakeIndices.push(idx);
-        }
-      }
-
-      for (let s = 0; s < 12; s++) {
-        this.step(1 / 60);
-      }
-
-      // Put all remaining awake particles cleanly back to sleep for 0 ms/frame idle cost
-      for (let a = 0; a < this.awakeIndices.length; a++) {
-        const idx = this.awakeIndices[a];
-        if (this.alive[idx] === 1) {
-          this.asleep[idx] = 1;
-          this.sleepTimer[idx] = 0;
-          this.awakeAge[idx] = 0;
-          this.prevX[idx] = this.x[idx];
-          this.prevY[idx] = this.y[idx];
-          this.prevZ[idx] = this.z[idx];
-        }
-        this.isInAwakeList[idx] = 0;
-      }
-      this.awakeIndices.length = 0;
-
-      // Seat any top-25% particle that was still mid-fall at frame 12 so ZERO particles freeze in mid-air
-      const topParticles = aliveSorted.slice(startTop);
-      topParticles.sort((a, b) => this.y[a] - this.y[b]);
-      for (let k = 0; k < topParticles.length; k++) {
-        const idx = topParticles[k];
-        if (this.alive[idx] === 0) continue;
-        const ir = this.radius[idx];
-        const floorY = ir * FLOOR_Y_MULT;
-        if (this.y[idx] <= floorY + 0.02) continue;
-
-        const ix = this.x[idx];
-        const iz = this.z[idx];
-        const searchR = ir + MAX_PARTICLE_RADIUS + 0.05;
-        const minCx = this.worldToCellX(ix - searchR);
-        const maxCx = this.worldToCellX(ix + searchR);
-        const minCz = this.worldToCellZ(iz - searchR);
-        const maxCz = this.worldToCellZ(iz + searchR);
-
-        let highestUnderY = floorY;
-        let hasUnderSupport = false;
-        for (let cz = minCz; cz <= maxCz; cz++) {
-          for (let cx = minCx; cx <= maxCx; cx++) {
-            for (let cy = 0; cy < this.gridNy; cy++) {
-              let j = this.gridHead[this.cellIndex(cx, cy, cz)];
-              while (j !== -1) {
-                if (j !== idx && this.alive[j] === 1 && this.y[j] < this.y[idx]) {
-                  const dx = ix - this.x[j];
-                  const dz = iz - this.z[j];
-                  const horizDistSq = dx * dx + dz * dz;
-                  const sumR = (ir + this.radius[j]) * CONTACT_PACK;
-                  const strictMaxH = sumR * 0.74;
-                  if (horizDistSq <= strictMaxH * strictMaxH) {
-                    const contactY =
-                      this.y[j] + Math.sqrt(sumR * sumR - horizDistSq) * VERTICAL_SQUASH;
-                    if (contactY > highestUnderY) {
-                      highestUnderY = contactY;
-                    }
-                    const dy = this.y[idx] - this.y[j];
-                    if (dy <= sumR * 0.78) {
-                      hasUnderSupport = true;
-                    }
-                  }
-                }
-                j = this.cellNext[j];
-              }
-            }
-          }
-        }
-
-        if (!hasUnderSupport) {
-          this.y[idx] = highestUnderY;
-          this.prevY[idx] = highestUnderY;
-          this.gridUpdate(idx);
-        }
-      }
-
-      this.markAllDirty();
+    this.gridHead.fill(-1);
+    this.chunkHead.fill(-1);
+    this.chunkDirty.fill(0);
+    this.dirtyChunkCount = 0;
+    for (let c = 0; c < CHUNK_COUNT; c++) {
+      this.chunks[c].surfaceCount = 0;
+      this.chunks[c].minY = 0;
+      this.chunks[c].maxY = 0;
     }
   }
 
   /**
-   * Bottom-up deterministic ellipsoidal drop-and-roll grounding pass:
-   * Sorts all alive particles by ascending Y, clears & rebuilds the 3D spatial grid
-   * incrementally, and drops every particle onto either the ground floor (ir * 0.55)
-   * or genuine underneath support (horizDist <= 0.68 * sumR) using ellipsoidal vertical
-   * contact (VERTICAL_SQUASH = 0.62).
-   * If a particle only grazes a neighbor's side edge (overhang), it rolls outward downhill
-   * away from that neighbor (up to 6 attempts) until squarely supported or on the floor.
-   * Final resting height strictly considers only underneath neighbors (horizDist <= 0.72 * sumR).
+   * Populates ALL 5 towering TPST Bantar Gebang trash mountains (ZONA 1–5) using a fast
+   * deterministic 0.8m 2D heightfield across x ∈ [-112, 112], z ∈ [-74, 74].
+   *
+   * - Supports 550,000 real objects in < 150ms with < 35MB TypedArray footprint.
+   * - Every object is placed strictly ON TOP of its cell's current height (`y = cellH + radius * 0.62`),
+   *   guaranteeing ZERO floating objects.
+   * - Objects with `y < maxSurfaceY - 1.35` are marked `occluded[i] = 1` (buried mountain core).
+   * - Only exposed surface objects (`occluded[i] === 0`) are inserted into the 1.6m fine grid.
    */
-  public groundAllParticlesBottomUp(): void {
-    const aliveList: number[] = [];
-    for (let i = 0; i < this.count; i++) {
-      if (this.alive[i] === 1) {
-        aliveList.push(i);
-      }
-    }
-    if (aliveList.length === 0) return;
+  public populateInitialPile(
+    targetCount = DEFAULT_POPULATE_COUNT,
+    rng: () => number = this.rng,
+  ): void {
+    if (targetCount <= 0) return;
+
+    this.resetForBulkPopulate(targetCount);
+
+    const blocked = getBlockedHeightfieldMask();
+    const cellH = new Float32Array(HF_NX * HF_NZ);
+    const maxSurfaceY = new Float32Array(HF_NX * HF_NZ);
+
+    // Proportional per-zone allocation matching real hectare areas (18.3, 17.7, 25.4, 11.0, 9.5 Ha)
+    const zoneTargets = FIVE_ZONES.map((z) => Math.floor(targetCount * z.share));
+    let assigned = 0;
+    for (let z = 0; z < zoneTargets.length; z++) assigned += zoneTargets[z];
+    zoneTargets[0] += targetCount - assigned;
+
+    // Scale height increment & radial focus cleanly for both 550K (12-20m) and small test counts (4K-6K -> 4-9m)
+    const densityRatio = targetCount / DEFAULT_POPULATE_COUNT;
+    const radiusScale =
+      densityRatio >= 0.25 ? 1.0 : clamp(Math.pow(densityRatio / 0.25, 0.36), 0.38, 1.0);
+    const heightScale =
+      densityRatio >= 0.25 ? 1.0 : clamp(Math.pow(0.25 / Math.max(densityRatio, 0.004), 0.14), 1.0, 1.8);
+    // Base vertical increment per placed object tuned so 550,000 objects naturally build 12–20m mountains
+    const baseDh = 0.095 * heightScale;
+    const bleedDh = 0.013 * heightScale;
 
     const xArr = this.x;
     const yArr = this.y;
     const zArr = this.z;
-    const prevXArr = this.prevX;
-    const prevYArr = this.prevY;
-    const prevZArr = this.prevZ;
+    const rotXArr = this.rotX;
+    const rotYArr = this.rotY;
+    const rotZArr = this.rotZ;
+    const sizeMultArr = this.sizeMult;
     const radArr = this.radius;
+    const typeArr = this.typeIdx;
+    const varArr = this.variantIdx;
+    const aliveArr = this.alive;
     const asleepArr = this.asleep;
-    const sleepTimerArr = this.sleepTimer;
+    const occArr = this.occluded;
+    const pCellArr = this.particleCell;
+    const cPrevArr = this.cellPrev;
+    const cNextArr = this.cellNext;
 
-    aliveList.sort((a, b) => yArr[a] - yArr[b]);
+    const sizeMin = this.sizeScaleMin;
+    const sizeSpan = this.sizeScaleMax - sizeMin;
+    const varCount = this.variantCount;
+    const twoPi = Math.PI * 2;
+    const tiltSpan = Math.PI * 1.25;
 
-    // Clear 3D spatial grid & awake list
-    this.gridHead.fill(-1);
-    for (let i = 0; i < this.count; i++) {
-      this.particleCell[i] = -1;
-      this.cellPrev[i] = -1;
-      this.cellNext[i] = -1;
-    }
-    this.awakeIndices.length = 0;
-    this.isInAwakeList.fill(0);
+    let idx = 0;
+    let totalWeight = 0;
 
-    const MAX_ROLL_ATTEMPTS = 6;
+    // Pass 1: Place all targetCount objects strictly bottom-up on the 0.8m heightfield
+    for (let zIdx = 0; zIdx < FIVE_ZONES.length; zIdx++) {
+      const zone = FIVE_ZONES[zIdx];
+      const zCount = zoneTargets[zIdx];
+      if (zCount <= 0) continue;
 
-    for (let k = 0; k < aliveList.length; k++) {
-      const i = aliveList[k];
-      let ix = xArr[i];
-      let iz = zArr[i];
-      const ir = radArr[i];
-      const floorY = ir * FLOOR_Y_MULT;
+      const effRx = zone.rx * radiusScale;
+      const effRz = zone.rz * radiusScale;
+      const isZona1 = zone.id === 'zona_1';
+      // Terraced peak cap per zone (scales down slightly for tiny test counts)
+      const zoneMaxH =
+        densityRatio >= 0.25
+          ? zone.peakH
+          : clamp(zone.peakH * (0.45 + 0.55 * radiusScale), 6.0, zone.peakH);
 
-      for (let attempt = 0; attempt < MAX_ROLL_ATTEMPTS; attempt++) {
-        const searchR = ir + MAX_PARTICLE_RADIUS + 0.05;
-        const minCx = this.worldToCellX(ix - searchR);
-        const maxCx = this.worldToCellX(ix + searchR);
-        const minCz = this.worldToCellZ(iz - searchR);
-        const maxCz = this.worldToCellZ(iz + searchR);
+      for (let n = 0; n < zCount; n++) {
+        // Sample (px, pz) inside zone ellipse with natural asymmetric ridge + ZONA 1 front toe
+        let px = zone.cx;
+        let pz = zone.cz;
+        let hcx = 0;
+        let hcz = 0;
+        let hfIdx = 0;
 
-        let supportY = floorY;
-        let supportJ = -1;
-        let supportHorizDist = 0;
-        let supportSumR = 0;
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const lobeRoll = rng();
+          const angle = rng() * twoPi;
+          // Radial distribution biased toward center so slopes rise naturally into peaks
+          const u = rng();
+          const radFrac = Math.sqrt(u) * (0.35 + 0.65 * Math.sqrt(rng()));
 
-        for (let cz = minCz; cz <= maxCz; cz++) {
-          for (let cx = minCx; cx <= maxCx; cx++) {
-            for (let cy = 0; cy < this.gridNy; cy++) {
-              let j = this.gridHead[this.cellIndex(cx, cy, cz)];
-              while (j !== -1) {
-                const dx = ix - xArr[j];
-                const dz = iz - zArr[j];
-                const horizDistSq = dx * dx + dz * dz;
-                const sumR = (ir + radArr[j]) * CONTACT_PACK;
-                if (horizDistSq < sumR * sumR) {
-                  const contactY =
-                    yArr[j] + Math.sqrt(sumR * sumR - horizDistSq) * VERTICAL_SQUASH;
-                  if (contactY > supportY) {
-                    supportY = contactY;
-                    supportJ = j;
-                    supportHorizDist = Math.sqrt(horizDistSq);
-                    supportSumR = sumR;
-                  }
-                }
-                j = this.cellNext[j];
-              }
-            }
+          let candX: number;
+          let candZ: number;
+          if (isZona1 && lobeRoll < 0.12) {
+            // Generous accessible front toe on ZONA 1 facing player spawn (-62, -13.5)
+            candX = -58 + Math.cos(angle) * (8.2 * radiusScale) * radFrac;
+            candZ = -20.5 + Math.sin(angle) * (6.2 * radiusScale) * radFrac;
+          } else if (lobeRoll < 0.34) {
+            // Secondary shoulder ridge for natural asymmetric Bantar Gebang silhouette
+            candX = zone.cx + effRx * 0.32 + Math.cos(angle) * (effRx * 0.66) * radFrac;
+            candZ = zone.cz - effRz * 0.22 + Math.sin(angle) * (effRz * 0.66) * radFrac;
+          } else {
+            candX = zone.cx + Math.cos(angle) * effRx * radFrac;
+            candZ = zone.cz + Math.sin(angle) * effRz * radFrac;
+          }
+
+          candX = clamp(candX, LANDFILL_MIN_X + 0.5, LANDFILL_MAX_X - 0.5);
+          candZ = clamp(candZ, LANDFILL_MIN_Z + 0.5, LANDFILL_MAX_Z - 0.5);
+
+          const cx = clamp(((candX - GRID_MIN_X) * HF_INV_CELL_SIZE) | 0, 0, HF_NX - 1);
+          const cz = clamp(((candZ - GRID_MIN_Z) * HF_INV_CELL_SIZE) | 0, 0, HF_NZ - 1);
+          const ci = cz * HF_NX + cx;
+
+          if (blocked[ci] === 0) {
+            px = candX;
+            pz = candZ;
+            hcx = cx;
+            hcz = cz;
+            hfIdx = ci;
+            break;
+          }
+
+          if (attempt === 4) {
+            // Fallback to guaranteed unblocked zone center
+            px = zone.cx + (rng() - 0.5) * 1.2;
+            pz = zone.cz + (rng() - 0.5) * 1.2;
+            hcx = clamp(((px - GRID_MIN_X) * HF_INV_CELL_SIZE) | 0, 0, HF_NX - 1);
+            hcz = clamp(((pz - GRID_MIN_Z) * HF_INV_CELL_SIZE) | 0, 0, HF_NZ - 1);
+            hfIdx = hcz * HF_NX + hcx;
           }
         }
 
-        // Grounded on floor OR genuinely underneath support (horizDist <= 0.68 * sumR) -> stable!
-        if (supportJ === -1 || supportHorizDist <= supportSumR * 0.68) {
-          break;
-        }
+        // Front-edge clear PET bias on ZONA 1 so starter bare-hands gameplay always has PET within reach
+        const tIdx =
+          isZona1 && pz >= -24 && rng() < 0.3
+            ? PET_CLEAR_TYPE_IDX
+            : TYPE_LUT[(rng() * 256) | 0];
 
-        // Highest touching neighbor is a side-edge overhang -> roll outward downhill away from j
-        const rdx = ix - xArr[supportJ];
-        const rdz = iz - zArr[supportJ];
-        const inv = supportHorizDist > 1e-4 ? 1 / supportHorizDist : 1;
-        const push = supportSumR - supportHorizDist + 0.22;
-        const targetX = ix + rdx * inv * push;
-        const targetZ = iz + rdz * inv * push;
-        ix = clamp(targetX, LANDFILL_MIN_X + ir, LANDFILL_MAX_X - ir);
-        iz = clamp(targetZ, LANDFILL_MIN_Z + ir, LANDFILL_MAX_Z - ir);
-        // If clamped against a landfill boundary wall, slide tangentially along the wall
-        if (Math.abs(ix - targetX) > 1e-3 || Math.abs(iz - targetZ) > 1e-3) {
-          const sign = ((i + attempt) & 1) === 0 ? 1 : -1;
-          ix = clamp(ix - rdz * inv * 0.45 * sign, LANDFILL_MIN_X + ir, LANDFILL_MAX_X - ir);
-          iz = clamp(iz + rdx * inv * 0.45 * sign, LANDFILL_MIN_Z + ir, LANDFILL_MAX_Z - ir);
-        }
+        const uSize = rng();
+        // Fast approximation of uSize^2.2 via u*u*sqrt(u) (~u^2.5, keeps mega items >= 3.0 plentiful)
+        const sizeMultVal = sizeMin + uSize * uSize * Math.sqrt(uSize) * sizeSpan;
+        const typeBaseR = TYPE_RADIUS[tIdx];
+        const radiusVal = clamp(typeBaseR * Math.sqrt(sizeMultVal), 0.22, MAX_PARTICLE_RADIUS);
 
-        // Keep outside facility pads
-        for (let zIdx = 0; zIdx < FACILITY_ZONES.length; zIdx++) {
-          const zone = FACILITY_ZONES[zIdx];
-          const fdx = ix - zone.x;
-          const fdz = iz - zone.z;
-          const padR = zone.radius + ir + 0.1;
-          const fdSq = fdx * fdx + fdz * fdz;
-          if (fdSq < padR * padR) {
-            const fd = Math.sqrt(fdSq) || 0.01;
-            ix = zone.x + (fdx / fd) * padR;
-            iz = zone.z + (fdz / fd) * padR;
+        const curH = cellH[hfIdx];
+        // Strictly ON TOP of the cell's current height -> 0 floating objects!
+        const py = curH + radiusVal * VERTICAL_SQUASH;
+
+        // Increment cell height with gentle neighbor bleed + soft terrace cap
+        const rFactor = radiusVal * 3.125; // radiusVal / 0.32
+        const headroom = curH < zoneMaxH ? 1.0 - (curH / zoneMaxH) * 0.45 : 0.0;
+        const nextH = curH + baseDh * rFactor * headroom;
+        cellH[hfIdx] = nextH > zoneMaxH ? zoneMaxH : nextH;
+
+        const bleed = bleedDh * rFactor;
+        if (hcx > 0) {
+          const ni = hfIdx - 1;
+          if (blocked[ni] === 0 && cellH[ni] < zoneMaxH) {
+            const nh = cellH[ni] + bleed;
+            cellH[ni] = nh > zoneMaxH ? zoneMaxH : nh;
           }
         }
+        if (hcx + 1 < HF_NX) {
+          const ni = hfIdx + 1;
+          if (blocked[ni] === 0 && cellH[ni] < zoneMaxH) {
+            const nh = cellH[ni] + bleed;
+            cellH[ni] = nh > zoneMaxH ? zoneMaxH : nh;
+          }
+        }
+        if (hcz > 0) {
+          const ni = hfIdx - HF_NX;
+          if (blocked[ni] === 0 && cellH[ni] < zoneMaxH) {
+            const nh = cellH[ni] + bleed;
+            cellH[ni] = nh > zoneMaxH ? zoneMaxH : nh;
+          }
+        }
+        if (hcz + 1 < HF_NZ) {
+          const ni = hfIdx + HF_NX;
+          if (blocked[ni] === 0 && cellH[ni] < zoneMaxH) {
+            const nh = cellH[ni] + bleed;
+            cellH[ni] = nh > zoneMaxH ? zoneMaxH : nh;
+          }
+        }
+
+        if (py > maxSurfaceY[hfIdx]) {
+          maxSurfaceY[hfIdx] = py;
+        }
+
+        xArr[idx] = px;
+        yArr[idx] = py;
+        zArr[idx] = pz;
+        rotXArr[idx] = (rng() - 0.5) * tiltSpan;
+        rotYArr[idx] = rng() * twoPi;
+        rotZArr[idx] = (rng() - 0.5) * tiltSpan;
+        sizeMultArr[idx] = sizeMultVal;
+        radArr[idx] = radiusVal;
+        typeArr[idx] = tIdx;
+        varArr[idx] = ((rng() * varCount) | 0) % varCount;
+        aliveArr[idx] = 1;
+        asleepArr[idx] = 1;
+        occArr[idx] = 0;
+        pCellArr[idx] = -1;
+        cPrevArr[idx] = -1;
+        cNextArr[idx] = -1;
+
+        totalWeight += TYPE_WEIGHT_KG[tIdx] * sizeMultVal;
+        idx++;
       }
-
-      // Final placement: compute supportY strictly from underneath neighbors (horizDist <= sumR * 0.72)
-      let finalSupportY = floorY;
-      const searchR = ir + MAX_PARTICLE_RADIUS + 0.05;
-      const minCx = this.worldToCellX(ix - searchR);
-      const maxCx = this.worldToCellX(ix + searchR);
-      const minCz = this.worldToCellZ(iz - searchR);
-      const maxCz = this.worldToCellZ(iz + searchR);
-
-      for (let cz = minCz; cz <= maxCz; cz++) {
-        for (let cx = minCx; cx <= maxCx; cx++) {
-          for (let cy = 0; cy < this.gridNy; cy++) {
-            let j = this.gridHead[this.cellIndex(cx, cy, cz)];
-            while (j !== -1) {
-              const dx = ix - xArr[j];
-              const dz = iz - zArr[j];
-              const horizDistSq = dx * dx + dz * dz;
-              const sumR = (ir + radArr[j]) * CONTACT_PACK;
-              const strictMaxH = sumR * 0.72;
-              if (horizDistSq <= strictMaxH * strictMaxH) {
-                const contactY = yArr[j] + Math.sqrt(sumR * sumR - horizDistSq) * VERTICAL_SQUASH;
-                if (contactY > finalSupportY) {
-                  finalSupportY = contactY;
-                }
-              }
-              j = this.cellNext[j];
-            }
-          }
-        }
-      }
-
-      // Resolve any remaining horizontal side-neighbor penetration at finalSupportY without raising into a cantilever
-      let shiftedHoriz = false;
-      for (let cz = minCz; cz <= maxCz; cz++) {
-        for (let cx = minCx; cx <= maxCx; cx++) {
-          for (let cy = 0; cy < this.gridNy; cy++) {
-            let j = this.gridHead[this.cellIndex(cx, cy, cz)];
-            while (j !== -1) {
-              const dx = ix - xArr[j];
-              const dy = finalSupportY - yArr[j];
-              const dz = iz - zArr[j];
-              const sumR = (ir + radArr[j]) * CONTACT_PACK;
-              const sy = dy * INV_VERTICAL_SQUASH;
-              const ellipDistSq = dx * dx + sy * sy + dz * dz;
-              if (ellipDistSq < sumR * sumR * 0.64) {
-                const hDist = Math.hypot(dx, dz);
-                if (hDist > 1e-4) {
-                  const neededH = Math.sqrt(Math.max(0, sumR * sumR * 0.72 - sy * sy));
-                  if (neededH > hDist) {
-                    const scale = neededH / hDist;
-                    ix = clamp(xArr[j] + dx * scale, LANDFILL_MIN_X + ir, LANDFILL_MAX_X - ir);
-                    iz = clamp(zArr[j] + dz * scale, LANDFILL_MIN_Z + ir, LANDFILL_MAX_Z - ir);
-                    shiftedHoriz = true;
-                  }
-                }
-              }
-              j = this.cellNext[j];
-            }
-          }
-        }
-      }
-
-      // If horizontal separation shifted (ix, iz), recompute finalSupportY at the final position
-      // so the particle NEVER cantilevers past its underneath support
-      if (shiftedHoriz) {
-        finalSupportY = floorY;
-        const rMinCx = this.worldToCellX(ix - searchR);
-        const rMaxCx = this.worldToCellX(ix + searchR);
-        const rMinCz = this.worldToCellZ(iz - searchR);
-        const rMaxCz = this.worldToCellZ(iz + searchR);
-        for (let cz = rMinCz; cz <= rMaxCz; cz++) {
-          for (let cx = rMinCx; cx <= rMaxCx; cx++) {
-            for (let cy = 0; cy < this.gridNy; cy++) {
-              let j = this.gridHead[this.cellIndex(cx, cy, cz)];
-              while (j !== -1) {
-                const dx = ix - xArr[j];
-                const dz = iz - zArr[j];
-                const horizDistSq = dx * dx + dz * dz;
-                const sumR = (ir + radArr[j]) * CONTACT_PACK;
-                const strictMaxH = sumR * 0.72;
-                if (horizDistSq <= strictMaxH * strictMaxH) {
-                  const contactY =
-                    yArr[j] + Math.sqrt(sumR * sumR - horizDistSq) * VERTICAL_SQUASH;
-                  if (contactY > finalSupportY) {
-                    finalSupportY = contactY;
-                  }
-                }
-                j = this.cellNext[j];
-              }
-            }
-          }
-        }
-      }
-
-      xArr[i] = ix;
-      yArr[i] = finalSupportY;
-      zArr[i] = iz;
-      prevXArr[i] = ix;
-      prevYArr[i] = finalSupportY;
-      prevZArr[i] = iz;
-      asleepArr[i] = 1;
-      sleepTimerArr[i] = 0;
-      this.awakeAge[i] = 0;
-
-      this.gridInsert(i);
     }
 
+    this.count = idx;
+    this.aliveCount = idx;
+    this.totalWeightKg = totalWeight;
+
+    // Pass 2: Occlusion culling (y < maxSurfaceY - 1.35 -> occluded = 1),
+    // chunk assignment (all alive), and fine 1.6m spatial grid insertion (surface only!)
+    const chunkHeadArr = this.chunkHead;
+    const chunkNextArr = this.chunkNext;
+    const chunkDirtyArr = this.chunkDirty;
+    const uidListArr = this.uidList;
+    const uidMap = this.uidToIndex;
+    let surfaceCount = 0;
+
+    for (let i = 0; i < idx; i++) {
+      const px = xArr[i];
+      const py = yArr[i];
+      const pz = zArr[i];
+
+      const hcx = clamp(((px - GRID_MIN_X) * HF_INV_CELL_SIZE) | 0, 0, HF_NX - 1);
+      const hcz = clamp(((pz - GRID_MIN_Z) * HF_INV_CELL_SIZE) | 0, 0, HF_NZ - 1);
+      const cellTop = maxSurfaceY[hcz * HF_NX + hcx];
+
+      // Link into 12m × 12m chunk list
+      const ccx = clamp(((px - GRID_MIN_X) * INV_CHUNK_SIZE) | 0, 0, CHUNK_NX - 1);
+      const ccz = clamp(((pz - GRID_MIN_Z) * INV_CHUNK_SIZE) | 0, 0, CHUNK_NZ - 1);
+      const cid = ccz * CHUNK_NX + ccx;
+      chunkNextArr[i] = chunkHeadArr[cid];
+      chunkHeadArr[cid] = i;
+
+      if (py < cellTop - OCCLUSION_SHELL_DEPTH) {
+        occArr[i] = 1;
+        uidListArr[i] = '';
+      } else {
+        occArr[i] = 0;
+        surfaceCount++;
+        const uid = `pile_${this.uidCounter++}`;
+        uidListArr[i] = uid;
+        uidMap.set(uid, i);
+        this.gridInsert(i);
+        if (chunkDirtyArr[cid] === 0) {
+          chunkDirtyArr[cid] = 1;
+          this.dirtyChunkCount++;
+        }
+      }
+    }
+
+    this.surfaceCount = surfaceCount;
+    this.rebuildDirtyChunks();
     this.markAllDirty();
   }
 
-  private spawnMountainSite(
-    site: { x: number; y: number; z: number; layer: number },
-    zone: LandfillZoneDef,
-    jitter: number,
-    rng: () => number,
+  /**
+   * Backward-compatible alias for `populateInitialPile`.
+   */
+  public populateInitialMountain(
+    targetCount = DEFAULT_POPULATE_COUNT,
+    rng: () => number = this.rng,
   ): void {
-    // Generous front-edge clear PET bottles on ZONA 1 facing Main Entrance & player spawn (-64, -10)
-    const isFrontSlope = zone.id === 'zona_1' && site.z >= -24;
-    const tIdx =
-      isFrontSlope && rng() < 0.3 ? PET_CLEAR_TYPE_IDX : pickWeightedTypeIdx(rng);
-    const sizeMultVal =
-      this.sizeScaleMin + Math.pow(rng(), 2.2) * (this.sizeScaleMax - this.sizeScaleMin);
-    const variantVal = Math.floor(rng() * this.variantCount) % this.variantCount;
-    const typeBaseR = TYPE_RADIUS[tIdx] ?? this.baseParticleRadius;
-    const radiusVal = clamp(typeBaseR * Math.pow(sizeMultVal, 0.48), 0.22, MAX_PARTICLE_RADIUS);
-
-    const px = clamp(
-      site.x + (rng() - 0.5) * 2 * jitter,
-      LANDFILL_MIN_X + 0.4,
-      LANDFILL_MAX_X - 0.4,
-    );
-    const pz = clamp(
-      site.z + (rng() - 0.5) * 2 * jitter,
-      LANDFILL_MIN_Z + 0.4,
-      LANDFILL_MAX_Z - 0.3,
-    );
-    const py = Math.max(radiusVal * FLOOR_Y_MULT, site.y + (rng() - 0.5) * jitter * 0.5);
-
-    this.spawnObject(tIdx, px, py, pz, {
-      rotX: (rng() - 0.5) * Math.PI * 1.25,
-      rotY: rng() * Math.PI * 2,
-      rotZ: (rng() - 0.5) * Math.PI * 1.25,
-      scale: sizeMultVal,
-      sizeMult: sizeMultVal,
-      variantIdx: variantVal,
-      radius: radiusVal,
-      asleep: true,
-    });
+    this.populateInitialPile(targetCount, rng);
   }
 
   /**
    * Queues an exact weight (e.g. 7000 kg = 7 tons) to stream into the pile as real physical objects.
    */
-  public queueTruckDump(targetKg: number, dumpX: number, dumpZ: number): void {
+  public queueTruckDump(targetKg: number, dumpX = -58, dumpZ = -15): void {
     if (targetKg <= 0) return;
     this.pendingDumpKg += targetKg;
     this.dumpX = clamp(dumpX, LANDFILL_MIN_X + 1.0, LANDFILL_MAX_X - 1.0);
@@ -1090,7 +1260,7 @@ export class PhysicalPileStore {
   }
 
   /**
-   * Wakes nearby asleep particles with y >= minY so upper trash tumbles down
+   * Wakes nearby asleep surface particles with y >= minY so upper trash tumbles down
    * when supporting items are picked or a truck dumps overhead, without collapsing
    * the entire sleeping mountain below.
    */
@@ -1112,13 +1282,7 @@ export class PhysicalPileStore {
               const dx = this.x[idx] - wx;
               const dz = this.z[idx] - wz;
               if (dx * dx + dz * dz <= rSq) {
-                this.asleep[idx] = 0;
-                this.sleepTimer[idx] = 0;
-                this.awakeAge[idx] = 0;
-                if (this.isInAwakeList[idx] === 0) {
-                  this.isInAwakeList[idx] = 1;
-                  this.awakeIndices.push(idx);
-                }
+                this.wakeIndex(idx);
               }
             }
             idx = next;
@@ -1129,36 +1293,102 @@ export class PhysicalPileStore {
   }
 
   /**
-   * Removes a picked item by UID, frees its SoA slot for reuse, decrements O(1) counters,
-   * sets dirtyTypeMask, and wakes local neighbors so upper trash tumbles down.
+   * Removes an alive object by SoA index, frees its slot for reuse, decrements O(1) counters,
+   * un-occludes buried objects directly underneath in the same (and adjacent) 12m × 12m chunks
+   * so the mountain genuinely excavates layer by layer, and wakes local neighbors.
    */
-  public removeByUid(uid: string): RemovedPileItem | null {
-    const idx = this.uidToIndex.get(uid);
-    if (idx === undefined || this.alive[idx] === 0) {
+  public removeItem(idx: number): RemovedPileItem | null {
+    if (idx < 0 || idx >= this.count || this.alive[idx] === 0) {
       return null;
     }
 
     const rx = this.x[idx];
     const ry = this.y[idx];
     const rz = this.z[idx];
+    const rr = this.radius[idx];
     const tIdx = this.typeIdx[idx];
     const itemDef = PHASE1_ACTIVE_WASTE[tIdx];
-    const weightKg = this.weightKg[idx];
+    const weightKg = TYPE_WEIGHT_KG[tIdx] * this.sizeMult[idx];
+    const wasExposed = this.occluded[idx] === 0;
+    const uid = this.uidList[idx];
 
     this.gridRemove(idx);
+    this.freeAwakeSlot(idx);
     this.alive[idx] = 0;
     this.asleep[idx] = 1;
-    this.sleepTimer[idx] = 0;
-    this.awakeAge[idx] = 0;
-    this.uidToIndex.delete(uid);
-    this.uidList[idx] = '';
+    this.occluded[idx] = 1;
+    if (uid) {
+      this.uidToIndex.delete(uid);
+      this.uidList[idx] = '';
+    }
     this.freeIndices.push(idx);
 
     this.aliveCount = Math.max(0, this.aliveCount - 1);
+    if (wasExposed) {
+      this.surfaceCount = Math.max(0, this.surfaceCount - 1);
+    }
     this.totalWeightKg = Math.max(0, this.totalWeightKg - weightKg);
     this.dirtyTypeMask |= 1 << tIdx;
 
+    // Unlink idx from its chunk AND un-occlude buried objects within (radius + 1.8m) horizontally beneath it
+    const revealRadius = rr + UNOCCLUDE_HORIZ_MARGIN;
+    const revealRadiusSq = revealRadius * revealRadius;
+    const minCcx = clamp(((rx - revealRadius - GRID_MIN_X) * INV_CHUNK_SIZE) | 0, 0, CHUNK_NX - 1);
+    const maxCcx = clamp(((rx + revealRadius - GRID_MIN_X) * INV_CHUNK_SIZE) | 0, 0, CHUNK_NX - 1);
+    const minCcz = clamp(((rz - revealRadius - GRID_MIN_Z) * INV_CHUNK_SIZE) | 0, 0, CHUNK_NZ - 1);
+    const maxCcz = clamp(((rz + revealRadius - GRID_MIN_Z) * INV_CHUNK_SIZE) | 0, 0, CHUNK_NZ - 1);
+    const homeCid = this.worldToChunk(rx, rz);
+
+    for (let ccz = minCcz; ccz <= maxCcz; ccz++) {
+      for (let ccx = minCcx; ccx <= maxCcx; ccx++) {
+        const cid = ccz * CHUNK_NX + ccx;
+        let prev = -1;
+        let j = this.chunkHead[cid];
+        let chunkTouched = cid === homeCid;
+
+        while (j !== -1) {
+          const next = this.chunkNext[j];
+          if (j === idx) {
+            if (prev === -1) {
+              this.chunkHead[cid] = next;
+            } else {
+              this.chunkNext[prev] = next;
+            }
+            this.chunkNext[idx] = -1;
+            j = next;
+            continue;
+          }
+
+          if (this.alive[j] === 1 && this.occluded[j] === 1 && this.y[j] <= ry + 0.5) {
+            const dx = this.x[j] - rx;
+            const dz = this.z[j] - rz;
+            if (dx * dx + dz * dz <= revealRadiusSq) {
+              this.occluded[j] = 0;
+              this.surfaceCount += 1;
+              if (!this.uidList[j]) {
+                const newUid = `pile_${this.uidCounter++}`;
+                this.uidList[j] = newUid;
+                this.uidToIndex.set(newUid, j);
+              }
+              this.gridInsert(j);
+              this.wakeIndex(j);
+              this.dirtyTypeMask |= 1 << this.typeIdx[j];
+              chunkTouched = true;
+            }
+          }
+
+          prev = j;
+          j = next;
+        }
+
+        if (chunkTouched) {
+          this.markChunkDirty(cid);
+        }
+      }
+    }
+
     this.wakeRadius(rx, rz, 1.35, Math.max(0, ry - 0.25));
+    this.version++;
 
     return {
       itemId: itemDef.id,
@@ -1170,10 +1400,21 @@ export class PhysicalPileStore {
   }
 
   /**
-   * O(1) local spatial query returning closest alive particle indices within radius.
+   * Removes a picked item by UID (delegates to `removeItem`).
+   */
+  public removeByUid(uid: string): RemovedPileItem | null {
+    const idx = this.uidToIndex.get(uid);
+    if (idx === undefined || this.alive[idx] === 0) {
+      return null;
+    }
+    return this.removeItem(idx);
+  }
+
+  /**
+   * O(1) local spatial query returning closest exposed alive particle indices within radius.
    */
   public queryNearbyIndices(wx: number, wz: number, searchRadius: number, maxResults = 36): number[] {
-    if (searchRadius <= 0 || this.aliveCount === 0) {
+    if (searchRadius <= 0 || this.surfaceCount === 0) {
       return [];
     }
 
@@ -1190,7 +1431,7 @@ export class PhysicalPileStore {
         for (let cy = 0; cy < this.gridNy; cy++) {
           let idx = this.gridHead[this.cellIndex(cx, cy, cz)];
           while (idx !== -1) {
-            if (this.alive[idx] === 1) {
+            if (this.alive[idx] === 1 && this.occluded[idx] === 0) {
               const dx = this.x[idx] - wx;
               const dz = this.z[idx] - wz;
               const distSq = dx * dx + dz * dz;
@@ -1235,7 +1476,7 @@ export class PhysicalPileStore {
         for (let cy = 0; cy < this.gridNy; cy++) {
           let idx = this.gridHead[this.cellIndex(cx, cy, cz)];
           while (idx !== -1) {
-            if (this.alive[idx] === 1) {
+            if (this.alive[idx] === 1 && this.occluded[idx] === 0) {
               const dx = this.x[idx] - wx;
               const dz = this.z[idx] - wz;
               const distSq = dx * dx + dz * dz;
@@ -1263,18 +1504,35 @@ export class PhysicalPileStore {
   }
 
   /**
-   * Steps truck dump streaming and Verlet physics ONLY for awake particles.
-   * When awakeIndices.length === 0 && pendingDumpKg <= 0, does ZERO work (0 ms).
+   * Backward-compatible step entry point (steps physics without distance culling).
    */
   public step(dt: number): void {
-    if (dt <= 0) return;
+    this.stepPhysics(dt);
+  }
+
+  /**
+   * Steps truck dump streaming and Verlet physics ONLY for awake particles within `activeRadius`
+   * of `(cullCenterX ?? playerX, cullCenterZ ?? playerZ)`.
+   * Far off-screen awake particles skip integration (0 CPU) and sleep once `awakeAge >= 3.0s`.
+   * Preserves strict Zero-Spin guarantee (net frame velocity, 0.90 m/s roll threshold, 3.0s force-sleep).
+   */
+  public stepPhysics(
+    dtSec: number,
+    playerX?: number,
+    playerZ?: number,
+    _tuning?: Partial<WorldTuningConfig>,
+    cullCenterX?: number,
+    cullCenterZ?: number,
+    activeRadius = 52,
+  ): void {
+    if (dtSec <= 0) return;
     if (this.awakeIndices.length === 0 && this.pendingDumpKg <= 0) {
       return;
     }
 
     // 1. Stream queued truck dump weight as real physical cascading objects
     if (this.pendingDumpKg > 0) {
-      let kgBudget = Math.min(this.pendingDumpKg, this.dumpRateKgPerSec * dt);
+      let kgBudget = Math.min(this.pendingDumpKg, this.dumpRateKgPerSec * dtSec);
       let spawnedThisStep = 0;
 
       while (kgBudget > 0 && this.pendingDumpKg > 0) {
@@ -1293,7 +1551,6 @@ export class PhysicalPileStore {
         );
         const sy = 4.4 + this.rng() * 0.9;
 
-        // Gentle outward cascade velocity so items stack into a ~38° cone and roll down naturally
         const speed = 0.22 + this.rng() * 0.55;
         const vx = Math.cos(angle) * speed;
         const vz = Math.sin(angle) * speed + 0.12;
@@ -1304,9 +1561,10 @@ export class PhysicalPileStore {
           vy,
           vz,
           asleep: false,
+          occluded: false,
         });
 
-        const unitKg = this.weightKg[spawnedIdx];
+        const unitKg = this.getObjectWeightKg(spawnedIdx);
         kgBudget -= unitKg;
         this.pendingDumpKg -= unitKg;
         spawnedThisStep++;
@@ -1325,203 +1583,241 @@ export class PhysicalPileStore {
       return;
     }
 
-    // 2. Verlet integration + 3D spatial hash sphere separation + analytical SDF
-    const physDt = Math.min(dt, MAX_SUBSTEP_DT);
+    const physDt = Math.min(dtSec, MAX_SUBSTEP_DT);
     const invPhysDt = 1 / physDt;
     const subDt = physDt / this.verletSubsteps;
     const subDtSq = subDt * subDt;
+
+    const cullX = cullCenterX ?? playerX;
+    const cullZ = cullCenterZ ?? playerZ;
+    const useCull = cullX !== undefined && cullZ !== undefined && Number.isFinite(activeRadius);
+    const activeRadiusSq = useCull ? activeRadius * activeRadius : Infinity;
 
     const awakeList = this.awakeIndices;
     const xArr = this.x;
     const yArr = this.y;
     const zArr = this.z;
-    const prevXArr = this.prevX;
-    const prevYArr = this.prevY;
-    const prevZArr = this.prevZ;
-    const frameStartXArr = this.frameStartX;
-    const frameStartYArr = this.frameStartY;
-    const frameStartZArr = this.frameStartZ;
-    const awakeAgeArr = this.awakeAge;
     const radArr = this.radius;
     const aliveArr = this.alive;
     const asleepArr = this.asleep;
     const typeArr = this.typeIdx;
 
-    // Record frame-start positions BEFORE Verlet substeps to measure true net frame velocity
+    // Partition awakeList into active (within activeRadius) vs far off-screen
+    const activeParticles: number[] = [];
+    const activeSlots: number[] = [];
+    const activeOldChunks: number[] = [];
+
     for (let a = 0; a < awakeList.length; a++) {
       const i = awakeList[a];
       if (aliveArr[i] === 0) continue;
-      frameStartXArr[i] = xArr[i];
-      frameStartYArr[i] = yArr[i];
-      frameStartZArr[i] = zArr[i];
-    }
 
-    for (let sub = 0; sub < this.verletSubsteps; sub++) {
-      // 2a. Verlet integration
-      for (let a = 0; a < awakeList.length; a++) {
-        const i = awakeList[a];
-        if (aliveArr[i] === 0) continue;
-
-        let vx = (xArr[i] - prevXArr[i]) * DAMPING;
-        let vy = (yArr[i] - prevYArr[i]) * DAMPING;
-        let vz = (zArr[i] - prevZArr[i]) * DAMPING;
-
-        const dispSq = vx * vx + vy * vy + vz * vz;
-        if (dispSq > MAX_STEP_DISPLACEMENT * MAX_STEP_DISPLACEMENT) {
-          const inv = MAX_STEP_DISPLACEMENT / Math.sqrt(dispSq);
-          vx *= inv;
-          vy *= inv;
-          vz *= inv;
-        }
-
-        prevXArr[i] = xArr[i];
-        prevYArr[i] = yArr[i];
-        prevZArr[i] = zArr[i];
-
-        xArr[i] += vx;
-        yArr[i] += vy + this.gravity * subDtSq;
-        zArr[i] += vz;
+      let slot = this.awakeSlotByParticle.get(i);
+      if (slot === undefined) {
+        slot = this.allocAwakeSlot(i);
       }
 
-      // 2b. 3D spatial hash neighbor sphere separation
-      for (let a = 0; a < awakeList.length; a++) {
-        const i = awakeList[a];
-        if (aliveArr[i] === 0) continue;
+      if (useCull) {
+        const dx = xArr[i] - cullX!;
+        const dz = zArr[i] - cullZ!;
+        if (dx * dx + dz * dz > activeRadiusSq) {
+          continue;
+        }
+      }
 
-        const ix = xArr[i];
-        const iy = yArr[i];
-        const iz = zArr[i];
-        const ir = radArr[i];
+      this.awakeFrameStartX[slot] = xArr[i];
+      this.awakeFrameStartY[slot] = yArr[i];
+      this.awakeFrameStartZ[slot] = zArr[i];
+      activeParticles.push(i);
+      activeSlots.push(slot);
+      activeOldChunks.push(this.worldToChunk(xArr[i], zArr[i]));
+    }
 
-        const searchR = (ir + MAX_PARTICLE_RADIUS) * CONTACT_PACK + 0.04;
-        const searchY = searchR * VERTICAL_SQUASH + 0.04;
+    const prevXPool = this.awakePrevX;
+    const prevYPool = this.awakePrevY;
+    const prevZPool = this.awakePrevZ;
+    const activeLen = activeParticles.length;
 
-        const minCx = this.worldToCellX(ix - searchR);
-        const maxCx = this.worldToCellX(ix + searchR);
-        const minCy = this.worldToCellY(iy - searchY);
-        const maxCy = this.worldToCellY(iy + searchY);
-        const minCz = this.worldToCellZ(iz - searchR);
-        const maxCz = this.worldToCellZ(iz + searchR);
+    if (activeLen > 0) {
+      for (let sub = 0; sub < this.verletSubsteps; sub++) {
+        // 2a. Verlet integration
+        for (let a = 0; a < activeLen; a++) {
+          const i = activeParticles[a];
+          const s = activeSlots[a];
 
-        let checks = 0;
+          let vx = (xArr[i] - prevXPool[s]) * DAMPING;
+          let vy = (yArr[i] - prevYPool[s]) * DAMPING;
+          let vz = (zArr[i] - prevZPool[s]) * DAMPING;
 
-        for (let cz = minCz; cz <= maxCz && checks < MAX_NEIGHBOR_CHECKS; cz++) {
-          for (let cy = minCy; cy <= maxCy && checks < MAX_NEIGHBOR_CHECKS; cy++) {
-            for (let cx = minCx; cx <= maxCx && checks < MAX_NEIGHBOR_CHECKS; cx++) {
-              let j = this.gridHead[this.cellIndex(cx, cy, cz)];
-              while (j !== -1 && checks < MAX_NEIGHBOR_CHECKS) {
-                if (j !== i && aliveArr[j] === 1) {
-                  checks++;
-                  const dx = xArr[i] - xArr[j];
-                  const dy = yArr[i] - yArr[j];
-                  const dz = zArr[i] - zArr[j];
-                  const sumR = (ir + radArr[j]) * CONTACT_PACK;
-                  const sy = dy * INV_VERTICAL_SQUASH;
-                  const ellipDistSq = dx * dx + sy * sy + dz * dz;
+          const dispSq = vx * vx + vy * vy + vz * vz;
+          if (dispSq > MAX_STEP_DISPLACEMENT * MAX_STEP_DISPLACEMENT) {
+            const inv = MAX_STEP_DISPLACEMENT / Math.sqrt(dispSq);
+            vx *= inv;
+            vy *= inv;
+            vz *= inv;
+          }
 
-                  if (ellipDistSq < sumR * sumR) {
-                    let ellipDist: number;
-                    let ndx = dx;
-                    let nsy = sy;
-                    let ndz = dz;
-                    if (ellipDistSq < 1e-6) {
-                      ndx = ((i & 7) - 3.5) * 0.01;
-                      nsy = 0.02;
-                      ndz = ((j & 7) - 3.5) * 0.01;
-                      ellipDist = Math.sqrt(ndx * ndx + nsy * nsy + ndz * ndz);
-                    } else {
-                      ellipDist = Math.sqrt(ellipDistSq);
-                    }
+          prevXPool[s] = xArr[i];
+          prevYPool[s] = yArr[i];
+          prevZPool[s] = zArr[i];
 
-                    const overlap = sumR - ellipDist;
-                    const invDist = 1 / ellipDist;
-                    const nx = ndx * invDist;
-                    const ny = nsy * invDist;
-                    const nz = ndz * invDist;
-                    const pushX = nx * overlap;
-                    const pushY = ny * overlap * VERTICAL_SQUASH;
-                    const pushZ = nz * overlap;
+          xArr[i] += vx;
+          yArr[i] += vy + this.gravity * subDtSq;
+          zArr[i] += vz;
+        }
 
-                    if (asleepArr[j] === 1) {
-                      // Full rigid push out of sleeping pile so awake items never sink
-                      xArr[i] += pushX;
-                      yArr[i] += pushY;
-                      zArr[i] += pushZ;
-                      if (ny > 0.15) {
-                        prevXArr[i] += (xArr[i] - prevXArr[i]) * 0.9;
-                        prevZArr[i] += (zArr[i] - prevZArr[i]) * 0.9;
+        // 2b. 3D spatial hash neighbor sphere separation
+        for (let a = 0; a < activeLen; a++) {
+          const i = activeParticles[a];
+          const sI = activeSlots[a];
+          const ix = xArr[i];
+          const iy = yArr[i];
+          const iz = zArr[i];
+          const ir = radArr[i];
+
+          const searchR = (ir + MAX_PARTICLE_RADIUS) * CONTACT_PACK + 0.04;
+          const searchY = searchR * VERTICAL_SQUASH + 0.04;
+
+          const minCx = this.worldToCellX(ix - searchR);
+          const maxCx = this.worldToCellX(ix + searchR);
+          const minCy = this.worldToCellY(iy - searchY);
+          const maxCy = this.worldToCellY(iy + searchY);
+          const minCz = this.worldToCellZ(iz - searchR);
+          const maxCz = this.worldToCellZ(iz + searchR);
+
+          let checks = 0;
+
+          for (let cz = minCz; cz <= maxCz && checks < MAX_NEIGHBOR_CHECKS; cz++) {
+            for (let cy = minCy; cy <= maxCy && checks < MAX_NEIGHBOR_CHECKS; cy++) {
+              for (let cx = minCx; cx <= maxCx && checks < MAX_NEIGHBOR_CHECKS; cx++) {
+                let j = this.gridHead[this.cellIndex(cx, cy, cz)];
+                while (j !== -1 && checks < MAX_NEIGHBOR_CHECKS) {
+                  if (j !== i && aliveArr[j] === 1) {
+                    checks++;
+                    const dx = xArr[i] - xArr[j];
+                    const dy = yArr[i] - yArr[j];
+                    const dz = zArr[i] - zArr[j];
+                    const sumR = (ir + radArr[j]) * CONTACT_PACK;
+                    const sy = dy * INV_VERTICAL_SQUASH;
+                    const ellipDistSq = dx * dx + sy * sy + dz * dz;
+
+                    if (ellipDistSq < sumR * sumR) {
+                      let ellipDist: number;
+                      let ndx = dx;
+                      let nsy = sy;
+                      let ndz = dz;
+                      if (ellipDistSq < 1e-6) {
+                        ndx = ((i & 7) - 3.5) * 0.01;
+                        nsy = 0.02;
+                        ndz = ((j & 7) - 3.5) * 0.01;
+                        ellipDist = Math.sqrt(ndx * ndx + nsy * nsy + ndz * ndz);
+                      } else {
+                        ellipDist = Math.sqrt(ellipDistSq);
                       }
-                    } else {
-                      xArr[i] += pushX * 0.5;
-                      yArr[i] += pushY * 0.5;
-                      zArr[i] += pushZ * 0.5;
-                      xArr[j] -= pushX * 0.5;
-                      yArr[j] -= pushY * 0.5;
-                      zArr[j] -= pushZ * 0.5;
-                      if (ny > 0.15) {
-                        prevXArr[i] += (xArr[i] - prevXArr[i]) * 0.9;
-                        prevZArr[i] += (zArr[i] - prevZArr[i]) * 0.9;
-                      } else if (ny < -0.15) {
-                        prevXArr[j] += (xArr[j] - prevXArr[j]) * 0.9;
-                        prevZArr[j] += (zArr[j] - prevZArr[j]) * 0.9;
+
+                      const overlap = sumR - ellipDist;
+                      const invDist = 1 / ellipDist;
+                      const nx = ndx * invDist;
+                      const ny = nsy * invDist;
+                      const nz = ndz * invDist;
+                      const pushX = nx * overlap;
+                      const pushY = ny * overlap * VERTICAL_SQUASH;
+                      const pushZ = nz * overlap;
+
+                      const sJ = asleepArr[j] === 1 ? undefined : this.awakeSlotByParticle.get(j);
+                      if (sJ === undefined) {
+                        xArr[i] += pushX;
+                        yArr[i] += pushY;
+                        zArr[i] += pushZ;
+                        if (ny > 0.15) {
+                          prevXPool[sI] += (xArr[i] - prevXPool[sI]) * 0.9;
+                          prevZPool[sI] += (zArr[i] - prevZPool[sI]) * 0.9;
+                        }
+                      } else {
+                        xArr[i] += pushX * 0.5;
+                        yArr[i] += pushY * 0.5;
+                        zArr[i] += pushZ * 0.5;
+                        xArr[j] -= pushX * 0.5;
+                        yArr[j] -= pushY * 0.5;
+                        zArr[j] -= pushZ * 0.5;
+                        if (ny > 0.15) {
+                          prevXPool[sI] += (xArr[i] - prevXPool[sI]) * 0.9;
+                          prevZPool[sI] += (zArr[i] - prevZPool[sI]) * 0.9;
+                        } else if (ny < -0.15) {
+                          prevXPool[sJ] += (xArr[j] - prevXPool[sJ]) * 0.9;
+                          prevZPool[sJ] += (zArr[j] - prevZPool[sJ]) * 0.9;
+                        }
                       }
                     }
                   }
+                  j = this.cellNext[j];
                 }
-                j = this.cellNext[j];
               }
             }
           }
         }
-      }
 
-      // 2c. Analytical Environment SDF + spatial grid cell update + dirty mask
-      for (let a = 0; a < awakeList.length; a++) {
-        const i = awakeList[a];
-        if (aliveArr[i] === 0) continue;
+        // 2c. Analytical Environment SDF + fine spatial grid update + dirty mask
+        for (let a = 0; a < activeLen; a++) {
+          const i = activeParticles[a];
+          const s = activeSlots[a];
+          const r = radArr[i];
+          const minY = r * FLOOR_Y_MULT;
 
-        const r = radArr[i];
-        const minY = r * FLOOR_Y_MULT;
-        if (yArr[i] < minY) {
-          yArr[i] = minY;
-          prevXArr[i] += (xArr[i] - prevXArr[i]) * 0.92;
-          prevZArr[i] += (zArr[i] - prevZArr[i]) * 0.92;
-        }
-
-        if (xArr[i] < LANDFILL_MIN_X) {
-          xArr[i] = LANDFILL_MIN_X;
-          prevXArr[i] = xArr[i];
-        } else if (xArr[i] > LANDFILL_MAX_X) {
-          xArr[i] = LANDFILL_MAX_X;
-          prevXArr[i] = xArr[i];
-        }
-
-        if (zArr[i] < LANDFILL_MIN_Z) {
-          zArr[i] = LANDFILL_MIN_Z;
-          prevZArr[i] = zArr[i];
-        } else if (zArr[i] > LANDFILL_MAX_Z) {
-          zArr[i] = LANDFILL_MAX_Z;
-          prevZArr[i] = zArr[i];
-        }
-
-        // Keep particles outside facility pads (WORLD_ZONES)
-        for (let zIdx = 0; zIdx < FACILITY_ZONES.length; zIdx++) {
-          const zone = FACILITY_ZONES[zIdx];
-          const dx = xArr[i] - zone.x;
-          const dz = zArr[i] - zone.z;
-          const padR = zone.radius + r;
-          const dSq = dx * dx + dz * dz;
-          if (dSq < padR * padR) {
-            const dist = dSq > 1e-6 ? Math.sqrt(dSq) : 1;
-            const push = padR / dist;
-            xArr[i] = zone.x + (dSq > 1e-6 ? dx * push : 0);
-            zArr[i] = zone.z + (dSq > 1e-6 ? dz * push : -padR);
+          if (yArr[i] < minY) {
+            yArr[i] = minY;
+            prevXPool[s] += (xArr[i] - prevXPool[s]) * 0.92;
+            prevZPool[s] += (zArr[i] - prevZPool[s]) * 0.92;
           }
-        }
 
-        this.gridUpdate(i);
-        this.dirtyTypeMask |= 1 << typeArr[i];
+          if (xArr[i] < LANDFILL_MIN_X) {
+            xArr[i] = LANDFILL_MIN_X;
+            prevXPool[s] = xArr[i];
+          } else if (xArr[i] > LANDFILL_MAX_X) {
+            xArr[i] = LANDFILL_MAX_X;
+            prevXPool[s] = xArr[i];
+          }
+
+          if (zArr[i] < LANDFILL_MIN_Z) {
+            zArr[i] = LANDFILL_MIN_Z;
+            prevZPool[s] = zArr[i];
+          } else if (zArr[i] > LANDFILL_MAX_Z) {
+            zArr[i] = LANDFILL_MAX_Z;
+            prevZPool[s] = zArr[i];
+          }
+
+          // Keep particles outside facility pads (WORLD_ZONES)
+          for (let zIdx = 0; zIdx < FACILITY_ZONES.length; zIdx++) {
+            const zone = FACILITY_ZONES[zIdx];
+            const dx = xArr[i] - zone.x;
+            const dz = zArr[i] - zone.z;
+            const padR = zone.radius + r;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < padR * padR) {
+              const dist = dSq > 1e-6 ? Math.sqrt(dSq) : 1;
+              const push = padR / dist;
+              xArr[i] = zone.x + (dSq > 1e-6 ? dx * push : 0);
+              zArr[i] = zone.z + (dSq > 1e-6 ? dz * push : -padR);
+            }
+          }
+
+          this.gridUpdate(i);
+          this.dirtyTypeMask |= 1 << typeArr[i];
+        }
       }
+
+      // Update chunk membership if any active particle crossed a 12m chunk boundary
+      for (let a = 0; a < activeLen; a++) {
+        const i = activeParticles[a];
+        const oldCid = activeOldChunks[a];
+        const newCid = this.worldToChunk(xArr[i], zArr[i]);
+        if (newCid !== oldCid) {
+          this.chunkMove(i, oldCid, newCid);
+        } else {
+          this.markChunkDirty(newCid);
+        }
+      }
+
+      this.version++;
     }
 
     // 3. Sleep & Rotation check using TRUE net frame velocity (eliminates substep jitter spinning)
@@ -1529,58 +1825,123 @@ export class PhysicalPileStore {
       SLEEP_NET_SPEED_THRESHOLD,
       this.sleepVelocityThreshold,
     );
+    const frameStartXPool = this.awakeFrameStartX;
+    const frameStartYPool = this.awakeFrameStartY;
+    const frameStartZPool = this.awakeFrameStartZ;
+    const sleepTimerPool = this.awakeSleepTimer;
+    const awakeAgePool = this.awakeAgePool;
+
     let writeIdx = 0;
     for (let a = 0; a < awakeList.length; a++) {
       const i = awakeList[a];
       if (aliveArr[i] === 0) {
-        this.isInAwakeList[i] = 0;
+        this.freeAwakeSlot(i);
         continue;
       }
 
-      const netDx = xArr[i] - frameStartXArr[i];
-      const netDy = yArr[i] - frameStartYArr[i];
-      const netDz = zArr[i] - frameStartZArr[i];
-      const netSpeed = Math.hypot(netDx, netDy, netDz) * invPhysDt;
-      const netHorizSpeed = Math.hypot(netDx, netDz) * invPhysDt;
-
-      // ONLY rotate when genuinely rolling downhill (> 0.90 m/s), NEVER from micro collision jitter
-      if (netHorizSpeed > ROLL_ROTATION_MIN_HORIZ_SPEED) {
-        const invR = 1 / Math.max(0.2, radArr[i]);
-        this.rotX[i] += netDz * invR * 0.65;
-        this.rotZ[i] -= netDx * invR * 0.65;
+      const slot = this.awakeSlotByParticle.get(i);
+      if (slot === undefined) {
+        asleepArr[i] = 1;
+        continue;
       }
 
-      awakeAgeArr[i] += physDt;
+      awakeAgePool[slot] += physDt;
+
+      // Check if this particle was culled (far off-screen)
+      let wasCulled = false;
+      if (useCull) {
+        const dx = xArr[i] - cullX!;
+        const dz = zArr[i] - cullZ!;
+        if (dx * dx + dz * dz > activeRadiusSq) {
+          wasCulled = true;
+        }
+      }
 
       let shouldSleep = false;
-      if (netSpeed < sleepNetSpeedThreshold) {
-        this.sleepTimer[i] += physDt;
-        if (this.sleepTimer[i] >= SLEEP_DURATION_SEC) {
+      if (wasCulled) {
+        if (awakeAgePool[slot] >= FORCE_SLEEP_AGE_SEC) {
           shouldSleep = true;
         }
       } else {
-        this.sleepTimer[i] = 0;
-      }
+        const netDx = xArr[i] - frameStartXPool[slot];
+        const netDy = yArr[i] - frameStartYPool[slot];
+        const netDz = zArr[i] - frameStartZPool[slot];
+        const netSpeed = Math.hypot(netDx, netDy, netDz) * invPhysDt;
+        const netHorizSpeed = Math.hypot(netDx, netDz) * invPhysDt;
 
-      // Force-sleep wedged or oscillating particles after 3.0s if below 0.85 m/s
-      if (!shouldSleep && awakeAgeArr[i] >= FORCE_SLEEP_AGE_SEC && netSpeed < FORCE_SLEEP_MAX_SPEED) {
-        shouldSleep = true;
+        // ONLY rotate when genuinely rolling downhill (> 0.90 m/s), NEVER from micro collision jitter
+        if (netHorizSpeed > ROLL_ROTATION_MIN_HORIZ_SPEED) {
+          const invR = 1 / Math.max(0.2, radArr[i]);
+          this.rotX[i] += netDz * invR * 0.65;
+          this.rotZ[i] -= netDx * invR * 0.65;
+        }
+
+        if (netSpeed < sleepNetSpeedThreshold) {
+          sleepTimerPool[slot] += physDt;
+          if (sleepTimerPool[slot] >= SLEEP_DURATION_SEC) {
+            shouldSleep = true;
+          }
+        } else {
+          sleepTimerPool[slot] = 0;
+        }
+
+        // Force-sleep wedged or oscillating particles after 3.0s if below 0.85 m/s
+        if (
+          !shouldSleep &&
+          awakeAgePool[slot] >= FORCE_SLEEP_AGE_SEC &&
+          netSpeed < FORCE_SLEEP_MAX_SPEED
+        ) {
+          shouldSleep = true;
+        }
       }
 
       if (shouldSleep) {
         asleepArr[i] = 1;
-        this.sleepTimer[i] = 0;
-        awakeAgeArr[i] = 0;
-        prevXArr[i] = xArr[i];
-        prevYArr[i] = yArr[i];
-        prevZArr[i] = zArr[i];
-        this.isInAwakeList[i] = 0;
+        this.freeAwakeSlot(i);
         continue;
       }
 
       awakeList[writeIdx++] = i;
     }
     awakeList.length = writeIdx;
+  }
+
+  private worldToChunk(wx: number, wz: number): number {
+    const cx = clamp(((wx - GRID_MIN_X) * INV_CHUNK_SIZE) | 0, 0, CHUNK_NX - 1);
+    const cz = clamp(((wz - GRID_MIN_Z) * INV_CHUNK_SIZE) | 0, 0, CHUNK_NZ - 1);
+    return cz * CHUNK_NX + cx;
+  }
+
+  private markChunkDirty(cid: number): void {
+    if (this.chunkDirty[cid] === 0) {
+      this.chunkDirty[cid] = 1;
+      this.dirtyChunkCount++;
+    }
+  }
+
+  private chunkInsert(idx: number, cid: number): void {
+    this.chunkNext[idx] = this.chunkHead[cid];
+    this.chunkHead[cid] = idx;
+  }
+
+  private chunkMove(idx: number, oldCid: number, newCid: number): void {
+    let prev = -1;
+    let cur = this.chunkHead[oldCid];
+    while (cur !== -1) {
+      if (cur === idx) {
+        if (prev === -1) {
+          this.chunkHead[oldCid] = this.chunkNext[cur];
+        } else {
+          this.chunkNext[prev] = this.chunkNext[cur];
+        }
+        break;
+      }
+      prev = cur;
+      cur = this.chunkNext[cur];
+    }
+    this.chunkInsert(idx, newCid);
+    this.markChunkDirty(oldCid);
+    this.markChunkDirty(newCid);
   }
 
   private worldToCellX(wx: number): number {
