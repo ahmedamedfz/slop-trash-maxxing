@@ -11,9 +11,7 @@ import {
 } from 'lucide-react';
 import type { GameState, Language, QualityPreset } from '../sim/types';
 import {
-  formatCompactMountainTons,
   formatCountdown,
-  formatPercentOfMountain,
   formatRupiah,
   formatWeight,
   getTranslations,
@@ -25,6 +23,7 @@ export interface CompactHudProps {
   lang: Language;
   quality: QualityPreset;
   muted: boolean;
+  pileObjectCount?: number;
   onToggleLang: () => void;
   onCycleQuality: () => void;
   onToggleMute: () => void;
@@ -38,6 +37,7 @@ export function CompactHud({
   lang,
   quality,
   muted,
+  pileObjectCount,
   onToggleLang,
   onCycleQuality,
   onToggleMute,
@@ -81,25 +81,27 @@ export function CompactHud({
 
         <span className="hidden h-3.5 w-px bg-white/15 sm:inline-block" aria-hidden="true" />
 
-        {/* Total Olah + tiny % */}
+        {/* Total Olah */}
         <div className="flex items-baseline gap-1 text-[11px] sm:text-xs">
           <span className="font-semibold text-slate-400">{dict.compactClearedShort}</span>
           <span className={`font-mono font-bold tabular-nums ${UI_THEME.accentSuccess}`}>
             {formatWeight(state.totalClearedKg, lang)}
           </span>
-          <span className="hidden font-mono text-[10px] tabular-nums text-slate-400 md:inline">
-            ({formatPercentOfMountain(state.totalClearedKg)})
-          </span>
         </div>
 
         <span className="hidden h-3.5 w-px bg-white/15 sm:inline-block" aria-hidden="true" />
 
-        {/* Sisa Gunung */}
+        {/* Sisa Tumpukan Nyata (Real Tonnage + Real Object Count) */}
         <div className="flex items-center gap-1 text-[11px] sm:text-xs">
           <Mountain className="h-3 w-3 shrink-0 text-orange-300/90" />
           <span className="font-mono font-semibold tabular-nums text-slate-200">
-            {formatCompactMountainTons(state.mountainRemainingKg)}
+            {formatWeight(state.mountainRemainingKg, lang)}
           </span>
+          {typeof pileObjectCount === 'number' && (
+            <span className="hidden font-mono text-[10px] tabular-nums text-slate-400 md:inline">
+              ({pileObjectCount.toLocaleString()} obj)
+            </span>
+          )}
         </div>
 
         {/* Tiny Orange Truck Countdown Badge */}

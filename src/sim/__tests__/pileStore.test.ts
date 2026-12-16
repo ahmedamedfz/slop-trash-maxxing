@@ -1,0 +1,232 @@
+import { describe, expect, it } from 'vitest';
+import { WASTE_BY_ID } from '../config/wasteCatalog';
+import { createInitialState, dispatchAction } from '../engine';
+import { PhysicalPileStore } from '../pileStore';
+import { getNearbyTrashFromPile } from '../tagEngine';
+
+function createSeededRng(seed = 42): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 0x100000000;
+  };
+}
+
+describe('PhysicalPileStore', () => {
+  it('grows dynamically past initial 16384 capacity with ZERO hard cap', () => {
+    const pile = new PhysicalPileStore({ rng: createSeededRng(1) });
+    expect(pile.capacity).toBe(16384);
+
+    const target = 17_200;
+    const petWeight = WASTE_BY_ID.plastic_pet_clear.unitWeightKg;
+
+    for (let i = 0; i < target; i++) {
+      const px = -14 + (i % 200) * 0.11;
+      const pz = -22 + Math.floor(i / 200) * 0.22;
+      pile.spawnObject('plastic_pet_clear', px, 0.4, pz, { asleep: true });
+    }
+
+    expect(pile.capacity).toBe(32768);
+    expect(pile.count).toBe(target);
+    expect(pile.aliveCount).toBe(target);
+    expect(pile.totalWeightKg).toBeCloseTo(target * petWeight, 1);
+
+    // Spot-check preserved entries before and after growth boundary
+    const firstUid = pile.uidList[0];
+    const lastUid = pile.uidList[target - 1];
+    expect(pile.getIndexByUid(firstUid)).toBe(0);
+    expect(pile.getIndexByUid(lastUid)).toBe(target - 1);
+    expect(pile.alive[0]).toBe(1);
+    expect(pile.alive[target - 1]).toBe(1);
+  });
+
+  it('populateInitialMountain spawns 4200 pre-settled real objects forming a ~6.5m mountain', () => {
+    const rng = createSeededRng(101);
+    const pile = new PhysicalPileStore({ rng });
+    pile.populateInitialMountain(4200, rng);
+
+    expect(pile.aliveCount).toBe(4200);
+    expect(pile.awakeIndices).toHaveLength(0);
+    expect(pile.totalWeightKg).toBeGreaterThan(7_000);
+    expect(pile.totalWeightKg).toBeLessThan(12_000);
+
+    let maxY = 0;
+    let frontPetCount = 0;
+    for (let i = 0; i < pile.count; i++) {
+      if (pile.alive[i] === 0) continue;
+      if (pile.y[i] > maxY) maxY = pile.y[i];
+      if (pile.z[i] >= -5.2 && pile.getItemDefByTypeIdx(pile.typeIdx[i])?.id === 'plastic_pet_clear') {
+        frontPetCount++;
+      }
+    }
+
+    expect(maxY).toBeGreaterThan(5.0);
+    expect(maxY).toBeLessThanOrEqual(7.0);
+    expect(frontPetCount).toBeGreaterThan(150);
+
+    // Idle step does zero work and keeps dirtyTypeMask clean once cleared
+    pile.clearDirtyMask();
+    pile.step(1 / 60);
+    expect(pile.dirtyTypeMask).toBe(0);
+  });
+
+  it('queueTruckDump(7000, ...) pours >1000 real objects summing to >= 7000 kg', () => {
+    const rng = createSeededRng(777);
+    const pile = new PhysicalPileStore({ rng });
+    pile.populateInitialMountain(400, rng);
+
+    const beforeCount = pile.aliveCount;
+    const beforeWeight = pile.totalWeightKg;
+
+    pile.queueTruckDump(7000, -5.5, -4.5);
+    expect(pile.pendingDumpKg).toBe(7000);
+
+    // Step 4.5s in 1/20s increments (2100 kg/s => ~3.34s to pour 7000 kg)
+    for (let step = 0; step < 90; step++) {
+      pile.step(0.05);
+    }
+
+    expect(pile.pendingDumpKg).toBe(0);
+    const spawnedCount = pile.aliveCount - beforeCount;
+    const addedKg = pile.totalWeightKg - beforeWeight;
+
+    expect(spawnedCount).toBeGreaterThan(1000);
+    expect(addedKg).toBeGreaterThanOrEqual(7000);
+    expect(pile.dirtyTypeMask).not.toBe(0);
+
+    // Continue stepping physics so dumped items stay within landfill bounds
+    for (let step = 0; step < 30; step++) {
+      pile.step(1 / 30);
+    }
+    for (let i = beforeCount; i < pile.count; i++) {
+      if (pile.alive[i] === 0) continue;
+      expect(pile.x[i]).toBeGreaterThanOrEqual(-15.51);
+      expect(pile.x[i]).toBeLessThanOrEqual(9.21);
+      expect(pile.z[i]).toBeGreaterThanOrEqual(-25.01);
+      expect(pile.z[i]).toBeLessThanOrEqual(-0.89);
+      expect(pile.y[i]).toBeGreaterThanOrEqual(pile.radius[i] * 0.65 - 1e-4);
+    }
+  });
+
+  it('removeByUid decrements exact unitWeightKg, reuses slots, sets dirtyTypeMask, and wakes neighbors', () => {
+    const pile = new PhysicalPileStore({ rng: createSeededRng(99) });
+    const baseIdx = pile.spawnObject('metal_iron', -2.0, 0.3, -3.5, {
+      asleep: true,
+      uid: 'iron_base',
+    });
+    const topIdx = pile.spawnObject('plastic_pet_clear', -2.0, 1.0, -3.5, {
+      asleep: true,
+      uid: 'pet_top',
+    });
+    const farIdx = pile.spawnObject('paper_cardboard', 6.5, 0.3, -18.0, {
+      asleep: true,
+      uid: 'card_far',
+    });
+
+    const expectedBeforeKg =
+      WASTE_BY_ID.metal_iron.unitWeightKg +
+      WASTE_BY_ID.plastic_pet_clear.unitWeightKg +
+      WASTE_BY_ID.paper_cardboard.unitWeightKg;
+
+    expect(pile.aliveCount).toBe(3);
+    expect(pile.totalWeightKg).toBeCloseTo(expectedBeforeKg, 4);
+    expect(pile.awakeIndices).toHaveLength(0);
+
+    pile.clearDirtyMask();
+    const removed = pile.removeByUid('iron_base');
+    expect(removed).not.toBeNull();
+    expect(removed?.itemId).toBe('metal_iron');
+    expect(removed?.weightKg).toBeCloseTo(WASTE_BY_ID.metal_iron.unitWeightKg, 4);
+
+    expect(pile.aliveCount).toBe(2);
+    expect(pile.totalWeightKg).toBeCloseTo(
+      expectedBeforeKg - WASTE_BY_ID.metal_iron.unitWeightKg,
+      4,
+    );
+    expect(pile.dirtyTypeMask).not.toBe(0);
+    expect(pile.getIndexByUid('iron_base')).toBe(-1);
+
+    // Local neighbor wakes up while far item stays asleep
+    expect(pile.asleep[topIdx]).toBe(0);
+    expect(pile.awakeIndices).toContain(topIdx);
+    expect(pile.asleep[farIdx]).toBe(1);
+
+    // Next spawn reuses freed slot index
+    const reusedIdx = pile.spawnObject('organic_veg', -1.0, 0.5, -3.0, { asleep: true });
+    expect(reusedIdx).toBe(baseIdx);
+    expect(pile.aliveCount).toBe(3);
+  });
+
+  it('queryNearbyIndices, getSurfaceAt, and getNearbyTrashFromPile handle locked items & QoL sorting', () => {
+    const pile = new PhysicalPileStore({ rng: createSeededRng(123) });
+    pile.spawnObject('metal_iron', -2.0, 0.4, -3.0, { asleep: true, uid: 'p_iron' });
+    pile.spawnObject('plastic_pet_dirty', -1.4, 0.5, -3.0, { asleep: true, uid: 'p_dirty' });
+    pile.spawnObject('plastic_pet_clear', -0.4, 0.4, -3.0, { asleep: true, uid: 'p_pet' });
+    pile.spawnObject('metal_aluminum', 1.6, 0.4, -3.0, { asleep: true, uid: 'p_can_far' });
+    pile.spawnObject('paper_cardboard', -10.0, 2.0, -18.0, { asleep: true, uid: 'p_distant' });
+
+    // Local O(1) spatial query returns closest items within radius
+    const indices = pile.queryNearbyIndices(-2.0, -3.0, 3.0, 10);
+    expect(indices.map((i) => pile.uidList[i])).toEqual(['p_iron', 'p_dirty', 'p_pet']);
+
+    // Surface query detects depth and Sharp hazard underfoot
+    const surface = pile.getSurfaceAt(-2.0, -3.0);
+    expect(surface.surfaceY).toBeGreaterThan(0.4);
+    expect(surface.depth).toBe(surface.surfaceY);
+    expect(surface.hasSharp).toBe(true);
+
+    const safeSurface = pile.getSurfaceAt(-10.0, -18.0);
+    expect(safeSurface.surfaceY).toBeGreaterThan(2.0);
+    expect(safeSurface.hasSharp).toBe(false);
+
+    // Needle-in-a-Haystack at Lv.0: returns ALL nearby including locked items, sorted by distance
+    const state = createInitialState();
+    const nearbyLv0 = getNearbyTrashFromPile(state, pile, -2.0, -3.0);
+    expect(nearbyLv0.map((c) => c.node.uid)).toEqual(['p_iron', 'p_dirty', 'p_pet']);
+    expect(nearbyLv0[0].canPick).toBe(false);
+    expect(nearbyLv0[0].blockReason).toBe('BAG_LOCKED');
+    expect(nearbyLv0[0].hazardWarning).toBe('sharp');
+    expect(nearbyLv0[2].canPick).toBe(true);
+
+    // Sorting Hook Lv.2 prioritizes pickable items
+    state.tools.sorting_hook = 2;
+    const nearbyHook = getNearbyTrashFromPile(state, pile, -2.0, -3.0);
+    expect(nearbyHook[0].node.uid).toBe('p_pet');
+    expect(nearbyHook[0].prioritized).toBe(true);
+
+    // Hand Magnet Lv.1 extends Metallic range and elevates pickable Metallic items
+    const magnetState = createInitialState();
+    magnetState.bags.bag_metal_glass = 1;
+    magnetState.tools.hand_magnet = 1;
+    const nearbyMagnet = getNearbyTrashFromPile(magnetState, pile, -2.0, -3.0);
+    expect(nearbyMagnet[0].node.uid).toBe('p_iron');
+    expect(nearbyMagnet[0].prioritized).toBe(true);
+    expect(nearbyMagnet[1].node.uid).toBe('p_can_far');
+    expect(nearbyMagnet[1].prioritized).toBe(true);
+  });
+
+  it('dispatchAction PICK_TRASH supports itemId fallback for items picked from PhysicalPileStore', () => {
+    let state = createInitialState();
+    state = { ...state, worldTrash: [] };
+
+    const res = dispatchAction(state, {
+      type: 'PICK_TRASH',
+      uid: 'pile_999',
+      itemId: 'plastic_pet_clear',
+    });
+
+    expect(res.events[0]).toMatchObject({
+      type: 'PICKED_TRASH',
+      uid: 'pile_999',
+      itemId: 'plastic_pet_clear',
+      kg: WASTE_BY_ID.plastic_pet_clear.unitWeightKg,
+    });
+    expect(res.state.inventory.plastic_pet_clear?.count).toBe(1);
+    expect(res.state.totalClearedKg).toBeCloseTo(WASTE_BY_ID.plastic_pet_clear.unitWeightKg, 5);
+    expect(res.state.pickedKgByItem?.plastic_pet_clear).toBeCloseTo(
+      WASTE_BY_ID.plastic_pet_clear.unitWeightKg,
+      5,
+    );
+    expect(res.state.worldTrash).toHaveLength(0);
+  });
+});

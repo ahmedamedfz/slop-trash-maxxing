@@ -1,8 +1,9 @@
 import * as THREE from 'three';
+import { DEFAULT_WORLD_TUNING } from '../sim/config/gameConfig';
+import { PhysicalPileStore } from '../sim/pileStore';
 import { WORLD_ZONES, type GameState, type PadId, type QualityPreset } from '../sim/types';
 import { FacilitiesManager } from './facilities';
-import { BantarGebangMountain } from './mountain';
-import { PilePhysicsEngine, type PileSurfaceSample } from './pilePhysics';
+import { LandfillZoneBackdrop } from './mountain';
 import { PlayerCharacterMesh } from './playerMesh';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import { TrashInstanceManager } from './trashInstances';
@@ -17,6 +18,13 @@ export interface GameSceneCallbacks {
   onTriggerSinkTrap?: (hasSharpInCell: boolean, depthMeters: number) => void;
 }
 
+export interface GameSceneOptions {
+  /** Optional external PhysicalPileStore shared with the simulation/UI layer. */
+  pileStore?: PhysicalPileStore;
+  /** Initial real trash object count when GameScene constructs its own PhysicalPileStore (default 4200). */
+  initialPileCount?: number;
+}
+
 export interface PlayerScreenAnchor {
   x: number;
   y: number;
@@ -25,10 +33,10 @@ export interface PlayerScreenAnchor {
 
 const PAD_IDS = Object.keys(WORLD_ZONES) as PadId[];
 
-// Playable yard bounds
+// Playable yard & real mountain bounds (player can climb all the way across the real trash mountain!)
 const MIN_X = -18.0;
 const MAX_X = 18.0;
-const MIN_Z = -9.6;
+const MIN_Z = -24.5;
 const MAX_Z = 19.5;
 
 // Locked Third-Person Chase Camera defaults & limits
@@ -68,7 +76,6 @@ const _pQuat = new THREE.Quaternion();
 const _pScale = new THREE.Vector3();
 const _pMat = new THREE.Matrix4();
 const _pColor = new THREE.Color();
-const _surfaceSample: PileSurfaceSample = { surfaceY: 0, depth: 0, hasSharp: false };
 
 export class GameScene {
   private readonly container: HTMLElement;
@@ -80,8 +87,8 @@ export class GameScene {
   private readonly sunLight: THREE.DirectionalLight;
 
   private readonly textures: ProceduralTextureSet;
-  private readonly mountain: BantarGebangMountain;
-  private readonly pilePhysics: PilePhysicsEngine;
+  private readonly backdrop: LandfillZoneBackdrop;
+  private readonly pileStore: PhysicalPileStore;
   private readonly trashManager: TrashInstanceManager;
   private readonly facilities: FacilitiesManager;
   private readonly truck: OrangeGarbageTruck;
@@ -116,7 +123,6 @@ export class GameScene {
   private lastReportedZ = 6;
   private moveReportAccum = 0;
   private activePadId: PadId | null = null;
-  private lastTruckArrivalCount = -1;
 
   // Input state
   private readonly keysDown = new Set<string>();
@@ -136,7 +142,11 @@ export class GameScene {
   private disposed = false;
   private resizeObserver: ResizeObserver | null = null;
 
-  constructor(container: HTMLElement, callbacks: GameSceneCallbacks) {
+  constructor(
+    container: HTMLElement,
+    callbacks: GameSceneCallbacks,
+    options?: GameSceneOptions,
+  ) {
     this.container = container;
     this.callbacks = callbacks;
 
@@ -196,23 +206,32 @@ export class GameScene {
     this.palmCrownsMesh = env.palmCrowns;
     this.moveMarker = env.moveMarker;
 
-    // World sub-systems
-    this.mountain = new BantarGebangMountain(this.textures);
-    this.scene.add(this.mountain.group);
+    // Clean landfill ground zone & perimeter retaining wall backdrop (no fake mountain!)
+    this.backdrop = new LandfillZoneBackdrop(this.textures);
+    this.scene.add(this.backdrop.group);
 
-    this.pilePhysics = new PilePhysicsEngine();
+    // Authoritative uncapped physical trash pile store (4,200+ real 3D pickable objects)
+    if (options?.pileStore) {
+      this.pileStore = options.pileStore;
+    } else {
+      this.pileStore = new PhysicalPileStore();
+      this.pileStore.populateInitialMountain(options?.initialPileCount ?? 4200);
+    }
 
     this.trashManager = new TrashInstanceManager(this.textures);
     this.scene.add(this.trashManager.group);
+    // Upload initial mountain matrices immediately for crisp frame 1
+    this.trashManager.syncFromPileStore(this.pileStore, 0);
 
     this.facilities = new FacilitiesManager(this.textures);
     this.scene.add(this.facilities.group);
 
     this.truck = new OrangeGarbageTruck();
+    this.truck.onStartTipping = this.handleTruckStartTipping;
     this.scene.add(this.truck.group);
 
     this.playerMesh = new PlayerCharacterMesh();
-    this.playerY = 0;
+    this.playerY = this.pileStore.getSurfaceAt(this.playerX, this.playerZ).surfaceY;
     this.playerMesh.group.position.set(this.playerX, this.playerY, this.playerZ);
     this.scene.add(this.playerMesh.group);
 
@@ -220,7 +239,7 @@ export class GameScene {
     this.particleMesh = this.buildParticlePool();
     this.scene.add(this.particleMesh);
 
-    // Position camera initially behind character facing the Bantar Gebang mountain
+    // Position camera initially behind character facing the real Bantar Gebang trash mountain
     this.camTarget.set(this.playerX, this.playerY + 1.35, this.playerZ);
     this.updateCameraTransform();
 
@@ -230,6 +249,11 @@ export class GameScene {
     // Start render loop
     this.lastFrameMs = performance.now();
     this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  /** Exposes the live PhysicalPileStore for App/UI proximity queries, metrics, and [F] pickups. */
+  public getPileStore(): PhysicalPileStore {
+    return this.pileStore;
   }
 
   private buildEnvironment(): {
@@ -363,32 +387,14 @@ export class GameScene {
     const firstSync = this.latestState === null;
     this.latestState = state;
 
-    this.pilePhysics.syncNodes(state.worldTrash);
-
-    // Wake dump zone when Orange Truck begins a new arrival animation
-    if (
-      state.truck.activeAnimationSec > 0 &&
-      state.truck.arrivalCount !== this.lastTruckArrivalCount
-    ) {
-      this.lastTruckArrivalCount = state.truck.arrivalCount;
-      this.pilePhysics.wakeRadius(-12.5, -7.2, 6.5);
-    }
-
     if (firstSync) {
       this.playerX = state.player.x;
       this.playerZ = state.player.z;
       this.lastReportedX = this.playerX;
       this.lastReportedZ = this.playerZ;
-      this.playerY = this.pilePhysics.getSurfaceAt(
-        this.playerX,
-        this.playerZ,
-        _surfaceSample,
-      ).surfaceY;
+      this.playerY = this.pileStore.getSurfaceAt(this.playerX, this.playerZ).surfaceY;
       this.camTarget.set(this.playerX, this.playerY + 1.35, this.playerZ);
     }
-
-    this.mountain.updateDeformation(state.totalClearedKg);
-    this.trashManager.syncTrash(state.worldTrash, this.elapsedSec, this.pilePhysics);
   }
 
   /**
@@ -425,7 +431,7 @@ export class GameScene {
 
   public setQuality(preset: QualityPreset): void {
     const dpr = window.devicePixelRatio || 1;
-    this.mountain.setQuality(preset);
+    this.backdrop.setQuality(preset);
 
     if (preset === 'low') {
       this.renderer.setPixelRatio(Math.min(dpr, 1));
@@ -470,7 +476,7 @@ export class GameScene {
   public triggerPickupBurst(x: number, z: number, colorHex: string): void {
     this.playerMesh.triggerPickupBob();
     _pColor.set(colorHex);
-    const baseY = this.pilePhysics.getSurfaceAt(x, z, _surfaceSample).surfaceY + 0.35;
+    const baseY = this.pileStore.getSurfaceAt(x, z).surfaceY + 0.35;
 
     const count = 10;
     for (let i = 0; i < count; i++) {
@@ -500,8 +506,18 @@ export class GameScene {
     }
   }
 
+  /**
+   * Fired once per Orange Truck arrival right as the rear compactor bed tilts open:
+   * pours ~7 tons (~2,000–3,000+ real pickable 3D trash objects) directly into PhysicalPileStore!
+   */
+  private readonly handleTruckStartTipping = (dumpX: number, dumpZ: number): void => {
+    const dumpTons = this.latestState?.truck.dumpTonPerArrival ?? DEFAULT_WORLD_TUNING.truckDumpTons;
+    this.pileStore.queueTruckDump(dumpTons * 1000, dumpX, dumpZ);
+    this.pileStore.wakeRadius(dumpX, dumpZ, 5.5);
+  };
+
   private readonly handleTruckDumpBurst = (x: number, z: number): void => {
-    this.pilePhysics.wakeRadius(x, z, 5.5);
+    this.pileStore.wakeRadius(x, z, 5.5);
     this.triggerPickupBurst(x, z, '#FF6B1A');
     this.triggerPickupBurst(x + 1.2, z - 0.5, '#d4a373');
   };
@@ -519,16 +535,20 @@ export class GameScene {
   };
 
   private update(dt: number): void {
-    this.pilePhysics.step(dt);
+    this.pileStore.step(dt);
+    this.trashManager.syncFromPileStore(this.pileStore, this.elapsedSec);
     this.updatePlayerMovement(dt);
     this.updateCameraFollow(dt);
     this.updateParticles(dt);
-    this.mountain.update(this.elapsedSec);
+    this.backdrop.update(this.elapsedSec);
 
     if (this.latestState) {
-      this.trashManager.syncTrash(this.latestState.worldTrash, this.elapsedSec, this.pilePhysics);
       this.facilities.syncFacilities(this.latestState, dt);
-      this.truck.update(this.latestState.truck, this.handleTruckDumpBurst);
+      this.truck.update(
+        this.latestState.truck,
+        this.handleTruckDumpBurst,
+        this.handleTruckStartTipping,
+      );
       this.playerMesh.update(this.latestState, this.playerX, this.playerZ, dt, this.playerY);
     }
   }
@@ -567,7 +587,10 @@ export class GameScene {
       if (this.keysDown.has('KeyW') || (!this.wheelCapturedByUi && this.keysDown.has('ArrowUp'))) {
         inputForward += 1;
       }
-      if (this.keysDown.has('KeyS') || (!this.wheelCapturedByUi && this.keysDown.has('ArrowDown'))) {
+      if (
+        this.keysDown.has('KeyS') ||
+        (!this.wheelCapturedByUi && this.keysDown.has('ArrowDown'))
+      ) {
         inputForward -= 1;
       }
       if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) inputRight += 1;
@@ -619,15 +642,15 @@ export class GameScene {
       }
     }
 
-    // Wake nearby Verlet trash particles as the player walks across the pile
+    // Wake nearby trash cells under player footsteps as they climb the real pile
     const movedDist = Math.hypot(this.playerX - prevX, this.playerZ - prevZ);
     if (movedDist > 0.008) {
-      this.pilePhysics.wakeRadius(this.playerX, this.playerZ, 1.35);
+      this.pileStore.wakeRadius(this.playerX, this.playerZ, 1.4);
     }
 
-    // Smoothly track walkable Verlet pile surface height
-    this.pilePhysics.getSurfaceAt(this.playerX, this.playerZ, _surfaceSample);
-    this.playerY += (_surfaceSample.surfaceY - this.playerY) * Math.min(1, dt * 12);
+    // Smoothly track walkable physical pile surface height
+    const surface = this.pileStore.getSurfaceAt(this.playerX, this.playerZ);
+    this.playerY += (surface.surfaceY - this.playerY) * Math.min(1, dt * 12);
 
     // Roll Terjeblos sink-trap chance when moving over deep loose trash
     if (
@@ -637,17 +660,16 @@ export class GameScene {
       (state.player.sinkCooldownSec ?? 0) <= 0 &&
       this.callbacks.onTriggerSinkTrap
     ) {
-      const tuning = this.pilePhysics.getTuning();
-      if (_surfaceSample.depth >= tuning.sinkMinDepthMeters) {
+      if (surface.depth >= DEFAULT_WORLD_TUNING.sinkMinDepthMeters) {
         const bootsLvl = state.tools.safety_boots ?? 0;
         const apdFactor = (state.tools.apd_full ?? 0) > 0 ? 0.35 : 1.0;
         const chance =
-          tuning.sinkTriggerChancePerSec *
+          DEFAULT_WORLD_TUNING.sinkTriggerChancePerSec *
           Math.max(0.2, 1 - bootsLvl * 0.35) *
           apdFactor *
           dt;
         if (Math.random() < chance) {
-          this.callbacks.onTriggerSinkTrap(_surfaceSample.hasSharp, _surfaceSample.depth);
+          this.callbacks.onTriggerSinkTrap(surface.hasSharp, surface.depth);
         }
       }
     }
@@ -756,8 +778,8 @@ export class GameScene {
     );
     _raycaster.setFromCamera(_ndc, this.camera);
 
-    // 1. Check #22 E-Waste depth teaser props on the mountain face
-    const teaserHits = _raycaster.intersectObjects(this.mountain.teaserMeshes, true);
+    // 1. Check buried #22 E-Waste depth teaser props under the real mountain
+    const teaserHits = _raycaster.intersectObjects(this.backdrop.teaserMeshes, true);
     if (teaserHits.length > 0 && teaserHits[0].object.userData?.isDepthTeaser) {
       this.callbacks.onInspectDepthTeaser();
       return;
@@ -770,8 +792,7 @@ export class GameScene {
     if (_raycaster.ray.intersectPlane(_groundPlane, _hitPoint)) {
       this.targetX = Math.max(MIN_X, Math.min(MAX_X, _hitPoint.x));
       this.targetZ = Math.max(MIN_Z, Math.min(MAX_Z, _hitPoint.z));
-      const markerY =
-        this.pilePhysics.getSurfaceAt(this.targetX, this.targetZ, _surfaceSample).surfaceY + 0.08;
+      const markerY = this.pileStore.getSurfaceAt(this.targetX, this.targetZ).surfaceY + 0.08;
       this.moveMarker.position.set(this.targetX, markerY, this.targetZ);
       this.moveMarker.visible = true;
     }
@@ -930,7 +951,7 @@ export class GameScene {
       this.resizeObserver = null;
     }
 
-    this.mountain.dispose();
+    this.backdrop.dispose();
     this.trashManager.dispose();
     this.facilities.dispose();
     this.truck.dispose();

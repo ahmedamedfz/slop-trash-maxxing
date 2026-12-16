@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { PHASE1_ACTIVE_WASTE } from '../sim/config/wasteCatalog';
-import type { WorldTrashNode } from '../sim/types';
-import type { PilePhysicsEngine } from './pilePhysics';
+import type { PhysicalPileStore } from '../sim/pileStore';
 import type { ProceduralTextureSet } from './textures';
 
-const MAX_INSTANCES_PER_TYPE = 64;
+/** Initial capacity per waste type (10 types × 2,048 = 20,480 immediate capacity; doubles dynamically with ZERO cap). */
+const INITIAL_CAPACITY_PER_TYPE = 2048;
 
-// Preallocated scratch objects for zero-allocation syncTrash()
+// Preallocated scratch objects for zero-allocation syncFromPileStore()
 const _pos = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
 const _scale = new THREE.Vector3();
@@ -21,13 +21,20 @@ interface PartSpec {
   localMatrix: THREE.Matrix4;
 }
 
+interface PoolPart {
+  mesh: THREE.InstancedMesh;
+  geometry: THREE.BufferGeometry;
+  material: THREE.Material;
+  localMatrix: THREE.Matrix4;
+  partIndex: number;
+}
+
 interface TrashPool {
   itemId: string;
-  parts: Array<{
-    mesh: THREE.InstancedMesh;
-    localMatrix: THREE.Matrix4;
-  }>;
+  typeIdx: number;
+  parts: PoolPart[];
   instanceUids: string[];
+  capacity: number;
   activeCount: number;
   glints: boolean;
 }
@@ -93,8 +100,16 @@ function buildPartsForWaste(
       });
       return {
         parts: [
-          { geometry: bodyGeo, material: bodyMat, localMatrix: makeLocalMatrix(0, 0.27, 0, 0.12, 0, 0.2) },
-          { geometry: labelGeo, material: labelMat, localMatrix: makeLocalMatrix(0, 0.28, 0, 0.12, 0, 0.2) },
+          {
+            geometry: bodyGeo,
+            material: bodyMat,
+            localMatrix: makeLocalMatrix(0, 0.27, 0, 0.12, 0, 0.2),
+          },
+          {
+            geometry: labelGeo,
+            material: labelMat,
+            localMatrix: makeLocalMatrix(0, 0.28, 0, 0.12, 0, 0.2),
+          },
         ],
         glints: false,
       };
@@ -109,7 +124,11 @@ function buildPartsForWaste(
       });
       return {
         parts: [
-          { geometry: boxGeo, material: boxMat, localMatrix: makeLocalMatrix(0, 0.17, 0, 0, 0.1, 0.05) },
+          {
+            geometry: boxGeo,
+            material: boxMat,
+            localMatrix: makeLocalMatrix(0, 0.17, 0, 0, 0.1, 0.05),
+          },
         ],
         glints: false,
       };
@@ -128,8 +147,16 @@ function buildPartsForWaste(
       });
       return {
         parts: [
-          { geometry: clumpGeo, material: clumpMat, localMatrix: makeLocalMatrix(0, 0.22, 0, 0.2, 0, 0.1, 1.15, 0.8, 1.05) },
-          { geometry: leafGeo, material: leafMat, localMatrix: makeLocalMatrix(0.12, 0.34, 0.04, 0.3, 0.5, -0.5) },
+          {
+            geometry: clumpGeo,
+            material: clumpMat,
+            localMatrix: makeLocalMatrix(0, 0.22, 0, 0.2, 0, 0.1, 1.15, 0.8, 1.05),
+          },
+          {
+            geometry: leafGeo,
+            material: leafMat,
+            localMatrix: makeLocalMatrix(0.12, 0.34, 0.04, 0.3, 0.5, -0.5),
+          },
         ],
         glints: false,
       };
@@ -148,8 +175,16 @@ function buildPartsForWaste(
       });
       return {
         parts: [
-          { geometry: shaftGeo, material: boneMat, localMatrix: makeLocalMatrix(0, 0.14, 0, 0, 0, Math.PI / 2 - 0.15) },
-          { geometry: knobGeo, material: knobMat, localMatrix: makeLocalMatrix(0.28, 0.17, 0, 0, 0, 0) },
+          {
+            geometry: shaftGeo,
+            material: boneMat,
+            localMatrix: makeLocalMatrix(0, 0.14, 0, 0, 0, Math.PI / 2 - 0.15),
+          },
+          {
+            geometry: knobGeo,
+            material: knobMat,
+            localMatrix: makeLocalMatrix(0.28, 0.17, 0, 0, 0, 0),
+          },
         ],
         glints: false,
       };
@@ -170,8 +205,16 @@ function buildPartsForWaste(
       });
       return {
         parts: [
-          { geometry: pillowGeo, material: pillowMat, localMatrix: makeLocalMatrix(0, 0.1, 0, 0.15, 0.2, -0.18) },
-          { geometry: stripeGeo, material: stripeMat, localMatrix: makeLocalMatrix(0, 0.105, 0, 0.15, 0.2, -0.18) },
+          {
+            geometry: pillowGeo,
+            material: pillowMat,
+            localMatrix: makeLocalMatrix(0, 0.1, 0, 0.15, 0.2, -0.18),
+          },
+          {
+            geometry: stripeGeo,
+            material: stripeMat,
+            localMatrix: makeLocalMatrix(0, 0.105, 0, 0.15, 0.2, -0.18),
+          },
         ],
         glints: true,
       };
@@ -190,8 +233,16 @@ function buildPartsForWaste(
       });
       return {
         parts: [
-          { geometry: foldGeo, material: foldMat, localMatrix: makeLocalMatrix(0, 0.12, 0, 0.04, 0, 0.06) },
-          { geometry: collarGeo, material: collarMat, localMatrix: makeLocalMatrix(0.04, 0.22, -0.06, 0, 0.15, 0) },
+          {
+            geometry: foldGeo,
+            material: foldMat,
+            localMatrix: makeLocalMatrix(0, 0.12, 0, 0.04, 0, 0.06),
+          },
+          {
+            geometry: collarGeo,
+            material: collarMat,
+            localMatrix: makeLocalMatrix(0.04, 0.22, -0.06, 0, 0.15, 0),
+          },
         ],
         glints: false,
       };
@@ -212,8 +263,16 @@ function buildPartsForWaste(
       });
       return {
         parts: [
-          { geometry: canGeo, material: canMat, localMatrix: makeLocalMatrix(0, 0.21, 0, 0.1, 0, 0.15) },
-          { geometry: rimGeo, material: rimMat, localMatrix: makeLocalMatrix(-0.03, 0.42, 0.02, 0.1, 0, 0.15) },
+          {
+            geometry: canGeo,
+            material: canMat,
+            localMatrix: makeLocalMatrix(0, 0.21, 0, 0.1, 0, 0.15),
+          },
+          {
+            geometry: rimGeo,
+            material: rimMat,
+            localMatrix: makeLocalMatrix(-0.03, 0.42, 0.02, 0.1, 0, 0.15),
+          },
         ],
         glints: true,
       };
@@ -234,8 +293,16 @@ function buildPartsForWaste(
       });
       return {
         parts: [
-          { geometry: barGeo, material: barMat, localMatrix: makeLocalMatrix(0, 0.12, 0, 0.08, 0.25, 0.12) },
-          { geometry: spikeGeo, material: spikeMat, localMatrix: makeLocalMatrix(0.08, 0.24, 0.05, 0.55, 0.2, -0.65) },
+          {
+            geometry: barGeo,
+            material: barMat,
+            localMatrix: makeLocalMatrix(0, 0.12, 0, 0.08, 0.25, 0.12),
+          },
+          {
+            geometry: spikeGeo,
+            material: spikeMat,
+            localMatrix: makeLocalMatrix(0.08, 0.24, 0.05, 0.55, 0.2, -0.65),
+          },
         ],
         glints: false,
       };
@@ -263,8 +330,16 @@ function buildPartsForWaste(
       });
       return {
         parts: [
-          { geometry: shardGeo, material: shardMat, localMatrix: makeLocalMatrix(0, 0.22, 0, 0.25, 0.2, -0.35) },
-          { geometry: shard2Geo, material: shard2Mat, localMatrix: makeLocalMatrix(-0.16, 0.14, 0.12, 0.4, 0.6, 0.2, 1.2, 0.5, 0.8) },
+          {
+            geometry: shardGeo,
+            material: shardMat,
+            localMatrix: makeLocalMatrix(0, 0.22, 0, 0.25, 0.2, -0.35),
+          },
+          {
+            geometry: shard2Geo,
+            material: shard2Mat,
+            localMatrix: makeLocalMatrix(-0.16, 0.14, 0.12, 0.4, 0.6, 0.2, 1.2, 0.5, 0.8),
+          },
         ],
         glints: true,
       };
@@ -272,13 +347,21 @@ function buildPartsForWaste(
   }
 }
 
+/**
+ * Dynamic, uncapped GPU InstancedMesh renderer for PhysicalPileStore.
+ * Starts at 2,048 instances per waste type (20,480 total) and doubles automatically
+ * with zero hard cap, using dirtyTypeMask for 0ms CPU / 0-byte GPU idle frames.
+ */
 export class TrashInstanceManager {
   public readonly group = new THREE.Group();
-  private readonly pools = new Map<string, TrashPool>();
+  private readonly poolsByIndex: TrashPool[] = [];
   private readonly raycastTargets: THREE.InstancedMesh[] = [];
   private readonly meshToPool = new Map<THREE.InstancedMesh, TrashPool>();
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
+
+  // Preallocated scratch counters per waste type (zero per-frame heap allocations)
+  private readonly dirtyTypeCounts: Int32Array;
 
   // Selection highlight beacon for the currently selected [F] scroll list item
   private readonly highlightGroup = new THREE.Group();
@@ -288,6 +371,7 @@ export class TrashInstanceManager {
 
   constructor(textures: ProceduralTextureSet) {
     this.group.name = 'TrashInstanceManager';
+    this.dirtyTypeCounts = new Int32Array(Math.max(16, PHASE1_ACTIVE_WASTE.length));
 
     // Crisp glowing ground ring + bobbing pointer arrow for [F] target selection
     const hlRingGeo = new THREE.RingGeometry(0.42, 0.58, 24);
@@ -322,12 +406,15 @@ export class TrashInstanceManager {
     this.highlightGroup.visible = false;
     this.group.add(this.highlightGroup);
 
-    for (const waste of PHASE1_ACTIVE_WASTE) {
+    for (let typeIdx = 0; typeIdx < PHASE1_ACTIVE_WASTE.length; typeIdx++) {
+      const waste = PHASE1_ACTIVE_WASTE[typeIdx];
       const built = buildPartsForWaste(waste.id, waste.colorHex, waste.accentHex, textures);
       const pool: TrashPool = {
         itemId: waste.id,
+        typeIdx,
         parts: [],
-        instanceUids: new Array<string>(MAX_INSTANCES_PER_TYPE).fill(''),
+        instanceUids: new Array<string>(INITIAL_CAPACITY_PER_TYPE).fill(''),
+        capacity: INITIAL_CAPACITY_PER_TYPE,
         activeCount: 0,
         glints: built.glints,
       };
@@ -337,15 +424,21 @@ export class TrashInstanceManager {
         this.geometries.push(spec.geometry);
         this.materials.push(spec.material);
 
-        const inst = new THREE.InstancedMesh(spec.geometry, spec.material, MAX_INSTANCES_PER_TYPE);
-        inst.count = 0;
-        inst.castShadow = p === 0; // Primary silhouette casts shadow; accent skips shadow pass
-        inst.receiveShadow = true;
-        inst.frustumCulled = false; // Bounding sphere updated via dynamic instances
-        inst.name = `trash_${waste.id}_p${p}`;
-
+        const inst = this.createInstancedPartMesh(
+          waste.id,
+          p,
+          spec.geometry,
+          spec.material,
+          INITIAL_CAPACITY_PER_TYPE,
+        );
         this.group.add(inst);
-        pool.parts.push({ mesh: inst, localMatrix: spec.localMatrix });
+        pool.parts.push({
+          mesh: inst,
+          geometry: spec.geometry,
+          material: spec.material,
+          localMatrix: spec.localMatrix,
+          partIndex: p,
+        });
 
         // Only primary part needs raycasting for snappy picking
         if (p === 0) {
@@ -354,8 +447,73 @@ export class TrashInstanceManager {
         }
       }
 
-      this.pools.set(waste.id, pool);
+      this.poolsByIndex.push(pool);
     }
+  }
+
+  private createInstancedPartMesh(
+    itemId: string,
+    partIndex: number,
+    geometry: THREE.BufferGeometry,
+    material: THREE.Material,
+    capacity: number,
+  ): THREE.InstancedMesh {
+    const inst = new THREE.InstancedMesh(geometry, material, capacity);
+    inst.count = 0;
+    inst.castShadow = partIndex === 0; // Primary silhouette casts shadow; accent skips shadow pass
+    inst.receiveShadow = true;
+    inst.frustumCulled = false; // Dynamic world-spanning pile
+    inst.name = `trash_${itemId}_p${partIndex}`;
+    return inst;
+  }
+
+  /**
+   * Dynamically doubles a waste type's InstancedMesh capacity whenever live count exceeds it.
+   * Cleanly disposes the replaced InstancedMesh instanceMatrix buffer to prevent GPU leaks.
+   */
+  private growPool(pool: TrashPool, needed: number): void {
+    let nextCap = pool.capacity * 2;
+    while (nextCap < needed) {
+      nextCap *= 2;
+    }
+
+    for (let p = 0; p < pool.parts.length; p++) {
+      const part = pool.parts[p];
+      const oldMesh = part.mesh;
+
+      this.group.remove(oldMesh);
+      if (part.partIndex === 0) {
+        this.meshToPool.delete(oldMesh);
+        const targetIdx = this.raycastTargets.indexOf(oldMesh);
+        if (targetIdx !== -1) {
+          this.raycastTargets.splice(targetIdx, 1);
+        }
+      }
+      // Frees the old instanceMatrix GPU buffer without disposing shared geometry/material
+      oldMesh.dispose();
+
+      const nextMesh = this.createInstancedPartMesh(
+        pool.itemId,
+        part.partIndex,
+        part.geometry,
+        part.material,
+        nextCap,
+      );
+      this.group.add(nextMesh);
+      part.mesh = nextMesh;
+
+      if (part.partIndex === 0) {
+        this.raycastTargets.push(nextMesh);
+        this.meshToPool.set(nextMesh, pool);
+      }
+    }
+
+    const oldLen = pool.instanceUids.length;
+    pool.instanceUids.length = nextCap;
+    for (let i = oldLen; i < nextCap; i++) {
+      pool.instanceUids[i] = '';
+    }
+    pool.capacity = nextCap;
   }
 
   /** Sets the UID of the item currently highlighted in the player's [F] scroll list. */
@@ -367,81 +525,109 @@ export class TrashInstanceManager {
   }
 
   /**
-   * Synchronizes all visible WorldTrashNodes into GPU InstancedMesh buffers
-   * using live Verlet particle positions from PilePhysicsEngine.
-   * Zero per-frame heap allocations!
+   * Synchronizes GPU InstancedMesh buffers directly from PhysicalPileStore's Structure-of-Arrays.
+   * - If `pile.dirtyTypeMask === 0`, skips ALL matrix rebuilds & GPU uploads (0ms CPU, 0 bytes GPU!).
+   * - For dirty types only, dynamically grows buffers if needed and uploads updated matrices.
+   * - Zero per-frame heap allocations during steady-state updates!
    */
-  public syncTrash(
-    nodes: readonly WorldTrashNode[],
-    timeSec: number,
-    physics?: PilePhysicsEngine,
-  ): void {
-    // Reset counts
-    this.pools.forEach((pool) => {
-      pool.activeCount = 0;
-    });
+  public syncFromPileStore(pile: PhysicalPileStore, timeSec: number): void {
+    const dirtyMask = pile.dirtyTypeMask;
+    const poolCount = this.poolsByIndex.length;
 
-    let foundHighlighted = false;
+    if (dirtyMask !== 0) {
+      const totalSlots = pile.count;
+      const aliveArr = pile.alive;
+      const typeArr = pile.typeIdx;
+      const xArr = pile.x;
+      const yArr = pile.y;
+      const zArr = pile.z;
+      const rotYArr = pile.rotY;
+      const scaleArr = pile.scale;
+      const radiusArr = pile.radius;
+      const uidList = pile.uidList;
 
-    for (let i = 0; i < nodes.length; i++) {
-      const node = nodes[i];
-      const pool = this.pools.get(node.itemId);
-      if (!pool || pool.activeCount >= MAX_INSTANCES_PER_TYPE) {
-        continue;
+      // Pass 1: Count alive instances per dirty type to grow any overflowing InstancedMesh once
+      this.dirtyTypeCounts.fill(0);
+      for (let i = 0; i < totalSlots; i++) {
+        if (aliveArr[i] === 0) continue;
+        const t = typeArr[i];
+        if (t < poolCount && (dirtyMask & (1 << t)) !== 0) {
+          this.dirtyTypeCounts[t]++;
+        }
       }
 
-      const idx = pool.activeCount;
-      pool.instanceUids[idx] = node.uid;
-      pool.activeCount = idx + 1;
-
-      const particle = physics?.getParticle(node.uid);
-      const px = particle ? particle.x : node.x;
-      const pz = particle ? particle.z : node.z;
-      const baseY = particle
-        ? Math.max(0.02, particle.y - particle.radius * 0.55)
-        : Math.max(0.02, node.y ?? 0.06);
-      const bob = pool.glints ? Math.sin(timeSec * 3.0 + px * 1.7 + pz) * 0.025 : 0;
-      const itemY = baseY + bob;
-
-      _pos.set(px, itemY, pz);
-      _euler.set(0, node.rotY, 0);
-      _quat.setFromEuler(_euler);
-      const s = node.scale || 1;
-      _scale.set(s, s, s);
-      _baseMat.compose(_pos, _quat, _scale);
-
-      for (let p = 0; p < pool.parts.length; p++) {
-        const part = pool.parts[p];
-        _localMat.copy(part.localMatrix);
-        _finalMat.multiplyMatrices(_baseMat, _localMat);
-        part.mesh.setMatrixAt(idx, _finalMat);
+      for (let t = 0; t < poolCount; t++) {
+        if ((dirtyMask & (1 << t)) === 0) continue;
+        const pool = this.poolsByIndex[t];
+        const needed = this.dirtyTypeCounts[t];
+        if (needed > pool.capacity) {
+          this.growPool(pool, needed);
+        }
+        pool.activeCount = 0;
       }
 
-      if (this.highlightedUid && node.uid === this.highlightedUid) {
-        foundHighlighted = true;
+      // Pass 2: Write transforms for dirty waste types directly into GPU matrix buffers
+      for (let i = 0; i < totalSlots; i++) {
+        if (aliveArr[i] === 0) continue;
+        const t = typeArr[i];
+        if (t >= poolCount || (dirtyMask & (1 << t)) === 0) continue;
+
+        const pool = this.poolsByIndex[t];
+        const idx = pool.activeCount;
+        pool.activeCount = idx + 1;
+        pool.instanceUids[idx] = uidList[i] ?? '';
+
+        const px = xArr[i];
+        const pz = zArr[i];
+        const baseY = Math.max(0.02, yArr[i] - radiusArr[i] * 0.55);
+        const s = scaleArr[i] || 1;
+
+        _pos.set(px, baseY, pz);
+        _euler.set(0, rotYArr[i], 0);
+        _quat.setFromEuler(_euler);
+        _scale.set(s, s, s);
+        _baseMat.compose(_pos, _quat, _scale);
+
+        const parts = pool.parts;
+        for (let p = 0; p < parts.length; p++) {
+          const part = parts[p];
+          _localMat.copy(part.localMatrix);
+          _finalMat.multiplyMatrices(_baseMat, _localMat);
+          part.mesh.setMatrixAt(idx, _finalMat);
+        }
+      }
+
+      // Commit counts & dirty flags only for types that changed
+      for (let t = 0; t < poolCount; t++) {
+        if ((dirtyMask & (1 << t)) === 0) continue;
+        const pool = this.poolsByIndex[t];
+        const parts = pool.parts;
+        for (let p = 0; p < parts.length; p++) {
+          const mesh = parts[p].mesh;
+          mesh.count = pool.activeCount;
+          mesh.instanceMatrix.needsUpdate = true;
+        }
+      }
+
+      pile.clearDirtyMask();
+    }
+
+    // Update [F] selection highlight beacon from live pile position even when pile is asleep
+    if (this.highlightedUid) {
+      const hlPos = pile.getParticlePosition(this.highlightedUid);
+      if (hlPos) {
         this.highlightGroup.visible = true;
-        this.highlightGroup.position.set(px, baseY, pz);
+        this.highlightGroup.position.set(hlPos.x, Math.max(0.02, hlPos.y), hlPos.z);
         const pulse = 0.94 + Math.sin(timeSec * 6.5) * 0.12;
         this.highlightRing.scale.set(pulse, pulse, pulse);
         this.highlightArrow.position.y = 1.02 + Math.sin(timeSec * 5.2) * 0.16;
         this.highlightArrow.rotation.y = timeSec * 2.4;
+      } else {
+        this.highlightGroup.visible = false;
       }
-    }
-
-    if (!foundHighlighted) {
+    } else {
       this.highlightGroup.visible = false;
     }
-
-    // Commit counts & dirty flags
-    this.pools.forEach((pool) => {
-      for (let p = 0; p < pool.parts.length; p++) {
-        const mesh = pool.parts[p].mesh;
-        mesh.count = pool.activeCount;
-        if (pool.activeCount > 0) {
-          mesh.instanceMatrix.needsUpdate = true;
-        }
-      }
-    });
   }
 
   /**
@@ -462,6 +648,12 @@ export class TrashInstanceManager {
   }
 
   public dispose(): void {
+    for (let t = 0; t < this.poolsByIndex.length; t++) {
+      const parts = this.poolsByIndex[t].parts;
+      for (let p = 0; p < parts.length; p++) {
+        parts[p].mesh.dispose();
+      }
+    }
     for (const g of this.geometries) {
       g.dispose();
     }

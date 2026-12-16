@@ -7,5 +7,6 @@ export * from './config/gameConfig';
 export * from './config/machines';
 export * from './config/upgrades';
 export * from './tagEngine';
+export * from './pileStore';
 export * from './engine';
 export * from './offline';

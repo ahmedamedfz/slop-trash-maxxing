@@ -1,12 +1,12 @@
-import { INITIAL_MOUNTAIN_KG, type GameConfig, type WorldTuningConfig } from '../types';
+import type { GameConfig, WorldTuningConfig } from '../types';
 import { DEFAULT_HEALING_ITEMS } from './healing';
 import { DEFAULT_WASTE_TAGS } from './tagCatalog';
 import { WASTE_CATALOG } from './wasteCatalog';
 
 export const DEFAULT_WORLD_TUNING: WorldTuningConfig = {
   truckIntervalSec: 90,
-  truckDumpTons: 8,
-  initialMountainKg: INITIAL_MOUNTAIN_KG,
+  truckDumpTons: 7,
+  initialMountainKg: 0, // Computed live from actual sum of real physical trash objects
   fatiguePerPickup: 1.6,
   fatiguePerMoveMeter: 0.14,
   fatigueMaxCapPenalty: 62,
@@ -20,11 +20,11 @@ export const DEFAULT_WORLD_TUNING: WorldTuningConfig = {
   sinkInjuryPerSec: 4.5,
   sinkSharpMultiplier: 1.9,
   sinkCooldownSec: 8,
-  spatialGridCellSize: 1.6,
+  spatialGridCellSize: 1.45,
   verletSubsteps: 2,
-  particleRadius: 0.34,
-  sleepVelocityThreshold: 0.04,
-  activePileTargetCount: 210,
+  particleRadius: 0.36,
+  sleepVelocityThreshold: 0.045,
+  activePileTargetCount: 4200,
 };
 
 export const DEFAULT_GAME_CONFIG: GameConfig = {

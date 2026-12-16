@@ -74,7 +74,11 @@ export class LocalStoragePersistenceAdapter implements PersistenceAdapter {
   save(state: GameState): void {
     if (!this.storage) return;
     try {
-      this.storage.setItem(this.storageKey, JSON.stringify(state));
+      const compactState: GameState = {
+        ...state,
+        worldTrash: [],
+      };
+      this.storage.setItem(this.storageKey, JSON.stringify(compactState));
     } catch {
       // Ignore storage quota or private-mode errors gracefully
     }

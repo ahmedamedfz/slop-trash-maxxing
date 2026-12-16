@@ -178,16 +178,16 @@ describe('tagEngine', () => {
       const cleanOnly = evaluateLapakSell(state, 'clean_only');
       expect(cleanOnly.soldItems).toHaveLength(1);
       expect(cleanOnly.soldItems[0].itemId).toBe('plastic_pet_clear');
-      // 2 * 0.25kg * 4800 = 2400 Rp
-      expect(cleanOnly.totalRp).toBe(2400);
+      // 2 * 0.15kg * 5200 = 1560 Rp
+      expect(cleanOnly.totalRp).toBe(1560);
       expect(cleanOnly.dirtyPenaltyApplied).toBe(false);
       expect(cleanOnly.rejectedOrganicCount).toBe(3);
 
       const sellAll = evaluateLapakSell(state, 'all');
       expect(sellAll.soldItems).toHaveLength(2);
       expect(sellAll.dirtyPenaltyApplied).toBe(true);
-      // Dirty PET: 2 * 0.3kg * 4400 * 0.4 = 1056 Rp -> total 3456 Rp
-      expect(sellAll.totalRp).toBe(2400 + 1056);
+      // Dirty PET: 2 * 0.25kg * 4400 * 0.4 = 880 Rp -> total 2440 Rp
+      expect(sellAll.totalRp).toBe(1560 + 880);
       expect(sellAll.rejectedOrganicCount).toBe(3);
 
       // Group filter sells only matching WasteGroup

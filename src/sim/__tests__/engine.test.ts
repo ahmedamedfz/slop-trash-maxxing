@@ -10,7 +10,7 @@ import {
 } from '../engine';
 import { calculateOfflineProgress } from '../offline';
 import { getEffectiveMaxStamina, getPlayerMoveSpeed } from '../tagEngine';
-import { INITIAL_MOUNTAIN_KG, type GameState } from '../types';
+import type { GameState } from '../types';
 
 function withTrashNode(state: GameState, uid: string, itemId: string): GameState {
   return {
@@ -23,10 +23,10 @@ function withTrashNode(state: GameState, uid: string, itemId: string): GameState
 }
 
 describe('engine', () => {
-  it('initializes clean starter state with 210 stacked trash nodes in active pile bounds', () => {
+  it('initializes clean starter state with configured stacked trash nodes in active pile bounds', () => {
     const state = createInitialState(() => 0.5);
     expect(state.rupiah).toBe(0);
-    expect(state.mountainRemainingKg).toBe(INITIAL_MOUNTAIN_KG);
+    expect(state.mountainRemainingKg).toBe(DEFAULT_WORLD_TUNING.initialMountainKg);
     expect(state.player.x).toBe(0);
     expect(state.player.z).toBe(4.5);
     expect(state.player.facingYaw).toBe(0);
@@ -37,7 +37,7 @@ describe('engine', () => {
     expect(state.player.dirtyFeedbackTimerSec).toBe(0);
     expect(state.pickedKgByItem).toEqual({});
     expect(state.truck.countdownSec).toBe(90);
-    expect(state.truck.dumpTonPerArrival).toBe(8);
+    expect(state.truck.dumpTonPerArrival).toBe(DEFAULT_WORLD_TUNING.truckDumpTons);
     expect(state.worldTrash).toHaveLength(DEFAULT_WORLD_TUNING.activePileTargetCount);
     expect(state.machines.composter.mode).toBe('compost');
 
@@ -71,13 +71,14 @@ describe('engine', () => {
     };
 
     const res = dispatchAction(state, { type: 'SELL_AT_LOAK', mode: 'clean_only' });
-    expect(res.state.rupiah).toBe(2400);
+    // 2 * 0.15kg * 5200 Rp/kg = 1560 Rp
+    expect(res.state.rupiah).toBe(1560);
     expect(res.state.inventory.plastic_pet_clear).toBeUndefined();
     expect(res.state.inventory.plastic_pet_dirty?.count).toBe(2);
     expect(res.events).toContainEqual(
       expect.objectContaining({
         type: 'SOLD_AT_LOAK',
-        rp: 2400,
+        rp: 1560,
         dirtyPenaltyApplied: false,
       }),
     );
@@ -226,13 +227,13 @@ describe('engine', () => {
       const stepped = stepSimulation(dep.state, 4.1);
       expect(stepped.state.machines.washer.queue).toHaveLength(0);
       expect(stepped.state.machines.press_rdf.queue).toHaveLength(0);
-      // 4400 * 0.3 * 1.5 = 1980 Rp
-      expect(stepped.state.rupiah).toBe(1980);
+      // 4400 * 0.25 * 1.5 = 1650 Rp
+      expect(stepped.state.rupiah).toBe(1650);
       expect(stepped.events).toContainEqual(
         expect.objectContaining({
           type: 'MACHINE_PAYOUT',
           machineId: 'washer',
-          rp: 1980,
+          rp: 1650,
         }),
       );
     });
@@ -260,8 +261,8 @@ describe('engine', () => {
       });
       expect(step1.state.machines.press_rdf.queue).toHaveLength(1);
       expect(step1.state.machines.press_rdf.queue[0].washed).toBe(true);
-      // Expected washed synergy payout: round(4400 * 0.3 * 3.0 * 1.0 * 1.45) = 5742 Rp
-      expect(step1.state.machines.press_rdf.queue[0].payoutRp).toBe(5742);
+      // Expected washed synergy payout: round(4400 * 0.25 * 3.0 * 1.0 * 1.45) = 4785 Rp
+      expect(step1.state.machines.press_rdf.queue[0].payoutRp).toBe(4785);
       expect(step1.state.rupiah).toBe(0);
 
       // Finish 2nd item (textile_clothes, 4s -> chains to thrift) + press_rdf (5s)
@@ -274,8 +275,8 @@ describe('engine', () => {
       });
       // Finish thrift too
       const step3 = stepSimulation(step2.state, 10.0);
-      // Clothes synergy payout: round(3500 * 0.7 * 3.4 * 1.0 * 1.5) = 12495 Rp
-      expect(step3.state.rupiah).toBe(5742 + 12495);
+      // Clothes synergy payout: round(3500 * 2.5 * 3.4 * 1.0 * 1.5) = 44625 Rp
+      expect(step3.state.rupiah).toBe(4785 + 44625);
     });
 
     it('gracefully falls back to auto-sell when downstream hopper is full', () => {
@@ -304,13 +305,13 @@ describe('engine', () => {
 
       expect(stepped.state.machines.press_rdf.queue).toHaveLength(cap);
       expect(stepped.events.some((e) => e.type === 'MACHINE_CHAINED')).toBe(false);
-      // Fallback auto-sell: round(2200 * 0.35 * 1.4) = 1078 Rp
-      expect(stepped.state.rupiah).toBe(1078);
+      // Fallback auto-sell: round(2200 * 0.1 * 1.4) = 308 Rp
+      expect(stepped.state.rupiah).toBe(308);
       expect(stepped.events).toContainEqual(
         expect.objectContaining({
           type: 'MACHINE_PAYOUT',
           machineId: 'washer',
-          rp: 1078,
+          rp: 308,
         }),
       );
     });
@@ -346,16 +347,16 @@ describe('engine', () => {
     const afterTruck = stepSimulation(r5.state, 90);
     expect(afterTruck.state.truck.arrivalCount).toBe(1);
     expect(afterTruck.state.truck.activeAnimationSec).toBe(10);
-    expect(afterTruck.state.mountainRemainingKg).toBe(beforeMountain + 8_000);
+    expect(afterTruck.state.mountainRemainingKg).toBe(beforeMountain + 7_000);
     expect(afterTruck.events).toContainEqual({
       type: 'TRUCK_ARRIVED',
       arrivalCount: 1,
-      tonsAdded: 8,
+      tonsAdded: 7,
     });
 
     // Net rate stats stay intentionally net-negative
     const stats = getNetRateStats(afterTruck.state);
-    expect(stats.inflowKgPerMin).toBeCloseTo((8000 / 90) * 60, 2);
+    expect(stats.inflowKgPerMin).toBeCloseTo((7000 / 90) * 60, 2);
     expect(stats.netKgPerMin).toBeLessThan(0);
 
     // Milestone check at 50 kg

@@ -1,7 +1,8 @@
 import { DEFAULT_WORLD_TUNING } from './config/gameConfig';
 import { MACHINE_DEFS } from './config/machines';
 import { BAG_DEFS } from './config/upgrades';
-import { WASTE_BY_ID } from './config/wasteCatalog';
+import { PHASE1_ACTIVE_WASTE, WASTE_BY_ID } from './config/wasteCatalog';
+import type { PhysicalPileStore } from './pileStore';
 import type {
   BagId,
   ComposterMode,
@@ -14,6 +15,7 @@ import type {
   ToolId,
   WasteGroup,
   WasteItemDef,
+  WorldTrashNode,
   WorldTuningConfig,
 } from './types';
 
@@ -212,6 +214,93 @@ export function getNearbyTrashItems(
     }
 
     const prioritized = evaluation.allowed && (hasHookPro || (hasMagnet && isMetallic));
+
+    candidates.push({
+      node,
+      item,
+      distance,
+      canPick: evaluation.allowed,
+      ...(evaluation.reason ? { blockReason: evaluation.reason } : {}),
+      hazardWarning,
+      prioritized,
+    });
+  }
+
+  candidates.sort((a, b) => {
+    if (a.prioritized !== b.prioritized) {
+      return a.prioritized ? -1 : 1;
+    }
+    if (a.distance !== b.distance) {
+      return a.distance - b.distance;
+    }
+    return a.node.uid.localeCompare(b.node.uid);
+  });
+
+  return candidates;
+}
+
+export function getNearbyTrashFromPile(
+  state: GameState,
+  pile: PhysicalPileStore,
+  x: number,
+  z: number,
+  radius?: number,
+): NearbyTrashCandidate[] {
+  const sortingHookLv = state.tools.sorting_hook ?? 0;
+  const handMagnetLv = state.tools.hand_magnet ?? 0;
+  const hasHookPro = sortingHookLv >= 2;
+  const hasMagnet = handMagnetLv >= 1;
+  const hasCutproof = (state.tools.cutproof_gloves ?? 0) >= 1;
+  const hasRubber = (state.tools.rubber_gloves ?? 0) >= 1;
+  const hasFullApd = (state.tools.apd_full ?? 0) >= 1;
+
+  const baseRadius = radius ?? BASE_NEARBY_RADIUS + sortingHookLv * HOOK_NEARBY_RADIUS_STEP;
+  const searchRadius = hasMagnet
+    ? baseRadius + handMagnetLv * MAGNET_NEARBY_RADIUS_STEP
+    : baseRadius;
+
+  const nearbyIndices = pile.queryNearbyIndices(x, z, searchRadius, 64);
+  const candidates: NearbyTrashCandidate[] = [];
+
+  for (let i = 0; i < nearbyIndices.length; i++) {
+    const idx = nearbyIndices[i];
+    if (pile.alive[idx] === 0) continue;
+
+    const item = PHASE1_ACTIVE_WASTE[pile.typeIdx[idx]];
+    if (!item) continue;
+
+    const isMetallic = item.tags.includes('Metallic');
+    const effectiveRadius =
+      hasMagnet && isMetallic ? baseRadius + handMagnetLv * MAGNET_NEARBY_RADIUS_STEP : baseRadius;
+
+    const px = pile.x[idx];
+    const py = pile.y[idx];
+    const pz = pile.z[idx];
+    const distance = Math.hypot(px - x, pz - z);
+    if (distance > effectiveRadius) continue;
+
+    const evaluation = evaluatePickup(state, item);
+
+    let hazardWarning: HazardWarning = null;
+    if (item.tags.includes('Toxic')) {
+      hazardWarning = 'toxic';
+    } else if (item.tags.includes('Sharp') && !hasCutproof && !hasFullApd) {
+      hazardWarning = 'sharp';
+    } else if (item.tags.includes('Dirty') && !hasRubber && !hasFullApd) {
+      hazardWarning = 'dirty';
+    }
+
+    const prioritized = evaluation.allowed && (hasHookPro || (hasMagnet && isMetallic));
+
+    const node: WorldTrashNode = {
+      uid: pile.uidList[idx],
+      itemId: item.id,
+      x: px,
+      y: py,
+      z: pz,
+      rotY: pile.rotY[idx],
+      scale: pile.scale[idx],
+    };
 
     candidates.push({
       node,

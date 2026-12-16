@@ -1,12 +1,16 @@
 import * as THREE from 'three';
 import type { TruckState } from '../sim/types';
 
-// Preallocated scratch vectors for zero-allocation spline animation
+// Preallocated scratch vectors for zero-allocation spline animation along the west road
+// Pulls up right to the active landfill dumping edge so the 7-ton cascade pours into (-9.5, -4.5)
 const _p0 = new THREE.Vector3(-20.5, 0, 26);
-const _p1 = new THREE.Vector3(-20.5, 0, 4);
-const _p2 = new THREE.Vector3(-15.5, 0, -6.8);
+const _p1 = new THREE.Vector3(-20.5, 0, 2.5);
+const _p2 = new THREE.Vector3(-12.2, 0, -4.5);
 const _pos = new THREE.Vector3();
 const _look = new THREE.Vector3();
+
+const DUMP_EDGE_X = -9.5;
+const DUMP_EDGE_Z = -4.5;
 
 function smoothstep(t: number): number {
   const c = Math.max(0, Math.min(1, t));
@@ -21,7 +25,14 @@ export class OrangeGarbageTruck {
 
   private maxAnimDuration = 8;
   private lastArrivalCount = -1;
+  private tippingTriggeredForArrival = -1;
   private dumpBurstTriggeredForArrival = -1;
+
+  /**
+   * Optional hook fired once per arrival right as the rear compactor bed tilts open,
+   * triggering the real 7-ton (~2,000+ object) trash cascade into PhysicalPileStore.
+   */
+  public onStartTipping?: (dumpX: number, dumpZ: number) => void;
 
   constructor() {
     this.group.name = 'DKIOrangeTruck';
@@ -140,9 +151,14 @@ export class OrangeGarbageTruck {
 
   /**
    * Updates truck animation along the west road spline based on state.truck.
-   * Fires onDumpBurst(x, z) once per arrival when bed tips.
+   * Fires `onStartTipping(dumpX, dumpZ)` once per arrival right as the rear bed tilts open,
+   * and `onDumpBurst(x, z)` once at peak tilt for dust/particle VFX.
    */
-  public update(truck: TruckState, onDumpBurst?: (x: number, z: number) => void): void {
+  public update(
+    truck: TruckState,
+    onDumpBurst?: (x: number, z: number) => void,
+    onStartTipping?: (dumpX: number, dumpZ: number) => void,
+  ): void {
     if (truck.activeAnimationSec <= 0) {
       this.group.visible = false;
       this.bedPivot.rotation.x = 0;
@@ -164,30 +180,48 @@ export class OrangeGarbageTruck {
     let tipAngle = 0;
     let reversing = false;
 
-    if (progress < 0.34) {
-      // Drive in from south-west road to mountain dumping edge
-      roadT = smoothstep(progress / 0.34);
-    } else if (progress < 0.48) {
-      // Raise compactor bed
+    if (progress < 0.3) {
+      // Drive in from south-west road to the dumping edge
+      roadT = smoothstep(progress / 0.3);
+    } else if (progress < 0.44) {
+      // Smoothly tilt rear compactor bed open
       roadT = 1;
-      tipAngle = smoothstep((progress - 0.34) / 0.14) * 0.62;
-    } else if (progress < 0.64) {
-      // Hold tipped bed & trigger debris particle burst once
+      tipAngle = smoothstep((progress - 0.3) / 0.14) * 0.68;
+
+      // Trigger the physical 7-ton trash cascade right as the bed opens
+      if (progress >= 0.34 && this.tippingTriggeredForArrival !== truck.arrivalCount) {
+        this.tippingTriggeredForArrival = truck.arrivalCount;
+        const tippingCb = onStartTipping ?? this.onStartTipping;
+        if (tippingCb) {
+          tippingCb(DUMP_EDGE_X, DUMP_EDGE_Z);
+        }
+      }
+    } else if (progress < 0.68) {
+      // Hold bed tilted while thousands of real trash objects pour out
       roadT = 1;
-      tipAngle = 0.62;
+      tipAngle = 0.68;
+
+      if (this.tippingTriggeredForArrival !== truck.arrivalCount) {
+        this.tippingTriggeredForArrival = truck.arrivalCount;
+        const tippingCb = onStartTipping ?? this.onStartTipping;
+        if (tippingCb) {
+          tippingCb(DUMP_EDGE_X, DUMP_EDGE_Z);
+        }
+      }
+
       if (this.dumpBurstTriggeredForArrival !== truck.arrivalCount) {
         this.dumpBurstTriggeredForArrival = truck.arrivalCount;
         if (onDumpBurst) {
-          onDumpBurst(_p2.x + 2.5, _p2.z - 1.2);
+          onDumpBurst(DUMP_EDGE_X, DUMP_EDGE_Z);
         }
       }
-    } else if (progress < 0.74) {
-      // Lower compactor bed
+    } else if (progress < 0.78) {
+      // Lower compactor bed smoothly
       roadT = 1;
-      tipAngle = (1 - smoothstep((progress - 0.64) / 0.1)) * 0.62;
+      tipAngle = (1 - smoothstep((progress - 0.68) / 0.1)) * 0.68;
     } else {
       // Drive out back along west road
-      roadT = 1 - smoothstep((progress - 0.74) / 0.26);
+      roadT = 1 - smoothstep((progress - 0.78) / 0.22);
       reversing = true;
     }
 
@@ -198,13 +232,9 @@ export class OrangeGarbageTruck {
     this.group.position.copy(_pos);
     if (_look.distanceToSquared(_pos) > 0.0001) {
       this.group.lookAt(_look.x, 0, _look.z);
-      // When stopped at dumping edge, face slightly south-west so rear bed points at mountain
-      if (reversing) {
-        this.group.rotateY(0);
-      }
     }
 
-    // Negative X rotation lifts front of bed up & tips rear toward -Z
+    // Negative X rotation lifts front of bed up & tips rear open toward the dumping edge
     this.bedPivot.rotation.x = -tipAngle;
   }
 

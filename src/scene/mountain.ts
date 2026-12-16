@@ -2,226 +2,281 @@ import * as THREE from 'three';
 import type { QualityPreset } from '../sim/types';
 import type { ProceduralTextureSet } from './textures';
 
-const SEGMENTS_X = 63; // 64 vertices across
-const SEGMENTS_Z = 63; // 64 vertices deep
-const WIDTH = 82;
-const DEPTH = 50;
-// Front grounded skirt ends at z = -10.0; visible base rises smoothly from z = -11.6 back to z = -60.0
-const CENTER_Z = -35;
-const SKIRT_START_Z = -11.6;
-const SKIRT_DEPTH_Y = -0.45;
-
-// Preallocated scratch colors for zero-allocation strata shading
-const _cGroundBlend = new THREE.Color('#c89f6d'); // Matches sunlit yard ground at skirt contact
-const _cSurface = new THREE.Color('#d9a870');
-const _cMidStrata = new THREE.Color('#9f734e');
-const _cBandTeal = new THREE.Color('#4a8d96');
-const _cBandMoss = new THREE.Color('#6b8e4e');
-const _cBandRust = new THREE.Color('#b86843');
-const _cDeepStrata = new THREE.Color('#4a8f9e'); // Compressed plastic/industrial layer tint
-const _cCarveHighlight = new THREE.Color('#e6c08a');
-const _cTmp = new THREE.Color();
-
-export class BantarGebangMountain {
+/**
+ * Clean compacted landfill ground zone & perimeter backdrop for TPA Bantar Gebang.
+ * Replaces the old fake displaced terrain mountain so the ONLY mountain in the scene
+ * is the real physical mountain made of thousands of pickable 3D trash objects.
+ */
+export class LandfillZoneBackdrop {
   public readonly group = new THREE.Group();
-  public readonly terrainMesh: THREE.Mesh;
+  public readonly groundPadMesh: THREE.Mesh;
   public readonly teaserMeshes: THREE.Mesh[] = [];
 
-  private readonly geometry: THREE.PlaneGeometry;
-  private readonly material: THREE.MeshStandardMaterial;
-
-  private readonly teaserMaterials: THREE.MeshStandardMaterial[] = [];
-  private readonly teaserGeometries: THREE.BufferGeometry[] = [];
-  private readonly baseHeights: Float32Array;
-  private readonly vertX: Float32Array;
-  private readonly vertWorldZ: Float32Array;
-  private lastClearedKg = -1;
+  private readonly geometries: THREE.BufferGeometry[] = [];
+  private readonly materials: THREE.Material[] = [];
+  private readonly skylineMesh: THREE.InstancedMesh;
+  private readonly treelineCrownsMesh: THREE.InstancedMesh;
+  private readonly treelineTrunksMesh: THREE.InstancedMesh;
+  private readonly teaserGoldMat: THREE.MeshStandardMaterial;
 
   constructor(textures: ProceduralTextureSet) {
-    this.group.name = 'BantarGebangMountain';
+    this.group.name = 'LandfillZoneBackdrop';
 
-    // Terraced, multi-tiered 64x64 Bantar Gebang landfill mountain behind z = -11.6
-    // with a smooth grounded front skirt buried cleanly to y = -0.45 (zero black seam / Z-fighting!)
-    this.geometry = new THREE.PlaneGeometry(WIDTH, DEPTH, SEGMENTS_X, SEGMENTS_Z);
-    this.geometry.rotateX(-Math.PI / 2);
+    // 1. Flat compacted landfill dumping zone extending cleanly back to z = -28.5
+    // Uses polygonOffset so it sits flush on the main sunlit yard without Z-fighting or seams.
+    const padGeo = this.trackGeo(new THREE.PlaneGeometry(54, 21.5));
+    padGeo.rotateX(-Math.PI / 2);
+    const padMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#c9a67c',
+        map: textures.groundAlbedo,
+        bumpMap: textures.groundBump,
+        bumpScale: 0.16,
+        roughness: 0.94,
+        metalness: 0.02,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+    );
+    this.groundPadMesh = new THREE.Mesh(padGeo, padMat);
+    this.groundPadMesh.position.set(-1.0, 0.01, -17.75);
+    this.groundPadMesh.receiveShadow = true;
+    this.group.add(this.groundPadMesh);
 
-    const posAttr = this.geometry.attributes.position as THREE.BufferAttribute;
-    const count = posAttr.count;
-    this.baseHeights = new Float32Array(count);
-    this.vertX = new Float32Array(count);
-    this.vertWorldZ = new Float32Array(count);
+    // 2. Low concrete & corrugated landfill perimeter retaining wall at z = -28.5 + side wings
+    this.buildPerimeterWalls(textures);
 
-    const colors = new Float32Array(count * 3);
-    const frontEdgeZ = CENTER_Z + DEPTH * 0.5; // -10.0
-    const skirtSpanZ = Math.max(0.2, frontEdgeZ - SKIRT_START_Z); // 1.6m smooth skirt
-    const halfWidth = WIDTH * 0.5;
+    // 3. Distant tropical treeline & hazy Bekasi/Jakarta skyline silhouettes (z = -31..-62)
+    const horizon = this.buildHorizonBackdrop();
+    this.treelineTrunksMesh = horizon.trunks;
+    this.treelineCrownsMesh = horizon.crowns;
+    this.skylineMesh = horizon.skyline;
 
-    for (let i = 0; i < count; i++) {
-      const lx = posAttr.getX(i);
-      const lz = posAttr.getZ(i);
-      const worldZ = lz + CENTER_Z;
-
-      this.vertX[i] = lx;
-      this.vertWorldZ[i] = worldZ;
-
-      let h: number;
-
-      if (worldZ > SKIRT_START_Z) {
-        // Grounded front skirt dipping smoothly below y = -0.35 into the ground plane
-        const skirtT = Math.min(1, (worldZ - SKIRT_START_Z) / skirtSpanZ);
-        const smoothSkirt = skirtT * skirtT * (3 - 2 * skirtT);
-        h = SKIRT_DEPTH_Y * smoothSkirt;
-      } else {
-        // Distance inward from visible mountain foot (z = SKIRT_START_Z)
-        const inward = Math.max(0, SKIRT_START_Z - worldZ);
-        const normInward = Math.min(1, inward / (DEPTH - skirtSpanZ));
-
-        // Lateral envelope so the mountain forms a colossal looming ridge with twin peaks
-        const normX = Math.abs(lx) / halfWidth;
-        const lateralFade = Math.max(0.2, 1 - Math.pow(normX, 2.0) * 0.72);
-        const twinPeak = 1 + 0.16 * Math.sin(lx * 0.11 + 0.5);
-
-        // Steep initial rise so the tiny scavenger looks hilariously small
-        const primaryRise = Math.pow(normInward, 0.74) * 32 * lateralFade * twinPeak;
-
-        // Stepped landfill terraces (quantized soft steps + lumpy ridge shelves)
-        const stepPhase = normInward * 5.5 + Math.sin(lx * 0.08) * 0.35;
-        const steppedShelf =
-          (Math.floor(stepPhase) + Math.pow(stepPhase % 1, 2.2)) * 0.65 * lateralFade;
-        const ridge1 = Math.sin(lx * 0.15 + worldZ * 0.1) * 2.3 * normInward;
-        const ridge2 = Math.cos(lx * 0.29 - worldZ * 0.19) * 1.25 * Math.min(1, normInward * 2.5);
-        const microLump =
-          Math.sin(lx * 0.68 + worldZ * 0.55) *
-          Math.cos(lx * 0.43 - worldZ * 0.62) *
-          0.65 *
-          Math.min(1, normInward * 3);
-
-        // Smoothly taper front base (inward < 3.0m) so normals curve gently into the skirt
-        const edgeBlend = Math.min(1, inward / 3.0);
-        const smoothEdge = edgeBlend * edgeBlend * (3 - 2 * edgeBlend);
-
-        h = Math.max(0, (primaryRise + steppedShelf + ridge1 + ridge2 + microLump) * smoothEdge);
-
-        // Gently ground far-left and far-right perimeter edges below y = -0.35
-        if (normX > 0.93) {
-          const sideT = (normX - 0.93) / 0.07;
-          const smoothSide = sideT * sideT * (3 - 2 * sideT);
-          h = h * (1 - smoothSide) + SKIRT_DEPTH_Y * smoothSide;
-        }
-      }
-
-      this.baseHeights[i] = h;
-      posAttr.setY(i, h);
-
-      this.computeStrataColor(lx, worldZ, h, 0, _cTmp);
-      colors[i * 3] = _cTmp.r;
-      colors[i * 3 + 1] = _cTmp.g;
-      colors[i * 3 + 2] = _cTmp.b;
-    }
-
-    this.geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    this.geometry.computeVertexNormals();
-
-    this.material = new THREE.MeshStandardMaterial({
-      map: textures.strataAlbedo,
-      bumpMap: textures.strataBump,
-      bumpScale: 0.48,
-      vertexColors: true,
-      roughness: 0.86,
-      metalness: 0.05,
-    });
-
-    this.terrainMesh = new THREE.Mesh(this.geometry, this.material);
-    this.terrainMesh.position.set(0, 0, CENTER_Z);
-    this.terrainMesh.receiveShadow = true;
-    this.terrainMesh.castShadow = true;
-    this.group.add(this.terrainMesh);
-
-    // Build 3 glinting #22 E-Waste depth teaser props embedded along lower excavation face
-    this.buildDepthTeasers();
-
-    // Initialize deformation at 0 kg
-    this.updateDeformation(0);
+    // 4. Three glinting #22 E-Waste buried treasures resting near the landfill floor
+    // underneath the real trash mountain — revealed as the player excavates!
+    this.teaserGoldMat = this.buildBuriedTreasures();
   }
 
-  private computeStrataColor(
-    lx: number,
-    worldZ: number,
-    height: number,
-    carveFactor: number,
-    out: THREE.Color,
-  ): void {
-    // Seamlessly match sunlit compacted landfill floor tint along the base & grounded skirt
-    if (height <= 0.35) {
-      const t = Math.max(0, height / 0.35);
-      out.copy(_cGroundBlend).lerp(_cSurface, t);
-      return;
-    }
-
-    // Vibrant layered landfill strata (ochre, compressed teal plastic, mossy organic, terracotta rust)
-    out.copy(_cSurface).lerp(_cMidStrata, Math.min(1, height / 24));
-
-    const bandWave = Math.sin(height * 0.62 + lx * 0.07 + worldZ * 0.05);
-    const patchWave = Math.cos(lx * 0.21 - worldZ * 0.17 + height * 0.25);
-
-    if (bandWave > 0.35) {
-      out.lerp(_cBandTeal, (bandWave - 0.35) * 0.48);
-    } else if (bandWave < -0.35) {
-      out.lerp(_cBandRust, (-bandWave - 0.35) * 0.42);
-    }
-    if (patchWave > 0.45 && height > 2.0) {
-      out.lerp(_cBandMoss, (patchWave - 0.45) * 0.45);
-    }
-
-    if (carveFactor > 0.01) {
-      if (carveFactor < 0.45) {
-        out.lerp(_cCarveHighlight, carveFactor * 1.4);
-      } else {
-        out.lerp(_cDeepStrata, Math.min(1, (carveFactor - 0.35) * 1.35));
-      }
-    }
+  private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
+    this.geometries.push(g);
+    return g;
   }
 
-  /** Retained for quality-preset hook compatibility (active clutter is now physical Verlet trash). */
-  public setQuality(_preset: QualityPreset): void {
-    // No decorative fake clutter meshes to throttle anymore.
+  private trackMat<T extends THREE.Material>(m: T): T {
+    this.materials.push(m);
+    return m;
   }
 
-  private buildDepthTeasers(): void {
+  private buildPerimeterWalls(textures: ProceduralTextureSet): void {
+    const concreteMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#b4afa4',
+        bumpMap: textures.groundBump,
+        bumpScale: 0.08,
+        roughness: 0.88,
+        metalness: 0.05,
+      }),
+    );
+    const corrugatedMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#6b7d8c',
+        roughness: 0.56,
+        metalness: 0.42,
+      }),
+    );
+    const cautionMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#f59e0b',
+        roughness: 0.48,
+        metalness: 0.12,
+      }),
+    );
+
+    const dummy = new THREE.Object3D();
+
+    // Concrete retaining wall segments (back wall + east/west side wing curbs) in 1 InstancedMesh
+    const wallSegGeo = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
+    const wallSegments: Array<[number, number, number, number, number, number]> = [
+      // [x, y, z, sx, sy, sz]
+      [0, 0.9, -28.6, 56, 1.8, 0.75], // North retaining wall
+      [-28.0, 0.7, -21.0, 0.75, 1.4, 15.8], // West wing retaining wall
+      [28.0, 0.7, -21.0, 0.75, 1.4, 15.8], // East wing retaining wall
+    ];
+    const wallsMesh = new THREE.InstancedMesh(wallSegGeo, concreteMat, wallSegments.length);
+    for (let i = 0; i < wallSegments.length; i++) {
+      const [x, y, z, sx, sy, sz] = wallSegments[i];
+      dummy.position.set(x, y, z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(sx, sy, sz);
+      dummy.updateMatrix();
+      wallsMesh.setMatrixAt(i, dummy.matrix);
+    }
+    wallsMesh.receiveShadow = true;
+    wallsMesh.castShadow = true;
+    this.group.add(wallsMesh);
+
+    // Concrete buttress pillars along the back retaining wall (1 InstancedMesh)
+    const pillarCount = 15;
+    const pillarGeo = this.trackGeo(new THREE.BoxGeometry(0.55, 2.25, 0.95));
+    const pillarsMesh = new THREE.InstancedMesh(pillarGeo, concreteMat, pillarCount);
+    for (let i = 0; i < pillarCount; i++) {
+      const px = -28 + i * 4;
+      dummy.position.set(px, 1.12, -28.45);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      pillarsMesh.setMatrixAt(i, dummy.matrix);
+    }
+    pillarsMesh.receiveShadow = true;
+    pillarsMesh.castShadow = true;
+    this.group.add(pillarsMesh);
+
+    // Upper corrugated galvanized fence panels above the concrete wall (1 InstancedMesh)
+    const sheetCount = 14;
+    const sheetGeo = this.trackGeo(new THREE.BoxGeometry(3.85, 1.35, 0.14));
+    const sheetsMesh = new THREE.InstancedMesh(sheetGeo, corrugatedMat, sheetCount);
+    for (let i = 0; i < sheetCount; i++) {
+      const sx = -26 + i * 4;
+      dummy.position.set(sx, 2.45, -28.6);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      sheetsMesh.setMatrixAt(i, dummy.matrix);
+    }
+    sheetsMesh.castShadow = true;
+    sheetsMesh.receiveShadow = true;
+    this.group.add(sheetsMesh);
+
+    // Industrial amber safety rail bar along the north retaining wall
+    const railGeo = this.trackGeo(new THREE.BoxGeometry(55.5, 0.14, 0.16));
+    const railMesh = new THREE.Mesh(railGeo, cautionMat);
+    railMesh.position.set(0, 1.82, -28.18);
+    this.group.add(railMesh);
+  }
+
+  private buildHorizonBackdrop(): {
+    trunks: THREE.InstancedMesh;
+    crowns: THREE.InstancedMesh;
+    skyline: THREE.InstancedMesh;
+  } {
+    const dummy = new THREE.Object3D();
+
+    // Distant lush tropical treeline behind the perimeter wall (z = -31 to -39)
+    const treeCount = 34;
+    const trunkGeo = this.trackGeo(new THREE.CylinderGeometry(0.22, 0.34, 4.8, 6));
+    const trunkMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#7c5d49',
+        roughness: 0.92,
+      }),
+    );
+    const crownGeo = this.trackGeo(new THREE.DodecahedronGeometry(2.3, 0));
+    const crownMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#3f9653',
+        roughness: 0.8,
+      }),
+    );
+
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
+    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, treeCount);
+    const tint = new THREE.Color();
+
+    for (let i = 0; i < treeCount; i++) {
+      const t = i / (treeCount - 1);
+      const x = -54 + t * 108 + Math.sin(i * 2.7) * 1.8;
+      const z = -31.8 - (i % 3) * 2.6 - Math.abs(Math.cos(i * 1.9)) * 1.4;
+      const sc = 0.85 + ((i * 17) % 10) * 0.06;
+
+      dummy.position.set(x, 2.3 * sc, z);
+      dummy.rotation.set(0.03 * ((i % 3) - 1), i * 0.7, 0.03 * ((i % 2) - 0.5));
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(x, 5.1 * sc, z);
+      dummy.scale.set(sc * 1.25, sc * 0.85, sc * 1.15);
+      dummy.updateMatrix();
+      crowns.setMatrixAt(i, dummy.matrix);
+
+      // Subtle tropical foliage color variation
+      tint.setHSL(0.36 + ((i % 5) - 2) * 0.015, 0.44, 0.38 + (i % 4) * 0.035);
+      crowns.setColorAt(i, tint);
+    }
+    if (crowns.instanceColor) {
+      crowns.instanceColor.needsUpdate = true;
+    }
+    this.group.add(trunks);
+    this.group.add(crowns);
+
+    // Distant atmospheric Bekasi/Jakarta horizon skyline blocks (z = -54 to -66)
+    const skylineCount = 18;
+    const skylineGeo = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
+    const skylineMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#9dbcd4',
+        roughness: 0.9,
+        metalness: 0.05,
+      }),
+    );
+    const skyline = new THREE.InstancedMesh(skylineGeo, skylineMat, skylineCount);
+    for (let i = 0; i < skylineCount; i++) {
+      const x = -62 + i * 7.4 + ((i * 11) % 5) * 0.6;
+      const z = -56 - (i % 3) * 4.5;
+      const w = 3.2 + ((i * 7) % 5) * 0.9;
+      const h = 6.5 + ((i * 13) % 9) * 1.8;
+      const d = 3.2 + ((i * 5) % 3) * 0.8;
+
+      dummy.position.set(x, h * 0.5, z);
+      dummy.rotation.set(0, ((i % 3) - 1) * 0.08, 0);
+      dummy.scale.set(w, h, d);
+      dummy.updateMatrix();
+      skyline.setMatrixAt(i, dummy.matrix);
+    }
+    this.group.add(skyline);
+
+    return { trunks, crowns, skyline };
+  }
+
+  private buildBuriedTreasures(): THREE.MeshStandardMaterial {
+    // Three glinting #22 E-Waste treasures resting near the landfill floor
+    // directly beneath the real physical trash mountain
     const spots: Array<{ x: number; z: number; rotY: number; rotX: number }> = [
-      { x: -6.5, z: -13.6, rotY: 0.4, rotX: -0.45 },
-      { x: 1.2, z: -14.1, rotY: -0.3, rotX: -0.5 },
-      { x: 7.4, z: -13.4, rotY: 0.65, rotX: -0.42 },
+      { x: -6.2, z: -9.8, rotY: 0.42, rotX: -0.14 },
+      { x: 0.6, z: -11.4, rotY: -0.35, rotX: -0.1 },
+      { x: 5.8, z: -9.6, rotY: 0.68, rotX: -0.16 },
     ];
 
-    const bodyGeo = new THREE.BoxGeometry(0.95, 0.22, 0.62);
-    const chipGeo = new THREE.BoxGeometry(0.45, 0.08, 0.34);
-    this.teaserGeometries.push(bodyGeo, chipGeo);
+    const bodyGeo = this.trackGeo(new THREE.BoxGeometry(0.95, 0.22, 0.62));
+    const chipGeo = this.trackGeo(new THREE.BoxGeometry(0.45, 0.08, 0.34));
 
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: '#4f46e5',
-      roughness: 0.3,
-      metalness: 0.72,
-      emissive: '#312e81',
-      emissiveIntensity: 0.35,
-    });
-    const goldMat = new THREE.MeshStandardMaterial({
-      color: '#facc15',
-      roughness: 0.2,
-      metalness: 0.9,
-      emissive: '#eab308',
-      emissiveIntensity: 0.55,
-    });
-    this.teaserMaterials.push(bodyMat, goldMat);
+    const bodyMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#4f46e5',
+        roughness: 0.3,
+        metalness: 0.72,
+        emissive: '#312e81',
+        emissiveIntensity: 0.35,
+      }),
+    );
+    const goldMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#facc15',
+        roughness: 0.2,
+        metalness: 0.9,
+        emissive: '#eab308',
+        emissiveIntensity: 0.55,
+      }),
+    );
 
     for (let i = 0; i < spots.length; i++) {
       const s = spots[i];
-      const y = this.sampleHeightApprox(s.x, s.z);
-
       const board = new THREE.Mesh(bodyGeo, bodyMat);
-      board.position.set(s.x, y + 0.14, s.z);
-      board.rotation.set(s.rotX, s.rotY, 0.15 * (i - 1));
+      board.position.set(s.x, 0.14, s.z);
+      board.rotation.set(s.rotX, s.rotY, 0.08 * (i - 1));
       board.castShadow = true;
+      board.receiveShadow = true;
       board.userData = { isDepthTeaser: true, teaserIndex: i };
 
       const chip = new THREE.Mesh(chipGeo, goldMat);
@@ -232,104 +287,37 @@ export class BantarGebangMountain {
       this.group.add(board);
       this.teaserMeshes.push(board);
     }
+
+    return goldMat;
   }
 
-  private sampleHeightApprox(worldX: number, worldZ: number): number {
-    const inward = Math.max(0, SKIRT_START_Z - worldZ);
-    const normInward = Math.min(1, inward / (DEPTH - 1.6));
-    const normX = Math.abs(worldX) / (WIDTH * 0.5);
-    const lateralFade = Math.max(0.2, 1 - Math.pow(normX, 2.0) * 0.72);
-    const edgeBlend = Math.min(1, inward / 3.0);
-    const smoothEdge = edgeBlend * edgeBlend * (3 - 2 * edgeBlend);
-    return Math.max(0.2, Math.pow(normInward, 0.74) * 32 * lateralFade * smoothEdge);
+  /** Quality preset hook: trims distant skyline silhouettes on low quality. */
+  public setQuality(preset: QualityPreset): void {
+    const showDistant = preset !== 'low';
+    this.skylineMesh.visible = showDistant;
+    this.treelineTrunksMesh.visible = showDistant;
+    this.treelineCrownsMesh.visible = showDistant;
   }
 
-  /**
-   * Deterministic magnified excavation recession driven purely by monotonic totalClearedKg.
-   * Only mutates vertex buffers when cleared tonnage has meaningfully changed.
-   * Keeps the grounded skirt vertices untouched so zero seams ever open.
-   */
-  public updateDeformation(totalClearedKg: number): void {
-    const safeKg = Math.max(0, totalClearedKg);
-    if (Math.abs(safeKg - this.lastClearedKg) < 0.05) {
-      return;
-    }
-    this.lastClearedKg = safeKg;
-
-    // Magnified logarithmic progress so early play (5 kg -> 5,000 kg) visibly carves the slope
-    const carveProgress = Math.min(1, Math.log1p(safeKg * 0.06) / Math.log1p(5000 * 0.06));
-    const maxCarveDepth = carveProgress * 5.2;
-
-    const posAttr = this.geometry.attributes.position as THREE.BufferAttribute;
-    const colAttr = this.geometry.attributes.color as THREE.BufferAttribute;
-    const count = posAttr.count;
-
-    for (let i = 0; i < count; i++) {
-      const lx = this.vertX[i];
-      const worldZ = this.vertWorldZ[i];
-      const baseH = this.baseHeights[i];
-
-      // Preserve grounded skirt below y = 0 untouched
-      if (baseH <= 0.08) {
-        posAttr.setY(i, baseH);
-        this.computeStrataColor(lx, worldZ, baseH, 0, _cTmp);
-        colAttr.setXYZ(i, _cTmp.r, _cTmp.g, _cTmp.b);
-        continue;
-      }
-
-      // Excavation bowl centered on the active front face (x in [-15, 15], z in [-12, -27])
-      const dx = lx / 15.5;
-      const dz = (worldZ - -17.5) / 7.5;
-      const distSq = dx * dx + dz * dz;
-
-      let h = baseH;
-      let carveFactor = 0;
-
-      if (distSq < 1) {
-        const bowl = Math.pow(1 - distSq, 1.45);
-        carveFactor = bowl * carveProgress;
-        h = Math.max(0.12, baseH - maxCarveDepth * bowl);
-      }
-
-      posAttr.setY(i, h);
-
-      this.computeStrataColor(lx, worldZ, h, carveFactor, _cTmp);
-      colAttr.setXYZ(i, _cTmp.r, _cTmp.g, _cTmp.b);
-    }
-
-    posAttr.needsUpdate = true;
-    colAttr.needsUpdate = true;
-    this.geometry.computeVertexNormals();
-
-    // Update depth teaser Y positions so they stay nestled on the receding face
-    for (let i = 0; i < this.teaserMeshes.length; i++) {
-      const mesh = this.teaserMeshes[i];
-      const baseY = this.sampleHeightApprox(mesh.position.x, mesh.position.z);
-      const dx = mesh.position.x / 15.5;
-      const dz = (mesh.position.z - -17.5) / 7.5;
-      const distSq = dx * dx + dz * dz;
-      const bowl = distSq < 1 ? Math.pow(1 - distSq, 1.45) : 0;
-      const carvedY = Math.max(0.2, baseY - maxCarveDepth * bowl);
-      mesh.position.y = carvedY + 0.14;
-    }
+  /** Retained as a no-op for API compatibility — real mountain recession is physical! */
+  public updateDeformation(_totalClearedKg: number): void {
+    // No fake mesh to deform: the real trash objects physically collapse as excavated.
   }
 
-  /** Subtle glint pulse on the embedded #22 E-Waste depth teaser chips (zero allocations). */
+  /** Subtle glint pulse on the buried #22 E-Waste treasure chips (zero allocations). */
   public update(timeSec: number): void {
-    const goldMat = this.teaserMaterials[1];
-    if (goldMat) {
-      goldMat.emissiveIntensity = 0.45 + Math.sin(timeSec * 4.2) * 0.35;
-    }
+    this.teaserGoldMat.emissiveIntensity = 0.45 + Math.sin(timeSec * 4.2) * 0.35;
   }
 
   public dispose(): void {
-    this.geometry.dispose();
-    this.material.dispose();
-    for (const g of this.teaserGeometries) {
+    for (const g of this.geometries) {
       g.dispose();
     }
-    for (const m of this.teaserMaterials) {
+    for (const m of this.materials) {
       m.dispose();
     }
   }
 }
+
+/** Export alias preserved so existing imports never break. */
+export { LandfillZoneBackdrop as BantarGebangMountain };

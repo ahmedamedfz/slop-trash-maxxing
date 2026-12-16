@@ -36,6 +36,11 @@ describe('LocalStoragePersistenceAdapter', () => {
     expect(loaded).not.toBeNull();
     expect(loaded?.rupiah).toBe(12_500);
     expect(loaded?.saveVersion).toBe(state.saveVersion);
+    expect(loaded?.worldTrash).toEqual([]);
+
+    // Compact save strips worldTrash to keep localStorage payload < 4 KB
+    const rawSaved = mem.getItem(DEFAULT_SAVE_KEY) ?? '';
+    expect(rawSaved.length).toBeLessThan(4096);
 
     adapter.clear();
     expect(adapter.load()).toBeNull();

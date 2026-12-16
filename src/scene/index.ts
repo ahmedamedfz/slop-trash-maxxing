@@ -7,9 +7,14 @@ export {
   type AssetKind,
   type AssetManifestEntry,
 } from './assetRegistry';
-export { GameScene, type GameSceneCallbacks, type PlayerScreenAnchor } from './GameScene';
+export {
+  GameScene,
+  type GameSceneCallbacks,
+  type GameSceneOptions,
+  type PlayerScreenAnchor,
+} from './GameScene';
 export { FacilitiesManager } from './facilities';
-export { BantarGebangMountain } from './mountain';
+export { BantarGebangMountain, LandfillZoneBackdrop } from './mountain';
 export {
   PilePhysicsEngine,
   type PileParticle,

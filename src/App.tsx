@@ -14,15 +14,18 @@ import {
   DEFAULT_GAME_CONFIG,
   MACHINE_DEFS,
   MILESTONES,
+  PHASE1_ACTIVE_WASTE,
   WASTE_BY_ID,
   createInitialState,
   dispatchAction,
   evaluateLapakSell,
   getBagCapacity,
   getBagUsedCount,
+  getNearbyTrashFromPile,
   getNearbyTrashItems,
   stepSimulation,
   type BagId,
+  type DispatchableSimAction,
   type GameConfig,
   type GameState,
   type Language,
@@ -30,7 +33,6 @@ import {
   type MilestoneDef,
   type PadId,
   type QualityPreset,
-  type SimAction,
   type SimEvent,
   type ToolId,
   type ToolRackId,
@@ -127,6 +129,7 @@ export default function App() {
   });
   const [toasts, setToasts] = useState<GameToast[]>([]);
   const [activeMilestone, setActiveMilestone] = useState<MilestoneDef | null>(null);
+  const [pileObjectCount, setPileObjectCount] = useState<number>(0);
 
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<GameScene | null>(null);
@@ -187,9 +190,18 @@ export default function App() {
           case 'PICKED_TRASH': {
             playPickup();
             const def = WASTE_BY_ID[ev.itemId];
-            const node = prevState.worldTrash.find((n) => n.uid === ev.uid);
-            if (node && def) {
-              sceneRef.current?.triggerPickupBurst(node.x, node.z, def.colorHex);
+            const pile = sceneRef.current?.getPileStore();
+            const removed = pile?.removeByUid(ev.uid);
+            if (removed && def) {
+              sceneRef.current?.triggerPickupBurst(removed.x, removed.z, def.colorHex);
+            } else {
+              const node = prevState.worldTrash.find((n) => n.uid === ev.uid);
+              if (node && def) {
+                sceneRef.current?.triggerPickupBurst(node.x, node.z, def.colorHex);
+              }
+            }
+            if (pile) {
+              setPileObjectCount(pile.aliveCount);
             }
             if (ev.injuryCapAdded && ev.injuryCapAdded > 0) {
               pushToast(
@@ -330,10 +342,21 @@ export default function App() {
   );
 
   const handleDispatch = useCallback(
-    (action: SimAction) => {
+    (action: DispatchableSimAction) => {
       unlockAudio();
       const prev = stateRef.current;
-      const { state: next, events } = dispatchAction(prev, action, configRef.current);
+      let enrichedAction: DispatchableSimAction = action;
+      if (action.type === 'PICK_TRASH' && !('itemId' in action && action.itemId)) {
+        const pile = sceneRef.current?.getPileStore();
+        const idx = pile?.uidToIndex.get(action.uid);
+        if (pile && idx !== undefined && pile.alive[idx] === 1) {
+          const foundItemId = PHASE1_ACTIVE_WASTE[pile.typeIdx[idx]]?.id;
+          if (foundItemId) {
+            enrichedAction = { type: 'PICK_TRASH', uid: action.uid, itemId: foundItemId };
+          }
+        }
+      }
+      const { state: next, events } = dispatchAction(prev, enrichedAction, configRef.current);
       stateRef.current = next;
       setGameState(next);
       sceneRef.current?.syncState(next);
@@ -341,6 +364,11 @@ export default function App() {
       if (action.type === 'RESET_SAVE') {
         persistenceRef.current?.clear();
         setActiveMilestone(null);
+        const pile = sceneRef.current?.getPileStore();
+        if (pile) {
+          pile.populateInitialMountain(configRef.current.worldTuning.activePileTargetCount);
+          setPileObjectCount(pile.aliveCount);
+        }
       } else if (
         action.type === 'BUY_BAG_UPGRADE' ||
         action.type === 'BUY_TOOL_UPGRADE' ||
@@ -394,6 +422,12 @@ export default function App() {
 
     scene.syncState(stateRef.current);
     sceneRef.current = scene;
+    const initialPile = scene.getPileStore();
+    setPileObjectCount(initialPile.aliveCount);
+    setGameState((prev) => ({
+      ...prev,
+      mountainRemainingKg: Math.round(initialPile.totalWeightKg),
+    }));
 
     return () => {
       scene.dispose();
@@ -412,9 +446,16 @@ export default function App() {
       lastTickMs = now;
 
       const prev = stateRef.current;
-      const { state: next, events } = stepSimulation(prev, dtSec, configRef.current);
+      const { state: nextRaw, events } = stepSimulation(prev, dtSec, configRef.current);
+      const pile = sceneRef.current?.getPileStore();
+      const next: GameState = pile
+        ? { ...nextRaw, mountainRemainingKg: Math.round(pile.totalWeightKg) }
+        : nextRaw;
       stateRef.current = next;
       setGameState(next);
+      if (pile) {
+        setPileObjectCount(pile.aliveCount);
+      }
       sceneRef.current?.syncState(next);
 
       if (events.length > 0) {
@@ -457,10 +498,13 @@ export default function App() {
     return () => window.cancelAnimationFrame(rafId);
   }, []);
 
-  const nearbyCandidates = useMemo(
-    () => getNearbyTrashItems(gameState, gameState.player.x, gameState.player.z),
-    [gameState],
-  );
+  const nearbyCandidates = useMemo(() => {
+    const pile = sceneRef.current?.getPileStore();
+    if (pile) {
+      return getNearbyTrashFromPile(gameState, pile, gameState.player.x, gameState.player.z);
+    }
+    return getNearbyTrashItems(gameState, gameState.player.x, gameState.player.z);
+  }, [gameState]);
 
   const clampedPickupIdx =
     nearbyCandidates.length === 0
@@ -762,6 +806,7 @@ export default function App() {
         lang={lang}
         quality={quality}
         muted={muted}
+        pileObjectCount={pileObjectCount}
         onToggleLang={() => setLang((prev) => (prev === 'id' ? 'en' : 'id'))}
         onCycleQuality={handleCycleQuality}
         onToggleMute={handleToggleMute}

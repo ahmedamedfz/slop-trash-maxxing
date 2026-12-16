@@ -400,9 +400,13 @@ function applyTruckInflow(state: GameState, config: GameConfig): SimStepResult {
   };
 }
 
+export type DispatchableSimAction =
+  | SimAction
+  | { type: 'PICK_TRASH'; uid: string; itemId?: string };
+
 export function dispatchAction(
   state: GameState,
-  action: SimAction,
+  action: DispatchableSimAction,
   config: GameConfig = DEFAULT_GAME_CONFIG,
 ): SimStepResult {
   const tuning = config.worldTuning;
@@ -410,21 +414,29 @@ export function dispatchAction(
   switch (action.type) {
     case 'PICK_TRASH': {
       const nodeIdx = state.worldTrash.findIndex((n) => n.uid === action.uid);
-      if (nodeIdx === -1) {
+      const fromWorldTrash = nodeIdx !== -1;
+      const resolvedItemId = fromWorldTrash
+        ? state.worldTrash[nodeIdx].itemId
+        : 'itemId' in action && typeof action.itemId === 'string'
+          ? action.itemId
+          : '';
+
+      if (!resolvedItemId) {
         return {
           state,
           events: [{ type: 'PICKUP_REJECTED', reason: 'ITEM_NOT_FOUND', itemId: '' }],
         };
       }
 
-      const node = state.worldTrash[nodeIdx];
-      const item = WASTE_BY_ID[node.itemId];
+      const item = WASTE_BY_ID[resolvedItemId];
       if (!item) {
         return {
           state,
-          events: [{ type: 'PICKUP_REJECTED', reason: 'ITEM_NOT_FOUND', itemId: node.itemId }],
+          events: [{ type: 'PICKUP_REJECTED', reason: 'ITEM_NOT_FOUND', itemId: resolvedItemId }],
         };
       }
+
+      const resolvedUid = fromWorldTrash ? state.worldTrash[nodeIdx].uid : action.uid;
 
       const evaluation = evaluatePickup(state, item);
       if (!evaluation.allowed) {
@@ -496,10 +508,9 @@ export function dispatchAction(
         };
       }
 
-      const nextWorldTrash = [
-        ...state.worldTrash.slice(0, nodeIdx),
-        ...state.worldTrash.slice(nodeIdx + 1),
-      ];
+      const nextWorldTrash = fromWorldTrash
+        ? [...state.worldTrash.slice(0, nodeIdx), ...state.worldTrash.slice(nodeIdx + 1)]
+        : state.worldTrash;
 
       const prevEntry = state.inventory[item.id];
       const isCleanPickup = !item.tags.includes('Dirty');
@@ -579,7 +590,7 @@ export function dispatchAction(
         {
           type: 'PICKED_TRASH',
           itemId: item.id,
-          uid: node.uid,
+          uid: resolvedUid,
           kg: item.unitWeightKg,
           ...(evaluation.staminaCost > 0 ? { staminaHit: evaluation.staminaCost } : {}),
           ...(injuryCapAdded > 0 ? { injuryCapAdded } : {}),
