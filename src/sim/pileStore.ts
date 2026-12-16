@@ -13,7 +13,9 @@ export interface SpawnObjectOptions {
   vx?: number;
   vy?: number;
   vz?: number;
+  rotX?: number;
   rotY?: number;
+  rotZ?: number;
   scale?: number;
   radius?: number;
   asleep?: boolean;
@@ -36,12 +38,15 @@ export interface PileSurfaceSample {
 
 const DEFAULT_INITIAL_CAPACITY = 16384;
 const DEFAULT_DUMP_RATE_KG_PER_SEC = 2100;
+const DEFAULT_CELL_SIZE = 0.76; // 2 * maxRadius (0.36m) + margin
+const DEFAULT_VERLET_SUBSTEPS = 4;
+const MAX_PARTICLE_RADIUS = 0.36;
 const GRAVITY = -16.0;
 const DAMPING = 0.94;
 const SLEEP_DURATION_SEC = 0.35;
 const MAX_SUBSTEP_DT = 0.05;
 const MAX_STEP_DISPLACEMENT = 0.45;
-const MAX_NEIGHBOR_CHECKS = 24;
+const MAX_NEIGHBOR_CHECKS = 64;
 
 // Landfill playable footprint & bounds
 const MOUNTAIN_MIN_X = -14.5;
@@ -65,6 +70,24 @@ const GRID_MAX_Z = 2.0;
 // Precomputed lookup tables for PHASE1_ACTIVE_WASTE
 const ITEM_ID_TO_TYPE_IDX: Readonly<Record<string, number>> = Object.fromEntries(
   PHASE1_ACTIVE_WASTE.map((item, idx) => [item.id, idx]),
+);
+
+const ITEM_RADIUS_BY_ID: Readonly<Record<string, number>> = {
+  organic_veg: 0.32,
+  organic_bone: 0.29,
+  paper_cardboard: 0.34,
+  textile_clothes: 0.33,
+  plastic_pet_clear: 0.24,
+  plastic_pet_dirty: 0.25,
+  plastic_sachet: 0.24,
+  metal_aluminum: 0.24,
+  metal_iron: 0.35,
+  glass_shards: 0.31,
+};
+
+/** Per-type tight bounding radii (0.24..0.35m) matching PHASE1_ACTIVE_WASTE order. */
+export const TYPE_RADIUS: readonly number[] = PHASE1_ACTIVE_WASTE.map(
+  (item) => ITEM_RADIUS_BY_ID[item.id] ?? 0.3,
 );
 
 const TYPE_WEIGHT_KG = Float32Array.from(PHASE1_ACTIVE_WASTE, (item) => item.unitWeightKg);
@@ -107,44 +130,48 @@ function pickWeightedTypeIdx(rng: () => number): number {
 }
 
 /**
- * Analytical Bantar Gebang mountain silhouette surface elevation at (x, z).
- * Front edge (z ≈ -1.6..-5) stays lower (0.3..1.4m); mid-to-back (z ≈ -6..-23.5)
- * rises organically in layered trash peaks up to ~6.5m tall.
+ * Analytical Bantar Gebang mountain peak envelope at (x, z).
+ * Forms a dramatic ~36°-40° pyramid/ridge rising from front edge (z ≈ -2.0)
+ * up to tall organic peaks (~6.0-6.4m) at z ≈ -12..-20.
  */
-function sampleMountainSurfaceY(x: number, z: number): number {
-  const depthT = clamp((MOUNTAIN_MAX_Z - z) / (MOUNTAIN_MAX_Z - MOUNTAIN_MIN_Z), 0, 1);
-  const centerX = -3.0;
-  const latNorm = (x - centerX) / 12.2;
-  const lateral = clamp(1 - latNorm * latNorm, 0.18, 1.0);
-
-  let y = 0.32 + Math.pow(depthT, 1.15) * 4.8 * Math.pow(lateral, 0.52);
-
-  // Three organic mid-to-back peaks
-  const p1dx = (x + 3.5) / 6.8;
-  const p1dz = (z + 17.5) / 5.8;
-  const p1d = p1dx * p1dx + p1dz * p1dz;
-  if (p1d < 1) {
-    y += 1.85 * Math.pow(1 - p1d, 1.45);
+function mountainPeakHeight(x: number, z: number): number {
+  if (x < MOUNTAIN_MIN_X || x > MOUNTAIN_MAX_X || z < MOUNTAIN_MIN_Z || z > MOUNTAIN_MAX_Z) {
+    return 0;
   }
 
-  const p2dx = (x + 10.2) / 5.4;
-  const p2dz = (z + 15.2) / 5.0;
-  const p2d = p2dx * p2dx + p2dz * p2dz;
-  if (p2d < 1) {
-    y += 1.45 * Math.pow(1 - p2d, 1.5);
-  }
+  // Conical/pyramidal peaks with ~36-39 deg slopes (tan(37°) ≈ 0.75)
+  const cone = (cx: number, cz: number, peakH: number, slopeX: number, slopeZ: number): number => {
+    const dx = (x - cx) * slopeX;
+    const dz = (z - cz) * slopeZ;
+    return peakH - Math.sqrt(dx * dx + dz * dz);
+  };
 
-  const p3dx = (x - 3.6) / 5.2;
-  const p3dz = (z + 15.8) / 5.0;
-  const p3d = p3dx * p3dx + p3dz * p3dz;
-  if (p3d < 1) {
-    y += 1.25 * Math.pow(1 - p3d, 1.5);
-  }
+  let h = Math.max(
+    // Main central peak (tallest ridge)
+    cone(-3.2, -15.4, 6.25, 0.62, 0.58),
+    // Left secondary peak
+    cone(-9.4, -14.2, 5.2, 0.72, 0.64),
+    // Right secondary peak
+    cone(3.1, -14.6, 5.0, 0.72, 0.64),
+    // Broad front-mid ridge rising cleanly from z ≈ -2.0 at ~36°
+    cone(-3.0, -7.2, 3.75, 0.25, 0.58),
+    // Front-left & front-right shoulders
+    cone(-9.2, -5.8, 2.65, 0.42, 0.54),
+    cone(3.4, -5.8, 2.55, 0.42, 0.54),
+  );
 
-  // Organic undulation
-  y += 0.24 * Math.sin(x * 0.42 + 0.7) * Math.cos(z * 0.48 - 0.5) * (0.35 + depthT * 0.65);
+  if (h <= 0) return 0;
 
-  return clamp(y, 0.3, 6.65);
+  // Subtle organic ridgeline undulation
+  h += 0.16 * Math.sin(x * 0.45 + 0.7) * Math.cos(z * 0.48 - 0.4);
+
+  // Softly taper only near back & side perimeter walls (keep front toe natural down to z = -2.0)
+  const edgeX = Math.min(x - MOUNTAIN_MIN_X, MOUNTAIN_MAX_X - x);
+  const edgeBackZ = z - MOUNTAIN_MIN_Z;
+  const wallTaper = clamp(Math.min(edgeX, edgeBackZ) / 1.2, 0, 1);
+  h *= 0.55 + 0.45 * wallTaper;
+
+  return clamp(h, 0, 6.45);
 }
 
 /**
@@ -163,7 +190,9 @@ export class PhysicalPileStore {
   public prevX: Float32Array;
   public prevY: Float32Array;
   public prevZ: Float32Array;
+  public rotX: Float32Array;
   public rotY: Float32Array;
+  public rotZ: Float32Array;
   public scale: Float32Array;
   public radius: Float32Array;
   public typeIdx: Uint8Array;
@@ -218,9 +247,12 @@ export class PhysicalPileStore {
 
     this.capacity = Math.max(64, options.initialCapacity ?? DEFAULT_INITIAL_CAPACITY);
     this.dumpRateKgPerSec = options.dumpRateKgPerSec ?? DEFAULT_DUMP_RATE_KG_PER_SEC;
-    this.cellSize = Math.max(0.5, tuning.spatialGridCellSize);
+    this.cellSize = Math.max(0.5, options.tuning?.spatialGridCellSize ?? DEFAULT_CELL_SIZE);
     this.invCellSize = 1 / this.cellSize;
-    this.verletSubsteps = Math.max(1, Math.floor(tuning.verletSubsteps));
+    this.verletSubsteps = Math.max(
+      1,
+      Math.floor(options.tuning?.verletSubsteps ?? DEFAULT_VERLET_SUBSTEPS),
+    );
     this.baseParticleRadius = tuning.particleRadius;
     this.sleepVelocityThreshold = tuning.sleepVelocityThreshold;
     this.rng = options.rng ?? Math.random;
@@ -231,7 +263,9 @@ export class PhysicalPileStore {
     this.prevX = new Float32Array(this.capacity);
     this.prevY = new Float32Array(this.capacity);
     this.prevZ = new Float32Array(this.capacity);
+    this.rotX = new Float32Array(this.capacity);
     this.rotY = new Float32Array(this.capacity);
+    this.rotZ = new Float32Array(this.capacity);
     this.scale = new Float32Array(this.capacity);
     this.radius = new Float32Array(this.capacity);
     this.typeIdx = new Uint8Array(this.capacity);
@@ -312,7 +346,9 @@ export class PhysicalPileStore {
     this.prevX = growFloat(this.prevX);
     this.prevY = growFloat(this.prevY);
     this.prevZ = growFloat(this.prevZ);
+    this.rotX = growFloat(this.rotX);
     this.rotY = growFloat(this.rotY);
+    this.rotZ = growFloat(this.rotZ);
     this.scale = growFloat(this.scale);
     this.radius = growFloat(this.radius);
     this.typeIdx = growUint8(this.typeIdx);
@@ -360,9 +396,13 @@ export class PhysicalPileStore {
       idx = this.count++;
     }
 
-    const scaleVal = opts.scale ?? 0.85 + this.rng() * 0.3;
-    const radiusVal = opts.radius ?? this.baseParticleRadius * (0.85 + (scaleVal - 0.85) * 0.6);
+    const scaleVal = opts.scale ?? 0.92 + this.rng() * 0.16;
+    const typeBaseR = TYPE_RADIUS[tIdx] ?? this.baseParticleRadius;
+    const radiusVal =
+      opts.radius ?? clamp(typeBaseR * (0.94 + (scaleVal - 0.92) * 0.4), 0.22, MAX_PARTICLE_RADIUS);
+    const rotXVal = opts.rotX ?? (this.rng() - 0.5) * Math.PI * 1.25;
     const rotYVal = opts.rotY ?? this.rng() * Math.PI * 2;
+    const rotZVal = opts.rotZ ?? (this.rng() - 0.5) * Math.PI * 1.25;
     const isAsleep = opts.asleep ?? false;
     const subDt = 1 / (60 * this.verletSubsteps);
     const vx = opts.vx ?? 0;
@@ -375,7 +415,9 @@ export class PhysicalPileStore {
     this.prevX[idx] = isAsleep ? px : px - vx * subDt;
     this.prevY[idx] = isAsleep ? py : py - vy * subDt;
     this.prevZ[idx] = isAsleep ? pz : pz - vz * subDt;
+    this.rotX[idx] = rotXVal;
     this.rotY[idx] = rotYVal;
+    this.rotZ[idx] = rotZVal;
     this.scale[idx] = scaleVal;
     this.radius[idx] = radiusVal;
     this.typeIdx[idx] = tIdx;
@@ -402,58 +444,137 @@ export class PhysicalPileStore {
   }
 
   /**
-   * Populates the towering Bantar Gebang mountain made 100% of real individual pickable objects.
-   * Pre-settled (asleep = 1) for < 25ms startup and 0 ms/frame idle cost.
+   * Populates the towering Bantar Gebang mountain made 100% of real individual pickable objects
+   * using a true bottom-up 3D hexagonal close-packed (HCP) layered pyramid/ridge builder.
+   * Zero initial overlap, natural ~36°-40° slopes, pre-settled (asleep = 1) for 0 ms/frame idle cost.
    */
   public populateInitialMountain(targetCount = 4200, rng: () => number = this.rng): void {
-    const frontQuota = Math.floor(targetCount * 0.24);
+    if (targetCount <= 0) return;
 
-    for (let i = 0; i < targetCount; i++) {
-      const isFront = i < frontQuota;
-      let px: number;
-      let pz: number;
-      let tIdx: number;
+    const dx = 0.72;
+    const dz = 0.624; // dx * sqrt(3)/2 for hexagonal close-packing
+    const dy = dx * 0.8; // 0.576m tetrahedral/HCP vertical layer step
+    const baseR = 0.32;
+    const jitter = 0.03;
+    const maxLayers = 13;
 
-      if (isFront) {
-        // Front edge: x ∈ [-13.5, 7.8], z ∈ [-5.2, -1.6]
-        px = -13.5 + rng() * 21.3;
-        pz = -5.2 + rng() * 3.6;
-        // Generous clear PET mixed right into front edge so Tier 1 bare-hands starts fun immediately
-        tIdx = rng() < 0.28 ? PET_CLEAR_TYPE_IDX : pickWeightedTypeIdx(rng);
-      } else {
-        // Mid-to-back towering mountain: x ∈ [-14.5, 8.5], z ∈ [-23.5, -4.6]
-        px = MOUNTAIN_MIN_X + rng() * (MOUNTAIN_MAX_X - MOUNTAIN_MIN_X);
-        // Slightly denser distribution toward mid/back peaks
-        const zT = Math.pow(rng(), 0.88);
-        pz = -4.6 - zT * (23.5 - 4.6);
-        tIdx = pickWeightedTypeIdx(rng);
+    // Collect valid bottom-up HCP lattice sites inside the mountain envelope
+    const sites: Array<{ x: number; y: number; z: number; layer: number }> = [];
+
+    for (let layer = 0; layer < maxLayers; layer++) {
+      const layerY = baseR + layer * dy;
+      const layerOffsetX = (layer & 1) === 1 ? dx * 0.5 : 0;
+      const layerOffsetZ = (layer & 1) === 1 ? dz / 3 : 0;
+
+      let rowIdx = 0;
+      for (let gz = MOUNTAIN_MAX_Z - 0.4; gz >= MOUNTAIN_MIN_Z + 0.4; gz -= dz) {
+        const pzBase = gz - layerOffsetZ;
+        if (pzBase < MOUNTAIN_MIN_Z + 0.35 || pzBase > MOUNTAIN_MAX_Z - 0.2) {
+          rowIdx++;
+          continue;
+        }
+        const rowOffsetX = (rowIdx & 1) === 1 ? dx * 0.5 : 0;
+
+        for (let gx = MOUNTAIN_MIN_X + 0.4; gx <= MOUNTAIN_MAX_X - 0.4; gx += dx) {
+          const pxBase = gx + rowOffsetX + layerOffsetX;
+          if (pxBase < MOUNTAIN_MIN_X + 0.35 || pxBase > MOUNTAIN_MAX_X - 0.35) continue;
+
+          const peakH = mountainPeakHeight(pxBase, pzBase);
+          if (peakH < layerY) continue;
+
+          // Keep clear of facility pads
+          let insideZone = false;
+          for (let zIdx = 0; zIdx < FACILITY_ZONES.length; zIdx++) {
+            const zone = FACILITY_ZONES[zIdx];
+            const zdx = pxBase - zone.x;
+            const zdz = pzBase - zone.z;
+            const padR = zone.radius + MAX_PARTICLE_RADIUS + 0.1;
+            if (zdx * zdx + zdz * zdz < padR * padR) {
+              insideZone = true;
+              break;
+            }
+          }
+          if (insideZone) continue;
+
+          sites.push({ x: pxBase, y: layerY, z: pzBase, layer });
+        }
+        rowIdx++;
       }
-
-      const scaleVal = 0.82 + rng() * 0.36;
-      const radiusVal = this.baseParticleRadius * (0.85 + (scaleVal - 0.82) * 0.55);
-      const minFloorY = radiusVal * 0.65;
-      const surfaceY = sampleMountainSurfaceY(px, pz);
-
-      let py: number;
-      if (isFront) {
-        // Front edge stays lower (0.3..1.4m)
-        const frontCap = clamp(surfaceY, 0.3, 1.4);
-        py = minFloorY + Math.pow(rng(), 0.65) * Math.max(0.08, frontCap - minFloorY);
-      } else if (rng() < 0.58) {
-        // Outer crust layer forming the towering ~6.5m silhouette
-        py = Math.max(minFloorY, surfaceY * (0.76 + rng() * 0.24));
-      } else {
-        // Interior layers so excavating reveals real trash underneath
-        py = minFloorY + rng() * Math.max(0.1, surfaceY * 0.8 - minFloorY);
-      }
-
-      this.spawnObject(tIdx, px, py, pz, {
-        rotY: rng() * Math.PI * 2,
-        scale: scaleVal,
-        radius: radiusVal,
-        asleep: true,
-      });
     }
+
+    // Spawn bottom-up; if envelope has slightly more sites than targetCount,
+    // thin excess sites uniformly across layers so the full peak silhouette stays intact.
+    const totalSites = sites.length;
+    const spawnLimit = Math.min(targetCount, totalSites);
+    let spawned = 0;
+
+    if (totalSites <= targetCount) {
+      for (let s = 0; s < totalSites; s++) {
+        this.spawnMountainSite(sites[s], jitter, rng);
+        spawned++;
+      }
+    } else {
+      // Deterministic Bresenham-style selection keeps bottom-up order AND preserves upper peaks
+      let acc = 0;
+      for (let s = 0; s < totalSites && spawned < spawnLimit; s++) {
+        acc += spawnLimit;
+        if (acc >= totalSites) {
+          acc -= totalSites;
+          this.spawnMountainSite(sites[s], jitter, rng);
+          spawned++;
+        }
+      }
+    }
+
+    // If caller requested more than the HCP envelope holds, top up along the outer ridges
+    while (spawned < targetCount && totalSites > 0) {
+      const base = sites[Math.floor(rng() * totalSites)];
+      this.spawnMountainSite(
+        {
+          x: clamp(base.x + (rng() - 0.5) * 0.1, MOUNTAIN_MIN_X + 0.4, MOUNTAIN_MAX_X - 0.4),
+          y: base.y + dy,
+          z: clamp(base.z + (rng() - 0.5) * 0.1, MOUNTAIN_MIN_Z + 0.4, MOUNTAIN_MAX_Z - 0.2),
+          layer: base.layer + 1,
+        },
+        jitter,
+        rng,
+      );
+      spawned++;
+    }
+  }
+
+  private spawnMountainSite(
+    site: { x: number; y: number; z: number; layer: number },
+    jitter: number,
+    rng: () => number,
+  ): void {
+    const isFrontSlope = site.z >= -5.2;
+    const tIdx =
+      isFrontSlope && rng() < 0.45 ? PET_CLEAR_TYPE_IDX : pickWeightedTypeIdx(rng);
+    const scaleVal = 0.92 + rng() * 0.16;
+    const typeBaseR = TYPE_RADIUS[tIdx] ?? this.baseParticleRadius;
+    const radiusVal = clamp(typeBaseR * (0.94 + (scaleVal - 0.92) * 0.4), 0.22, MAX_PARTICLE_RADIUS);
+
+    const px = clamp(
+      site.x + (rng() - 0.5) * 2 * jitter,
+      LANDFILL_MIN_X + 0.4,
+      LANDFILL_MAX_X - 0.4,
+    );
+    const pz = clamp(
+      site.z + (rng() - 0.5) * 2 * jitter,
+      LANDFILL_MIN_Z + 0.4,
+      LANDFILL_MAX_Z - 0.3,
+    );
+    const py = Math.max(radiusVal, site.y + (rng() - 0.5) * jitter * 0.5);
+
+    this.spawnObject(tIdx, px, py, pz, {
+      rotX: (rng() - 0.5) * Math.PI * 1.25,
+      rotY: rng() * Math.PI * 2,
+      rotZ: (rng() - 0.5) * Math.PI * 1.25,
+      scale: scaleVal,
+      radius: radiusVal,
+      asleep: true,
+    });
   }
 
   /**
@@ -467,23 +588,25 @@ export class PhysicalPileStore {
   }
 
   /**
-   * Wakes nearby asleep particles so upper trash tumbles down when supporting items are picked,
-   * the player walks through, or a truck dumps overhead.
+   * Wakes nearby asleep particles with y >= minY so upper trash tumbles down
+   * when supporting items are picked or a truck dumps overhead, without collapsing
+   * the entire sleeping mountain below.
    */
-  public wakeRadius(wx: number, wz: number, searchRadius: number): void {
+  public wakeRadius(wx: number, wz: number, searchRadius: number, minY = 0): void {
     const rSq = searchRadius * searchRadius;
     const minCx = this.worldToCellX(wx - searchRadius);
     const maxCx = this.worldToCellX(wx + searchRadius);
     const minCz = this.worldToCellZ(wz - searchRadius);
     const maxCz = this.worldToCellZ(wz + searchRadius);
+    const minCy = this.worldToCellY(minY);
 
     for (let cz = minCz; cz <= maxCz; cz++) {
       for (let cx = minCx; cx <= maxCx; cx++) {
-        for (let cy = 0; cy < this.gridNy; cy++) {
+        for (let cy = minCy; cy < this.gridNy; cy++) {
           let idx = this.gridHead[this.cellIndex(cx, cy, cz)];
           while (idx !== -1) {
             const next = this.cellNext[idx];
-            if (this.alive[idx] === 1 && this.asleep[idx] === 1) {
+            if (this.alive[idx] === 1 && this.asleep[idx] === 1 && this.y[idx] >= minY) {
               const dx = this.x[idx] - wx;
               const dz = this.z[idx] - wz;
               if (dx * dx + dz * dz <= rSq) {
@@ -531,7 +654,7 @@ export class PhysicalPileStore {
     this.totalWeightKg = Math.max(0, this.totalWeightKg - weightKg);
     this.dirtyTypeMask |= 1 << tIdx;
 
-    this.wakeRadius(rx, rz, 1.9);
+    this.wakeRadius(rx, rz, 1.35, Math.max(0, ry - 0.25));
 
     return {
       itemId: itemDef.id,
@@ -653,7 +776,7 @@ export class PhysicalPileStore {
       while (kgBudget > 0 && this.pendingDumpKg > 0) {
         const tIdx = pickWeightedTypeIdx(this.rng);
         const angle = this.rng() * Math.PI * 2;
-        const spread = Math.sqrt(this.rng()) * 1.35;
+        const spread = Math.sqrt(this.rng()) * 1.1;
         const sx = clamp(
           this.dumpX + Math.cos(angle) * spread,
           LANDFILL_MIN_X + 0.5,
@@ -664,13 +787,13 @@ export class PhysicalPileStore {
           LANDFILL_MIN_Z + 0.5,
           LANDFILL_MAX_Z - 0.5,
         );
-        const sy = 3.6 + (this.rng() - 0.25) * 0.9;
+        const sy = 4.4 + this.rng() * 0.9;
 
-        // Outward cascade velocity so Verlet shoots items tumbling down the pile
-        const speed = 1.6 + this.rng() * 2.8;
+        // Gentle outward cascade velocity so items stack into a ~38° cone and roll down naturally
+        const speed = 0.35 + this.rng() * 0.85;
         const vx = Math.cos(angle) * speed;
-        const vz = Math.sin(angle) * speed + 0.55;
-        const vy = -0.8 - this.rng() * 1.2;
+        const vz = Math.sin(angle) * speed + 0.15;
+        const vy = -1.2 - this.rng() * 0.9;
 
         this.spawnObject(tIdx, sx, sy, sz, {
           vx,
@@ -690,7 +813,7 @@ export class PhysicalPileStore {
       }
 
       if (spawnedThisStep > 0) {
-        this.wakeRadius(this.dumpX, this.dumpZ, 2.4);
+        this.wakeRadius(this.dumpX, this.dumpZ, 1.8, 0.8);
       }
     }
 
@@ -776,7 +899,7 @@ export class PhysicalPileStore {
                   let dx = xArr[i] - xArr[j];
                   let dy = yArr[i] - yArr[j];
                   let dz = zArr[i] - zArr[j];
-                  const minDist = (ir + radArr[j]) * 0.88;
+                  const minDist = ir + radArr[j];
                   const distSq = dx * dx + dy * dy + dz * dz;
 
                   if (distSq < minDist * minDist) {
@@ -790,20 +913,20 @@ export class PhysicalPileStore {
                       dist = Math.sqrt(distSq);
                     }
 
-                    const overlap = (minDist - dist) * 0.52;
+                    const overlap = minDist - dist;
                     const invDist = 1 / dist;
                     const nx = dx * invDist;
                     const ny = dy * invDist;
                     const nz = dz * invDist;
 
                     if (asleepArr[j] === 1) {
-                      xArr[i] += nx * overlap * 0.92;
-                      yArr[i] += ny * overlap * 0.92;
-                      zArr[i] += nz * overlap * 0.92;
-                      // Tangential friction when resting on asleep pile
-                      if (ny > 0.25) {
-                        prevXArr[i] += (xArr[i] - prevXArr[i]) * 0.28;
-                        prevZArr[i] += (zArr[i] - prevZArr[i]) * 0.28;
+                      // Full rigid push out of sleeping pile so awake items never sink
+                      xArr[i] += nx * overlap;
+                      yArr[i] += ny * overlap;
+                      zArr[i] += nz * overlap;
+                      if (ny > 0.2) {
+                        prevXArr[i] += (xArr[i] - prevXArr[i]) * 0.78;
+                        prevZArr[i] += (zArr[i] - prevZArr[i]) * 0.78;
                       }
                     } else {
                       const half = overlap * 0.5;
@@ -813,6 +936,13 @@ export class PhysicalPileStore {
                       xArr[j] -= nx * half;
                       yArr[j] -= ny * half;
                       zArr[j] -= nz * half;
+                      if (ny > 0.2) {
+                        prevXArr[i] += (xArr[i] - prevXArr[i]) * 0.78;
+                        prevZArr[i] += (zArr[i] - prevZArr[i]) * 0.78;
+                      } else if (ny < -0.2) {
+                        prevXArr[j] += (xArr[j] - prevXArr[j]) * 0.78;
+                        prevZArr[j] += (zArr[j] - prevZArr[j]) * 0.78;
+                      }
                     }
                   }
                 }
@@ -829,11 +959,11 @@ export class PhysicalPileStore {
         if (aliveArr[i] === 0) continue;
 
         const r = radArr[i];
-        const minY = r * 0.65;
+        const minY = r;
         if (yArr[i] < minY) {
           yArr[i] = minY;
-          prevXArr[i] += (xArr[i] - prevXArr[i]) * 0.35;
-          prevZArr[i] += (zArr[i] - prevZArr[i]) * 0.35;
+          prevXArr[i] += (xArr[i] - prevXArr[i]) * 0.84;
+          prevZArr[i] += (zArr[i] - prevZArr[i]) * 0.84;
         }
 
         if (xArr[i] < LANDFILL_MIN_X) {
@@ -886,6 +1016,12 @@ export class PhysicalPileStore {
       const vy = (yArr[i] - prevYArr[i]) * invSubDt;
       const vz = (zArr[i] - prevZArr[i]) * invSubDt;
       const speedSq = vx * vx + vy * vy + vz * vz;
+
+      if (speedSq > 0.16) {
+        const invR = 1 / Math.max(0.2, radArr[i]);
+        this.rotX[i] += vz * physDt * invR * 0.65;
+        this.rotZ[i] -= vx * physDt * invR * 0.65;
+      }
 
       if (speedSq < sleepThreshSq) {
         this.sleepTimer[i] += physDt;

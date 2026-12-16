@@ -64,7 +64,8 @@ function buildPartsForWaste(
 ): { parts: PartSpec[]; glints: boolean } {
   switch (itemId) {
     case 'plastic_pet_clear': {
-      const bodyGeo = new THREE.CylinderGeometry(0.16, 0.17, 0.56, 10);
+      // Centered around (0,0,0), max radius ~0.224m < 0.24m physics sphere
+      const bodyGeo = new THREE.CylinderGeometry(0.095, 0.1, 0.34, 10);
       const bodyMat = new THREE.MeshStandardMaterial({
         color: colorHex,
         roughness: 0.18,
@@ -72,28 +73,29 @@ function buildPartsForWaste(
         transparent: true,
         opacity: 0.84,
       });
-      const capGeo = new THREE.CylinderGeometry(0.08, 0.09, 0.12, 8);
+      const capGeo = new THREE.CylinderGeometry(0.045, 0.05, 0.07, 8);
       const capMat = new THREE.MeshStandardMaterial({
         color: accentHex,
         roughness: 0.35,
       });
       return {
         parts: [
-          { geometry: bodyGeo, material: bodyMat, localMatrix: makeLocalMatrix(0, 0.28, 0) },
-          { geometry: capGeo, material: capMat, localMatrix: makeLocalMatrix(0, 0.6, 0) },
+          { geometry: bodyGeo, material: bodyMat, localMatrix: makeLocalMatrix(0, -0.03, 0) },
+          { geometry: capGeo, material: capMat, localMatrix: makeLocalMatrix(0, 0.17, 0) },
         ],
         glints: false,
       };
     }
 
     case 'plastic_pet_dirty': {
-      const bodyGeo = new THREE.CylinderGeometry(0.17, 0.18, 0.54, 10);
+      // Centered around (0,0,0), max radius ~0.200m < 0.25m physics sphere
+      const bodyGeo = new THREE.CylinderGeometry(0.1, 0.105, 0.34, 10);
       const bodyMat = new THREE.MeshStandardMaterial({
         color: colorHex,
         roughness: 0.55,
         metalness: 0.05,
       });
-      const labelGeo = new THREE.CylinderGeometry(0.185, 0.185, 0.2, 10);
+      const labelGeo = new THREE.CylinderGeometry(0.108, 0.108, 0.13, 10);
       const labelMat = new THREE.MeshStandardMaterial({
         color: accentHex,
         roughness: 0.6,
@@ -103,12 +105,12 @@ function buildPartsForWaste(
           {
             geometry: bodyGeo,
             material: bodyMat,
-            localMatrix: makeLocalMatrix(0, 0.27, 0, 0.12, 0, 0.2),
+            localMatrix: makeLocalMatrix(0, 0, 0),
           },
           {
             geometry: labelGeo,
             material: labelMat,
-            localMatrix: makeLocalMatrix(0, 0.28, 0, 0.12, 0, 0.2),
+            localMatrix: makeLocalMatrix(0, 0, 0),
           },
         ],
         glints: false,
@@ -116,7 +118,8 @@ function buildPartsForWaste(
     }
 
     case 'paper_cardboard': {
-      const boxGeo = new THREE.BoxGeometry(0.68, 0.32, 0.52);
+      // Centered around (0,0,0), max radius ~0.301m < 0.34m physics sphere
+      const boxGeo = new THREE.BoxGeometry(0.42, 0.24, 0.36);
       const boxMat = new THREE.MeshStandardMaterial({
         color: '#ffffff',
         map: textures.cardboardAlbedo,
@@ -127,7 +130,7 @@ function buildPartsForWaste(
           {
             geometry: boxGeo,
             material: boxMat,
-            localMatrix: makeLocalMatrix(0, 0.17, 0, 0, 0.1, 0.05),
+            localMatrix: makeLocalMatrix(0, 0, 0),
           },
         ],
         glints: false,
@@ -135,12 +138,13 @@ function buildPartsForWaste(
     }
 
     case 'organic_veg': {
-      const clumpGeo = new THREE.DodecahedronGeometry(0.28, 0);
+      // Centered around (0,0,0), max radius ~0.272m < 0.32m physics sphere
+      const clumpGeo = new THREE.DodecahedronGeometry(0.24, 0);
       const clumpMat = new THREE.MeshStandardMaterial({
         color: colorHex,
         roughness: 0.78,
       });
-      const leafGeo = new THREE.ConeGeometry(0.18, 0.36, 6);
+      const leafGeo = new THREE.ConeGeometry(0.11, 0.22, 6);
       const leafMat = new THREE.MeshStandardMaterial({
         color: accentHex,
         roughness: 0.65,
@@ -150,12 +154,12 @@ function buildPartsForWaste(
           {
             geometry: clumpGeo,
             material: clumpMat,
-            localMatrix: makeLocalMatrix(0, 0.22, 0, 0.2, 0, 0.1, 1.15, 0.8, 1.05),
+            localMatrix: makeLocalMatrix(0, -0.02, 0, 0.15, 0, 0.1, 1.05, 0.85, 0.98),
           },
           {
             geometry: leafGeo,
             material: leafMat,
-            localMatrix: makeLocalMatrix(0.12, 0.34, 0.04, 0.3, 0.5, -0.5),
+            localMatrix: makeLocalMatrix(0.08, 0.11, 0.03, 0.3, 0.5, -0.5),
           },
         ],
         glints: false,
@@ -163,12 +167,13 @@ function buildPartsForWaste(
     }
 
     case 'organic_bone': {
-      const shaftGeo = new THREE.CylinderGeometry(0.08, 0.09, 0.58, 7);
+      // Centered around (0,0,0), max radius ~0.265m < 0.29m physics sphere
+      const shaftGeo = new THREE.CylinderGeometry(0.055, 0.06, 0.38, 7);
       const boneMat = new THREE.MeshStandardMaterial({
         color: colorHex,
         roughness: 0.62,
       });
-      const knobGeo = new THREE.DodecahedronGeometry(0.15, 0);
+      const knobGeo = new THREE.DodecahedronGeometry(0.095, 0);
       const knobMat = new THREE.MeshStandardMaterial({
         color: accentHex,
         roughness: 0.68,
@@ -178,12 +183,12 @@ function buildPartsForWaste(
           {
             geometry: shaftGeo,
             material: boneMat,
-            localMatrix: makeLocalMatrix(0, 0.14, 0, 0, 0, Math.PI / 2 - 0.15),
+            localMatrix: makeLocalMatrix(0, 0, 0, 0, 0, Math.PI / 2),
           },
           {
             geometry: knobGeo,
             material: knobMat,
-            localMatrix: makeLocalMatrix(0.28, 0.17, 0, 0, 0, 0),
+            localMatrix: makeLocalMatrix(0.17, 0, 0, 0, 0, 0),
           },
         ],
         glints: false,
@@ -191,13 +196,14 @@ function buildPartsForWaste(
     }
 
     case 'plastic_sachet': {
-      const pillowGeo = new THREE.BoxGeometry(0.46, 0.12, 0.38);
+      // Centered around (0,0,0), max radius ~0.182m < 0.24m physics sphere
+      const pillowGeo = new THREE.BoxGeometry(0.28, 0.08, 0.22);
       const pillowMat = new THREE.MeshStandardMaterial({
         color: colorHex,
         roughness: 0.25,
         metalness: 0.35,
       });
-      const stripeGeo = new THREE.BoxGeometry(0.48, 0.13, 0.1);
+      const stripeGeo = new THREE.BoxGeometry(0.29, 0.086, 0.065);
       const stripeMat = new THREE.MeshStandardMaterial({
         color: accentHex,
         roughness: 0.25,
@@ -208,12 +214,12 @@ function buildPartsForWaste(
           {
             geometry: pillowGeo,
             material: pillowMat,
-            localMatrix: makeLocalMatrix(0, 0.1, 0, 0.15, 0.2, -0.18),
+            localMatrix: makeLocalMatrix(0, 0, 0),
           },
           {
             geometry: stripeGeo,
             material: stripeMat,
-            localMatrix: makeLocalMatrix(0, 0.105, 0, 0.15, 0.2, -0.18),
+            localMatrix: makeLocalMatrix(0, 0, 0),
           },
         ],
         glints: true,
@@ -221,12 +227,13 @@ function buildPartsForWaste(
     }
 
     case 'textile_clothes': {
-      const foldGeo = new THREE.BoxGeometry(0.56, 0.18, 0.48);
+      // Centered around (0,0,0), max radius ~0.277m < 0.33m physics sphere
+      const foldGeo = new THREE.BoxGeometry(0.4, 0.16, 0.34);
       const foldMat = new THREE.MeshStandardMaterial({
         color: colorHex,
         roughness: 0.92,
       });
-      const collarGeo = new THREE.BoxGeometry(0.32, 0.1, 0.22);
+      const collarGeo = new THREE.BoxGeometry(0.22, 0.07, 0.16);
       const collarMat = new THREE.MeshStandardMaterial({
         color: accentHex,
         roughness: 0.88,
@@ -236,12 +243,12 @@ function buildPartsForWaste(
           {
             geometry: foldGeo,
             material: foldMat,
-            localMatrix: makeLocalMatrix(0, 0.12, 0, 0.04, 0, 0.06),
+            localMatrix: makeLocalMatrix(0, -0.01, 0),
           },
           {
             geometry: collarGeo,
             material: collarMat,
-            localMatrix: makeLocalMatrix(0.04, 0.22, -0.06, 0, 0.15, 0),
+            localMatrix: makeLocalMatrix(0.02, 0.085, -0.03, 0, 0.15, 0),
           },
         ],
         glints: false,
@@ -249,13 +256,14 @@ function buildPartsForWaste(
     }
 
     case 'metal_aluminum': {
-      const canGeo = new THREE.CylinderGeometry(0.15, 0.15, 0.42, 10);
+      // Centered around (0,0,0), max radius ~0.182m < 0.24m physics sphere
+      const canGeo = new THREE.CylinderGeometry(0.095, 0.095, 0.26, 10);
       const canMat = new THREE.MeshStandardMaterial({
         color: colorHex,
         roughness: 0.26,
         metalness: 0.78,
       });
-      const rimGeo = new THREE.CylinderGeometry(0.145, 0.155, 0.07, 10);
+      const rimGeo = new THREE.CylinderGeometry(0.09, 0.096, 0.04, 10);
       const rimMat = new THREE.MeshStandardMaterial({
         color: accentHex,
         roughness: 0.2,
@@ -266,12 +274,12 @@ function buildPartsForWaste(
           {
             geometry: canGeo,
             material: canMat,
-            localMatrix: makeLocalMatrix(0, 0.21, 0, 0.1, 0, 0.15),
+            localMatrix: makeLocalMatrix(0, 0, 0),
           },
           {
             geometry: rimGeo,
             material: rimMat,
-            localMatrix: makeLocalMatrix(-0.03, 0.42, 0.02, 0.1, 0, 0.15),
+            localMatrix: makeLocalMatrix(0, 0.135, 0),
           },
         ],
         glints: true,
@@ -279,14 +287,15 @@ function buildPartsForWaste(
     }
 
     case 'metal_iron': {
-      const barGeo = new THREE.BoxGeometry(0.68, 0.14, 0.18);
-      const barMat = new THREE.MeshStandardMaterial({
+      // Centered around (0,0,0), max radius ~0.28m < 0.35m physics sphere
+      const plateGeo = new THREE.BoxGeometry(0.46, 0.11, 0.2);
+      const plateMat = new THREE.MeshStandardMaterial({
         color: colorHex,
         roughness: 0.75,
         metalness: 0.6,
       });
-      const spikeGeo = new THREE.ConeGeometry(0.1, 0.46, 5);
-      const spikeMat = new THREE.MeshStandardMaterial({
+      const rebarGeo = new THREE.CylinderGeometry(0.035, 0.04, 0.44, 6);
+      const rebarMat = new THREE.MeshStandardMaterial({
         color: accentHex,
         roughness: 0.45,
         metalness: 0.82,
@@ -294,14 +303,14 @@ function buildPartsForWaste(
       return {
         parts: [
           {
-            geometry: barGeo,
-            material: barMat,
-            localMatrix: makeLocalMatrix(0, 0.12, 0, 0.08, 0.25, 0.12),
+            geometry: plateGeo,
+            material: plateMat,
+            localMatrix: makeLocalMatrix(0, 0, 0),
           },
           {
-            geometry: spikeGeo,
-            material: spikeMat,
-            localMatrix: makeLocalMatrix(0.08, 0.24, 0.05, 0.55, 0.2, -0.65),
+            geometry: rebarGeo,
+            material: rebarMat,
+            localMatrix: makeLocalMatrix(0, 0.02, 0, 0.25, 0.35, Math.PI / 2 - 0.35),
           },
         ],
         glints: false,
@@ -310,7 +319,8 @@ function buildPartsForWaste(
 
     case 'glass_shards':
     default: {
-      const shardGeo = new THREE.ConeGeometry(0.22, 0.52, 4);
+      // Centered around (0,0,0), max radius ~0.252m < 0.30m physics sphere
+      const shardGeo = new THREE.ConeGeometry(0.14, 0.34, 4);
       const shardMat = new THREE.MeshStandardMaterial({
         color: colorHex,
         roughness: 0.1,
@@ -320,7 +330,7 @@ function buildPartsForWaste(
         emissive: '#0891b2',
         emissiveIntensity: 0.22,
       });
-      const shard2Geo = new THREE.OctahedronGeometry(0.18, 0);
+      const shard2Geo = new THREE.OctahedronGeometry(0.13, 0);
       const shard2Mat = new THREE.MeshStandardMaterial({
         color: accentHex,
         roughness: 0.08,
@@ -333,12 +343,12 @@ function buildPartsForWaste(
           {
             geometry: shardGeo,
             material: shardMat,
-            localMatrix: makeLocalMatrix(0, 0.22, 0, 0.25, 0.2, -0.35),
+            localMatrix: makeLocalMatrix(0.02, 0, 0, 0.28, 0.2, -0.45),
           },
           {
             geometry: shard2Geo,
             material: shard2Mat,
-            localMatrix: makeLocalMatrix(-0.16, 0.14, 0.12, 0.4, 0.6, 0.2, 1.2, 0.5, 0.8),
+            localMatrix: makeLocalMatrix(-0.08, -0.02, 0.06, 0.4, 0.6, 0.2, 1.15, 0.55, 0.85),
           },
         ],
         glints: true,
@@ -538,12 +548,17 @@ export class TrashInstanceManager {
       const totalSlots = pile.count;
       const aliveArr = pile.alive;
       const typeArr = pile.typeIdx;
+      const pile3d = pile as PhysicalPileStore & {
+        rotX?: Float32Array;
+        rotZ?: Float32Array;
+      };
       const xArr = pile.x;
       const yArr = pile.y;
       const zArr = pile.z;
+      const rotXArr = pile3d.rotX;
       const rotYArr = pile.rotY;
+      const rotZArr = pile3d.rotZ;
       const scaleArr = pile.scale;
-      const radiusArr = pile.radius;
       const uidList = pile.uidList;
 
       // Pass 1: Count alive instances per dirty type to grow any overflowing InstancedMesh once
@@ -578,12 +593,12 @@ export class TrashInstanceManager {
         pool.instanceUids[idx] = uidList[i] ?? '';
 
         const px = xArr[i];
+        const py = yArr[i];
         const pz = zArr[i];
-        const baseY = Math.max(0.02, yArr[i] - radiusArr[i] * 0.55);
         const s = scaleArr[i] || 1;
 
-        _pos.set(px, baseY, pz);
-        _euler.set(0, rotYArr[i], 0);
+        _pos.set(px, py, pz);
+        _euler.set(rotXArr ? rotXArr[i] : 0, rotYArr[i], rotZArr ? rotZArr[i] : 0);
         _quat.setFromEuler(_euler);
         _scale.set(s, s, s);
         _baseMat.compose(_pos, _quat, _scale);

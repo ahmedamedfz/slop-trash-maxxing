@@ -104,7 +104,7 @@ describe('PhysicalPileStore', () => {
       expect(pile.x[i]).toBeLessThanOrEqual(9.21);
       expect(pile.z[i]).toBeGreaterThanOrEqual(-25.01);
       expect(pile.z[i]).toBeLessThanOrEqual(-0.89);
-      expect(pile.y[i]).toBeGreaterThanOrEqual(pile.radius[i] * 0.65 - 1e-4);
+      expect(pile.y[i]).toBeGreaterThanOrEqual(pile.radius[i] - 1e-4);
     }
   });
 
@@ -203,6 +203,72 @@ describe('PhysicalPileStore', () => {
     expect(nearbyMagnet[0].prioritized).toBe(true);
     expect(nearbyMagnet[1].node.uid).toBe('p_can_far');
     expect(nearbyMagnet[1].prioritized).toBe(true);
+  });
+
+  it('populateInitialMountain(4200) stacks tall (maxY >= 3.5m) with zero severe neighbor overlaps', () => {
+    const rng = createSeededRng(2026);
+    const pile = new PhysicalPileStore({ rng });
+    pile.populateInitialMountain(4200, rng);
+
+    expect(pile.aliveCount).toBe(4200);
+
+    let maxY = 0;
+    let severeOverlaps = 0;
+
+    for (let i = 0; i < pile.count; i++) {
+      if (pile.alive[i] === 0) continue;
+      if (pile.y[i] > maxY) maxY = pile.y[i];
+
+      // Check local neighbors within 0.85m horizontally for severe 3D sphere overlap
+      const nearby = pile.queryNearbyIndices(pile.x[i], pile.z[i], 0.85, 32);
+      for (let k = 0; k < nearby.length; k++) {
+        const j = nearby[k];
+        if (j <= i) continue;
+        const dx = pile.x[i] - pile.x[j];
+        const dy = pile.y[i] - pile.y[j];
+        const dz = pile.z[i] - pile.z[j];
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        const minDist = pile.radius[i] + pile.radius[j];
+        // Severe overlap = penetrating more than 15% of combined radii
+        if (dist < minDist * 0.85) {
+          severeOverlaps++;
+        }
+      }
+    }
+
+    expect(maxY).toBeGreaterThanOrEqual(3.5);
+    expect(severeOverlaps).toBe(0);
+  });
+
+  it('7-ton truck dump stacks vertically (maxY >= 2.0m) after 3 seconds instead of flattening', () => {
+    const rng = createSeededRng(3030);
+    const pile = new PhysicalPileStore({ rng });
+
+    // Empty floor — pure 7-ton dump must form a tall 3D heap on its own!
+    pile.queueTruckDump(7000, -4.5, -10.5);
+
+    // Pour & step physics for 3.0 seconds (60 steps of 0.05s)
+    for (let s = 0; s < 60; s++) {
+      pile.step(0.05);
+    }
+
+    // Step another 1.5s to let the poured heap settle under gravity + friction
+    for (let s = 0; s < 30; s++) {
+      pile.step(0.05);
+    }
+
+    let maxY = 0;
+    let highCount = 0;
+    for (let i = 0; i < pile.count; i++) {
+      if (pile.alive[i] === 0) continue;
+      if (pile.y[i] > maxY) maxY = pile.y[i];
+      if (pile.y[i] >= 1.5) highCount++;
+      expect(pile.y[i]).toBeGreaterThanOrEqual(pile.radius[i] - 1e-4);
+    }
+
+    expect(pile.aliveCount).toBeGreaterThan(2000);
+    expect(maxY).toBeGreaterThanOrEqual(2.0);
+    expect(highCount).toBeGreaterThan(20);
   });
 
   it('dispatchAction PICK_TRASH supports itemId fallback for items picked from PhysicalPileStore', () => {
