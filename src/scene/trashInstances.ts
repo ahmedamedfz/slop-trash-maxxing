@@ -34,6 +34,9 @@ export interface CullingSettings {
   enableBackfaceCulling: boolean;
   enableTickThrottling: boolean;
   distanceCullRadius: number;
+  enableHlod: boolean;
+  hlodDetailRadius: number;
+  hlodProxyRadius: number;
 }
 
 const DEFAULT_CULLING_SETTINGS: CullingSettings = {
@@ -43,6 +46,9 @@ const DEFAULT_CULLING_SETTINGS: CullingSettings = {
   enableBackfaceCulling: false,
   enableTickThrottling: false,
   distanceCullRadius: 160,
+  enableHlod: true,
+  hlodDetailRadius: 200,
+  hlodProxyRadius: 500,
 };
 
 const FRUSTUM_AABB_PADDING = 2.5;
@@ -646,9 +652,17 @@ export class TrashInstanceManager {
   private readonly lastCamPos = new THREE.Vector3(Infinity, Infinity, Infinity);
   private readonly lastCamQuat = new THREE.Quaternion();
   private lastAerialMode: boolean | null = null;
+  private lastEnableHlod: boolean | null = null;
+  private lastHlodDetailRadius = -1;
+  private lastHlodProxyRadius = -1;
+  private lastEnableFrustum: boolean | null = null;
+  private lastEnableDistance: boolean | null = null;
+  private lastEnableOcclusion: boolean | null = null;
+  private lastDistanceRadius = -1;
 
-  // Preallocated chunk visibility buffer for zero-allocation multi-pass chunk culling
+  // Preallocated chunk visibility buffers for zero-allocation multi-pass chunk & HLOD culling
   private visibleChunkIndices = new Int32Array(256);
+  private midChunkIndices = new Int32Array(256);
 
   // Selection highlight beacon for the currently selected [F] scroll list item
   private readonly highlightGroup = new THREE.Group();
@@ -816,24 +830,40 @@ export class TrashInstanceManager {
           ? this.lastPileVersion + 1
           : this.lastPileVersion;
 
-    const needsCameraTracking = culling.enableFrustumCulling || culling.enableDistanceCulling;
+    const settingsChanged =
+      culling.enableHlod !== this.lastEnableHlod ||
+      culling.hlodDetailRadius !== this.lastHlodDetailRadius ||
+      culling.hlodProxyRadius !== this.lastHlodProxyRadius ||
+      culling.enableFrustumCulling !== this.lastEnableFrustum ||
+      culling.enableDistanceCulling !== this.lastEnableDistance ||
+      culling.enableOcclusionCulling !== this.lastEnableOcclusion ||
+      culling.distanceCullRadius !== this.lastDistanceRadius;
+
+    const needsCameraTracking =
+      culling.enableFrustumCulling || culling.enableDistanceCulling || culling.enableHlod;
     const camMovedSq = camera.position.distanceToSquared(this.lastCamPos);
     const quatDot = Math.min(1, Math.abs(camera.quaternion.dot(this.lastCamQuat)));
     const camRotRad = 2 * Math.acos(quatDot);
 
-    if (!pileDirty && currentVersion === this.lastPileVersion && isAerialMode === this.lastAerialMode) {
-      // If neither frustum nor distance culling is active, camera movement never changes visible instances -> skip upload!
+    if (
+      !pileDirty &&
+      !settingsChanged &&
+      currentVersion === this.lastPileVersion &&
+      isAerialMode === this.lastAerialMode
+    ) {
+      // If no camera-dependent culling/HLOD is active, camera movement never changes visible instances -> skip upload!
       if (!needsCameraTracking) {
         return;
       }
-      if (
-        culling.enableTickThrottling &&
-        camMovedSq <= CAM_MOVE_THRESH_SQ &&
-        camRotRad <= CAM_ROT_THRESH_RAD
-      ) {
+      // In aerial HLOD mode, 0 small objects are drawn regardless of camera motion
+      if (isAerialMode && culling.enableHlod) {
         return;
       }
-      if (!culling.enableTickThrottling && camMovedSq <= 0.01 && camRotRad <= 0.002) {
+      const moveThreshSq = culling.enableTickThrottling ? CAM_MOVE_THRESH_SQ : 0.01;
+      const rotThreshRad = culling.enableTickThrottling ? CAM_ROT_THRESH_RAD : 0.002;
+      // Strictly camera-rotation-independent when Frustum Culling is OFF (zero 360° spin popping!)
+      const rotChanged = culling.enableFrustumCulling && camRotRad > rotThreshRad;
+      if (camMovedSq <= moveThreshSq && !rotChanged) {
         return;
       }
     }
@@ -842,17 +872,39 @@ export class TrashInstanceManager {
     this.lastCamPos.copy(camera.position);
     this.lastCamQuat.copy(camera.quaternion);
     this.lastAerialMode = isAerialMode;
+    this.lastEnableHlod = culling.enableHlod;
+    this.lastHlodDetailRadius = culling.hlodDetailRadius;
+    this.lastHlodProxyRadius = culling.hlodProxyRadius;
+    this.lastEnableFrustum = culling.enableFrustumCulling;
+    this.lastEnableDistance = culling.enableDistanceCulling;
+    this.lastEnableOcclusion = culling.enableOcclusionCulling;
+    this.lastDistanceRadius = culling.distanceCullRadius;
+
+    // Reset active instance counts across all 40 pools
+    for (let p = 0; p < this.pools.length; p++) {
+      this.pools[p].activeCount = 0;
+    }
+
+    // Aerial HLOD mode: draw 0 small 3D objects — the 5 HLOD Zone Proxy Meshes render the entire 1.6 km map at 60fps!
+    if (culling.enableHlod && isAerialMode) {
+      for (let p = 0; p < this.pools.length; p++) {
+        const pool = this.pools[p];
+        if (pool.mesh.count !== 0) {
+          pool.mesh.count = 0;
+          pool.mesh.instanceMatrix.needsUpdate = true;
+        }
+      }
+      if (pileDirty) {
+        pile.clearDirtyMask();
+      }
+      return;
+    }
 
     // Build camera frustum only when Frustum Culling is enabled
     if (culling.enableFrustumCulling && !isAerialMode) {
       camera.updateMatrixWorld();
       _projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
       _frustum.setFromProjectionMatrix(_projScreenMatrix);
-    }
-
-    // Reset active instance counts across all 40 pools
-    for (let p = 0; p < this.pools.length; p++) {
-      this.pools[p].activeCount = 0;
     }
 
     const typeCount = this.typeCount;
@@ -875,6 +927,10 @@ export class TrashInstanceManager {
       culling.distanceCullRadius > 0
         ? culling.distanceCullRadius * culling.distanceCullRadius
         : FAR_DIST_SQ;
+    const hlodDetailRad = culling.hlodDetailRadius > 0 ? culling.hlodDetailRadius : 200;
+    const hlodProxyRad = Math.max(hlodDetailRad + 1, culling.hlodProxyRadius > 0 ? culling.hlodProxyRadius : 500);
+    const hlodDetailSq = hlodDetailRad * hlodDetailRad;
+    const hlodProxySq = hlodProxyRad * hlodProxyRad;
 
     if (typeof chunkedPile.getChunks === 'function') {
       const chunks = chunkedPile.getChunks();
@@ -882,18 +938,29 @@ export class TrashInstanceManager {
       if (chunkCount > this.visibleChunkIndices.length) {
         this.visibleChunkIndices = new Int32Array(chunkCount);
       }
+      if (chunkCount > this.midChunkIndices.length) {
+        this.midChunkIndices = new Int32Array(chunkCount);
+      }
 
-      let visibleCount = 0;
-      let totalSurfaceAll = 0;
+      let nearCount = 0;
+      let midCount = 0;
+      let totalNearSurface = 0;
 
       for (let cIdx = 0; cIdx < chunkCount; cIdx++) {
         const chunk = chunks[cIdx];
         if (chunk.surfaceCount <= 0) continue;
 
-        if (!isAerialMode && culling.enableDistanceCulling) {
-          const dx = chunk.centerX - camX;
-          const dz = chunk.centerZ - camZ;
-          if (dx * dx + dz * dz > maxDistSq) continue;
+        const dx = chunk.centerX - camX;
+        const dz = chunk.centerZ - camZ;
+        const distSq = dx * dx + dz * dz;
+
+        // HLOD hard cutoff: beyond hlodProxyRadius (500m), skip chunk completely (0 small 3D objects drawn!)
+        if (culling.enableHlod && !isAerialMode && distSq > hlodProxySq) {
+          continue;
+        }
+
+        if (!isAerialMode && culling.enableDistanceCulling && distSq > maxDistSq) {
+          continue;
         }
 
         if (!isAerialMode && culling.enableFrustumCulling) {
@@ -910,23 +977,33 @@ export class TrashInstanceManager {
           if (!_frustum.intersectsBox(_chunkBox)) continue;
         }
 
-        this.visibleChunkIndices[visibleCount] = cIdx;
-        visibleCount++;
-        totalSurfaceAll += chunk.surfaceCount;
+        if (culling.enableHlod && !isAerialMode && distSq > hlodDetailSq) {
+          this.midChunkIndices[midCount++] = cIdx;
+        } else {
+          this.visibleChunkIndices[nearCount++] = cIdx;
+          totalNearSurface += chunk.surfaceCount;
+        }
       }
 
       // Deterministic, camera-rotation-stable stride (never fluctuates when turning camera!)
-      const fixedStride =
-        culling.enableDistanceCulling && !isAerialMode
+      const nearStride = culling.enableHlod
+        ? Math.max(1, Math.ceil(totalNearSurface / 22000))
+        : culling.enableDistanceCulling && !isAerialMode
           ? 2
-          : Math.max(1, Math.ceil(totalSurfaceAll / 20000));
-      const scaleBoost = fixedStride > 1 ? Math.min(1.65, Math.sqrt(fixedStride) * 0.88) : 1.0;
+          : Math.max(1, Math.ceil(totalNearSurface / 20000));
+      const nearScaleBoost =
+        culling.enableHlod && nearStride === 1
+          ? 1.0
+          : nearStride > 1
+            ? Math.min(1.65, Math.sqrt(nearStride) * 0.88)
+            : 1.0;
 
-      for (let vc = 0; vc < visibleCount; vc++) {
+      // Pass 1: Detailed near chunks (0..hlodDetailRadius) get highest pool priority at 1.0x scale
+      for (let vc = 0; vc < nearCount; vc++) {
         const chunk = chunks[this.visibleChunkIndices[vc]];
         const indices = chunk.surfaceIndices;
         const sCount = chunk.surfaceCount;
-        for (let k = 0; k < sCount; k += fixedStride) {
+        for (let k = 0; k < sCount; k += nearStride) {
           const i = indices[k];
           if (aliveArr[i] === 0) continue;
           if (occludedArr && occludedArr[i] !== 0) continue;
@@ -941,7 +1018,7 @@ export class TrashInstanceManager {
           pool.instanceUids[idx] = uidList[i] ?? '';
 
           const sizeMult = sizeMultArr ? sizeMultArr[i] || 1 : 1;
-          const s = Math.pow(sizeMult, 0.48) * 1.15 * scaleBoost;
+          const s = Math.pow(sizeMult, 0.48) * 1.15 * nearScaleBoost;
 
           _pos.set(xArr[i], yArr[i], zArr[i]);
           _euler.set(rotXArr ? rotXArr[i] : 0, rotYArr[i], rotZArr ? rotZArr[i] : 0);
@@ -949,6 +1026,41 @@ export class TrashInstanceManager {
           _scale.set(s, s, s);
           _mat.compose(_pos, _quat, _scale);
           pool.mesh.setMatrixAt(idx, _mat);
+        }
+      }
+
+      // Pass 2: HLOD mid-distance transition chunks (hlodDetailRadius..hlodProxyRadius, 200..500m) with coarse stride 4
+      if (midCount > 0) {
+        const midStride = 4;
+        const midScaleBoost = 1.35;
+        for (let mc = 0; mc < midCount; mc++) {
+          const chunk = chunks[this.midChunkIndices[mc]];
+          const indices = chunk.surfaceIndices;
+          const sCount = chunk.surfaceCount;
+          for (let k = 0; k < sCount; k += midStride) {
+            const i = indices[k];
+            if (aliveArr[i] === 0) continue;
+            if (occludedArr && occludedArr[i] !== 0) continue;
+            const t = typeArr[i];
+            if (t >= typeCount) continue;
+            const v = variantArr ? variantArr[i] & 3 : i & 3;
+            const pool = this.pools[t * VARIANTS_PER_TYPE + v];
+            const idx = pool.activeCount;
+            if (idx >= MAX_INSTANCES_PER_POOL) continue;
+
+            pool.activeCount = idx + 1;
+            pool.instanceUids[idx] = uidList[i] ?? '';
+
+            const sizeMult = sizeMultArr ? sizeMultArr[i] || 1 : 1;
+            const s = Math.pow(sizeMult, 0.48) * 1.15 * midScaleBoost;
+
+            _pos.set(xArr[i], yArr[i], zArr[i]);
+            _euler.set(rotXArr ? rotXArr[i] : 0, rotYArr[i], rotZArr ? rotZArr[i] : 0);
+            _quat.setFromEuler(_euler);
+            _scale.set(s, s, s);
+            _mat.compose(_pos, _quat, _scale);
+            pool.mesh.setMatrixAt(idx, _mat);
+          }
         }
       }
     } else {
@@ -959,6 +1071,7 @@ export class TrashInstanceManager {
         : totalSlots > 48000
           ? Math.max(1, Math.ceil(totalSlots / 36000))
           : 1;
+      const cutoffSq = culling.enableHlod ? hlodProxySq : FAR_DIST_SQ;
 
       for (let i = 0; i < totalSlots; i += stride) {
         if (aliveArr[i] === 0) continue;
@@ -968,7 +1081,7 @@ export class TrashInstanceManager {
         if (!isAerialMode) {
           const dx = px - camX;
           const dz = pz - camZ;
-          if (dx * dx + dz * dz > FAR_DIST_SQ) continue;
+          if (dx * dx + dz * dz > cutoffSq) continue;
         }
         const t = typeArr[i];
         if (t >= typeCount) continue;

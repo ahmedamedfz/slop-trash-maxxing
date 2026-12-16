@@ -445,7 +445,7 @@ export default function App() {
       const missed = missedOfflineDumpsRef.current;
       missedOfflineDumpsRef.current = 0;
       const dumpTons = configRef.current.worldTuning.truckDumpTons;
-      initialPile.queueTruckDump(missed * dumpTons * 1000, -58, -14);
+      initialPile.queueTruckDump(missed * dumpTons * 1000, -452, -32);
       pushToast(
         langRef.current === 'id'
           ? `Saat kamu offline, ${missed} truk oranye (+${missed * dumpTons} ton) masuk TPST!`

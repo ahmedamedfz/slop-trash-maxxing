@@ -40,6 +40,9 @@ export const DEFAULT_WORLD_TUNING: WorldTuningConfig = {
   enableTickThrottling: false,
   distanceCullRadius: 160,
   physicsCullRadius: 52,
+  enableHlod: true,
+  hlodDetailRadius: 200,
+  hlodProxyRadius: 500,
 };
 
 export const DEFAULT_GAME_CONFIG: GameConfig = {

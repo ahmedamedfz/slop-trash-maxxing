@@ -135,6 +135,12 @@ export interface WorldTuningConfig {
   enableTickThrottling?: boolean;
   distanceCullRadius?: number;
   physicsCullRadius?: number;
+  /** HLOD (Hierarchical Level of Detail) settings for the 1.6km × 1.1km true-scale map. */
+  enableHlod?: boolean;
+  /** Distance (m) within which full individual 3D trash objects are rendered (default 200m). */
+  hlodDetailRadius?: number;
+  /** Distance (m) beyond which ONLY low-poly HLOD Proxy Meshes are rendered & 0 small objects drawn (default 500m). */
+  hlodProxyRadius?: number;
 }
 
 export interface WorldClockState {
@@ -385,33 +391,32 @@ export interface ZoneLayout {
 }
 
 /**
- * 1:1 Hectare-Scale TPST Bantar Gebang Topographic Denah (~240m E-W × 160m N-S, North = -Z):
- * Character is ~1.8m tall × 0.6m wide for true monumental landfill scale.
- * - 5 Real Waste Mountain Zones: ZONA 1 (NW), ZONA 2 (SW-Center), ZONA 3 (NE-Center), ZONA 4 (SE-Center), ZONA 5 (Far East)
- * - West Entrance & Weighbridge (Jembatan Timbang) -> Lapak Loak "Bang Udin"
- * - West-South Industrial Corridor (exact N->S->E order from denah):
- *   Composting -> Waste Cleaning (Washer) -> Garment Center (Thrift) -> Scrap Metal Smelter (Crusher)
- *   -> B3 Neutralization Plant (Phase 1.5 Preview) -> Plastic Ore Plant (Press/RDF)
- * - Both IPL Leachate Pond Complexes: South (below ZONA 2) & East (between ZONA 3/4/5)
+ * True 1:1 Scale TPST Bantar Gebang Topographic Denah (~1,600m E-W × 1,100m N-S = 1.6 km × 1.1 km, 110.3 Ha).
+ * North = -Z, South = +Z, West = -X, East = +X. Character is ~1.8m tall × 0.6m wide.
+ * - 5 Real Waste Mountain Zones (true topographic elevations +36.5m to +46.8m):
+ *   ZONA 1 (-355, -205), ZONA 2 (-130, +90), ZONA 3 (+155, -180), ZONA 4 (+210, +195), ZONA 5 (+520, -90)
+ * - Player Hub & Main Entrance near West Gate (-505, +39) facing ZONA 1's active front toe
+ * - West-South Industrial Corridor cleanly beside the West-South Service Road (zero road overlap, 2x tall, fronts inward)
+ * - Both IPL Leachate Pond Complexes: South (-98, +318) & East (+384, +85)
  */
 export const WORLD_ZONES: Record<PadId, ZoneLayout> = {
   // Main Entrance & Weighbridge — Lapak Loak "Bang Udin" (South of West Entrance Road, facing NE inward)
-  lapak_loak: { id: 'lapak_loak', x: -77, z: 10.5, radius: 4.0 },
+  lapak_loak: { id: 'lapak_loak', x: -502, z: 54, radius: 5.5 },
   // Warung Kopi & Pos P3K (North of West Entrance Road, back wall outward West, open front East)
-  warung_p3k: { id: 'warung_p3k', x: -82, z: -2, radius: 3.2 },
-  // Tempat Singgah / Pos Alat + Buku Panduan (South of Central Haul Road with clear road margin, back wall South, open front North toward ZONA 1)
-  book_podium: { id: 'book_podium', x: -66.5, z: 10.0, radius: 2.2 },
-  rack_bags: { id: 'rack_bags', x: -62.5, z: 10.0, radius: 2.3 },
-  rack_ppe: { id: 'rack_ppe', x: -58.5, z: 10.0, radius: 2.3 },
-  rack_tools: { id: 'rack_tools', x: -54.5, z: 10.0, radius: 2.3 },
-  rack_carts: { id: 'rack_carts', x: -50.0, z: 10.0, radius: 2.6 },
-  // West-South Industrial Strip (clear of service road; back walls face outer boundary, fronts face inward!)
-  composter: { id: 'composter', x: -74, z: 17, radius: 3.4 }, // Composting Facility
-  washer: { id: 'washer', x: -71, z: 27, radius: 3.4 }, // Pusat Pembersihan Limbah
-  thrift: { id: 'thrift', x: -68, z: 37, radius: 3.4 }, // Pusat Produksi Garmen
-  crusher: { id: 'crusher', x: -64, z: 47, radius: 3.4 }, // Pusat Smelter Logam Bekas (Non-B3)
-  pos_bot_preview: { id: 'pos_bot_preview', x: -54, z: 55, radius: 3.4 }, // Plant Netralisasi Zat B3 / Tier 2.5
-  press_rdf: { id: 'press_rdf', x: -41, z: 57, radius: 3.6 }, // Plant Pengolahan Bijih Plastik
+  warung_p3k: { id: 'warung_p3k', x: -514, z: 22, radius: 4.5 },
+  // Tempat Singgah / Pos Alat + Buku Panduan (South of Central Haul Road with clear margin, back wall South, open front North toward ZONA 1)
+  book_podium: { id: 'book_podium', x: -484, z: 52, radius: 2.5 },
+  rack_bags: { id: 'rack_bags', x: -480, z: 52, radius: 2.5 },
+  rack_ppe: { id: 'rack_ppe', x: -476, z: 52, radius: 2.5 },
+  rack_tools: { id: 'rack_tools', x: -472, z: 52, radius: 2.5 },
+  rack_carts: { id: 'rack_carts', x: -467.5, z: 52, radius: 2.8 },
+  // West-South Industrial Strip (clear of West-South Service Road; back walls outward, fronts inward!)
+  composter: { id: 'composter', x: -494, z: 96, radius: 4.5 }, // Composting Facility
+  washer: { id: 'washer', x: -484, z: 140, radius: 4.5 }, // Pusat Pembersihan Limbah
+  thrift: { id: 'thrift', x: -474, z: 184, radius: 4.5 }, // Pusat Produksi Garmen
+  crusher: { id: 'crusher', x: -462, z: 228, radius: 4.5 }, // Pusat Smelter Logam Bekas (Non-B3)
+  pos_bot_preview: { id: 'pos_bot_preview', x: -444, z: 270, radius: 4.5 }, // Plant Netralisasi Zat B3 / Tier 2.5
+  press_rdf: { id: 'press_rdf', x: -414, z: 304, radius: 4.8 }, // Plant Pengolahan Bijih Plastik
 };
 
 export const INITIAL_MOUNTAIN_KG = 55_000_000_000; // 55,000,000 tons

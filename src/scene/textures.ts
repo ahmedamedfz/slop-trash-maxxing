@@ -12,6 +12,7 @@ export interface ProceduralTextureSet {
   blueTarpBump: THREE.CanvasTexture;
   cardboardAlbedo: THREE.CanvasTexture;
   hazardStripeAlbedo: THREE.CanvasTexture;
+  hlodTrashAlbedo: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -302,6 +303,100 @@ function createHazardStripeTexture(): THREE.CanvasTexture {
   return finishTexture(canvas, true, 3, 1);
 }
 
+function createHlodTrashTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const rand = mulberry32(909);
+  const [canvas, ctx] = makeCanvas(size);
+
+  // Warm compacted waste base (bright enough that colorful flecks pop at 500m-1600m)
+  ctx.fillStyle = '#9c8a72';
+  ctx.fillRect(0, 0, size, size);
+
+  // Helper to draw seamlessly wrapped shapes across tile borders
+  const drawWrappedRect = (
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    angle: number,
+    color: string,
+    alpha: number,
+  ): void => {
+    ctx.fillStyle = color;
+    ctx.globalAlpha = alpha;
+    for (let ox = -size; ox <= size; ox += size) {
+      for (let oy = -size; oy <= size; oy += size) {
+        const px = x + ox;
+        const py = y + oy;
+        if (px + w < -20 || px - w > size + 20 || py + h < -20 || py - h > size + 20) continue;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(angle);
+        ctx.fillRect(-w * 0.5, -h * 0.5, w, h);
+        ctx.restore();
+      }
+    }
+  };
+
+  // Layer 1: Large compacted clumps (cardboard cartons, plastic bags, organic heaps)
+  const baseClumps = [
+    '#c8a278', // cardboard tan
+    '#b89268', // kraft brown
+    '#5c946e', // organic green
+    '#7c8a96', // metal/concrete grey
+    '#8ca3b0', // weathered plastic
+    '#a38970', // mixed compacted waste
+  ];
+  for (let i = 0; i < 650; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const w = 12 + rand() * 26;
+    const h = 8 + rand() * 18;
+    const angle = rand() * Math.PI;
+    const color = baseClumps[Math.floor(rand() * baseClumps.length)];
+    drawWrappedRect(x, y, w, h, angle, color, 0.52 + rand() * 0.34);
+  }
+
+  // Layer 2: Vibrant compressed-trash mosaic (PET blue, organic green, cardboard, red/yellow sachets, metal grey, white bags)
+  const vibrantPalette = [
+    '#38bdf8', // PET bottle clear/sky blue
+    '#0ea5e9', // blue plastic tarp/bottle
+    '#22c55e', // organic veg green
+    '#65a30d', // leafy compost green
+    '#d4a373', // cardboard tan
+    '#e6ccb2', // light kraft carton
+    '#ef4444', // red sachet / wrapper
+    '#facc15', // yellow sachet / wrapper
+    '#f97316', // orange plastic / crate
+    '#94a3b8', // aluminum / scrap metal grey
+    '#cbd5e1', // bright tin / foil
+    '#f8fafc', // white plastic bag
+    '#a855f7', // textile purple
+    '#ec4899', // pink plastic / textile
+  ];
+  for (let i = 0; i < 2400; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const w = 4 + rand() * 13;
+    const h = 3 + rand() * 8;
+    const angle = rand() * Math.PI;
+    const color = vibrantPalette[Math.floor(rand() * vibrantPalette.length)];
+    drawWrappedRect(x, y, w, h, angle, color, 0.58 + rand() * 0.36);
+  }
+
+  // Layer 3: Crisp micro-crevice shadows & metallic glints for depth
+  for (let i = 0; i < 1200; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const isShadow = rand() < 0.72;
+    const color = isShadow ? '#3b2f26' : '#f1f5f9';
+    drawWrappedRect(x, y, 2 + rand() * 6, 1.5 + rand() * 3, rand() * Math.PI, color, isShadow ? 0.34 : 0.45);
+  }
+
+  ctx.globalAlpha = 1;
+  return finishTexture(canvas, true, 18, 18);
+}
+
 export function createProceduralTextures(): ProceduralTextureSet {
   const strata = createStrataTextures();
   const ground = createGroundTextures();
@@ -310,6 +405,7 @@ export function createProceduralTextures(): ProceduralTextureSet {
   const blueTarp = createBlueTarpTextures();
   const cardboardAlbedo = createCardboardTexture();
   const hazardStripeAlbedo = createHazardStripeTexture();
+  const hlodTrashAlbedo = createHlodTrashTexture();
 
   const all: THREE.CanvasTexture[] = [
     strata.albedo,
@@ -323,6 +419,7 @@ export function createProceduralTextures(): ProceduralTextureSet {
     blueTarp.bump,
     cardboardAlbedo,
     hazardStripeAlbedo,
+    hlodTrashAlbedo,
   ];
 
   return {
@@ -337,6 +434,7 @@ export function createProceduralTextures(): ProceduralTextureSet {
     blueTarpBump: blueTarp.bump,
     cardboardAlbedo,
     hazardStripeAlbedo,
+    hlodTrashAlbedo,
     dispose: () => {
       for (const tex of all) {
         tex.dispose();

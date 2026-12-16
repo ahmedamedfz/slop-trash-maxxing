@@ -9,6 +9,7 @@ import {
   type WorldTuningConfig,
 } from '../sim/types';
 import { FacilitiesManager } from './facilities';
+import { HlodZoneProxyManager } from './hlodProxy';
 import { LandfillZoneBackdrop } from './mountain';
 import { PlayerCharacterMesh } from './playerMesh';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
@@ -39,11 +40,11 @@ export interface PlayerScreenAnchor {
 
 const PAD_IDS = Object.keys(WORLD_ZONES) as PadId[];
 
-// Playable 1:1 hectare-scale TPST Bantar Gebang walk bounds (player can explore all 5 zones & facilities)
-const MIN_X = -98.0;
-const MAX_X = 98.0;
-const MIN_Z = -66.0;
-const MAX_Z = 66.0;
+// Playable true 1:1 1.6 km × 1.1 km TPST Bantar Gebang walk bounds (player can explore all 5 zones & facilities)
+const MIN_X = -650.0;
+const MAX_X = 650.0;
+const MIN_Z = -480.0;
+const MAX_Z = 480.0;
 
 // Locked Third-Person Chase Camera defaults & limits
 const DEFAULT_CAM_DIST = 9.5;
@@ -228,6 +229,7 @@ export class GameScene {
 
   private readonly textures: ProceduralTextureSet;
   private readonly backdrop: LandfillZoneBackdrop;
+  private readonly hlodProxy: HlodZoneProxyManager;
   private readonly pileStore: PhysicalPileStore;
   private readonly trashManager: TrashInstanceManager;
   private readonly facilities: FacilitiesManager;
@@ -252,17 +254,17 @@ export class GameScene {
   private camYaw = DEFAULT_CAM_YAW;
   private camPitch = DEFAULT_CAM_PITCH;
   private camDist = DEFAULT_CAM_DIST;
-  private readonly camTarget = new THREE.Vector3(-62, 1.35, -13.5);
+  private readonly camTarget = new THREE.Vector3(-460, 1.35, -20);
   private wheelCapturedByUi = false;
 
   // Player locomotion state
-  private playerX = -62;
+  private playerX = -460;
   private playerY = 0;
-  private playerZ = -13.5;
+  private playerZ = -20;
   private targetX: number | null = null;
   private targetZ: number | null = null;
-  private lastReportedX = -62;
-  private lastReportedZ = -13.5;
+  private lastReportedX = -460;
+  private lastReportedZ = -20;
   private moveReportAccum = 0;
   private activePadId: PadId | null = null;
 
@@ -283,6 +285,9 @@ export class GameScene {
     enableBackfaceCulling: Boolean(DEFAULT_WORLD_TUNING.enableBackfaceCulling),
     enableTickThrottling: Boolean(DEFAULT_WORLD_TUNING.enableTickThrottling),
     distanceCullRadius: DEFAULT_WORLD_TUNING.distanceCullRadius ?? 160,
+    enableHlod: DEFAULT_WORLD_TUNING.enableHlod ?? true,
+    hlodDetailRadius: DEFAULT_WORLD_TUNING.hlodDetailRadius ?? 200,
+    hlodProxyRadius: DEFAULT_WORLD_TUNING.hlodProxyRadius ?? 500,
   };
   private enablePhysicsCulling = Boolean(DEFAULT_WORLD_TUNING.enablePhysicsCulling);
   private physicsCullRadius = DEFAULT_WORLD_TUNING.physicsCullRadius ?? 52;
@@ -311,6 +316,8 @@ export class GameScene {
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
+      // 1.6 km × 1.1 km world: log depth removes z-fighting between ground, roads, canals & pads at long range
+      logarithmicDepthBuffer: true,
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(
@@ -333,15 +340,15 @@ export class GameScene {
     this.bgColor = new THREE.Color('#87ceeb');
     this.scene.background = this.bgColor;
     const isAerial = this.inspectionCamMode === 'aerial';
-    this.fog = new THREE.Fog('#c8e6f7', 75, 290);
-    // Disable fog in ?cam=aerial mode so the entire 240m × 160m denah renders crystal-clear
+    this.fog = new THREE.Fog('#c8e6f7', 320, 1850);
+    // Disable fog in ?cam=aerial mode so the entire 1.6 km × 1.1 km denah renders crystal-clear
     this.scene.fog = isAerial ? null : this.fog;
 
     // Camera
     const aspect = Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(48, aspect, 0.4, 520);
+    this.camera = new THREE.PerspectiveCamera(48, aspect, 0.4, 3400);
     if (isAerial) {
-      // North-up (-Z) orientation for straight-down aerial camera (avoids lookAt singularity at (0, 215, 0))
+      // North-up (-Z) orientation for straight-down aerial camera (avoids lookAt singularity)
       this.camera.up.set(0, 0, -1);
     }
 
@@ -354,8 +361,8 @@ export class GameScene {
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 5;
-    this.sunLight.shadow.camera.far = 220;
-    const shadowSpan = isAerial ? 125 : 48;
+    this.sunLight.shadow.camera.far = isAerial ? 1800 : 260;
+    const shadowSpan = isAerial ? 760 : 56;
     this.sunLight.shadow.camera.left = -shadowSpan;
     this.sunLight.shadow.camera.right = shadowSpan;
     this.sunLight.shadow.camera.top = shadowSpan;
@@ -375,6 +382,10 @@ export class GameScene {
     // Clean landfill ground zone & perimeter retaining wall backdrop (no fake mountain!)
     this.backdrop = new LandfillZoneBackdrop(this.textures);
     this.scene.add(this.backdrop.group);
+
+    // 5-Zone HLOD Proxy Manager (5 low-poly textured mountain proxies for >500m & aerial)
+    this.hlodProxy = new HlodZoneProxyManager(this.textures);
+    this.scene.add(this.hlodProxy.group);
 
     // Authoritative physical trash pile store (550,000 real 3D pickable objects across all 5 zones)
     if (options?.pileStore) {
@@ -409,7 +420,15 @@ export class GameScene {
     this.camTarget.set(this.playerX, this.playerY + 1.35, this.playerZ);
     this.updateCameraTransform();
 
-    // Upload initial mountain matrices immediately and paint frame 1 synchronously
+    // Upload initial mountain matrices & HLOD proxies immediately and paint frame 1 synchronously
+    this.hlodProxy.update(
+      this.camera.position.x,
+      this.camera.position.z,
+      this.cullingSettings.enableHlod,
+      this.cullingSettings.hlodDetailRadius,
+      this.cullingSettings.hlodProxyRadius,
+      isAerial,
+    );
     this.trashManager.syncFromPile(
       this.pileStore,
       this.camera,
@@ -432,7 +451,7 @@ export class GameScene {
     return this.pileStore;
   }
 
-  /** Applies live WorldTuningConfig (including the 6 Admin Panel culling toggles). */
+  /** Applies live WorldTuningConfig (including culling & HLOD toggles). */
   public setWorldTuning(tuning: WorldTuningConfig): void {
     this.cullingSettings = {
       enableFrustumCulling: Boolean(tuning.enableFrustumCulling),
@@ -441,6 +460,9 @@ export class GameScene {
       enableBackfaceCulling: Boolean(tuning.enableBackfaceCulling),
       enableTickThrottling: Boolean(tuning.enableTickThrottling),
       distanceCullRadius: tuning.distanceCullRadius ?? 160,
+      enableHlod: tuning.enableHlod ?? true,
+      hlodDetailRadius: tuning.hlodDetailRadius ?? 200,
+      hlodProxyRadius: tuning.hlodProxyRadius ?? 500,
     };
     this.enablePhysicsCulling = Boolean(tuning.enablePhysicsCulling);
     this.physicsCullRadius = tuning.physicsCullRadius ?? 52;
@@ -450,9 +472,13 @@ export class GameScene {
   private buildEnvironment(): {
     moveMarker: THREE.Mesh;
   } {
-    // Lush tropical Bekasi surrounding ground plane (420m × 420m, #6fa154 outside red TPST boundary)
-    const groundGeo = new THREE.PlaneGeometry(420, 420);
+    // Lush tropical Bekasi surrounding ground plane (2800m × 2200m, #6fa154 outside red TPST boundary)
+    const groundGeo = new THREE.PlaneGeometry(2800, 2200);
     groundGeo.rotateX(-Math.PI / 2);
+    const uvAttr = groundGeo.getAttribute('uv');
+    for (let i = 0; i < uvAttr.count; i++) {
+      uvAttr.setXY(i, uvAttr.getX(i) * 5.5, uvAttr.getY(i) * 4.5);
+    }
     const groundMat = new THREE.MeshStandardMaterial({
       color: '#6fa154',
       map: this.textures.groundAlbedo,
@@ -741,7 +767,15 @@ export class GameScene {
     this.updatePlayerMovement(dt);
     this.updateCameraFollow(dt);
 
-    // Configurable trash sync (culling toggles all OFF by default -> zero rotation popping)
+    // Update 5-zone HLOD Proxy Meshes & configurable trash instances
+    this.hlodProxy.update(
+      this.camera.position.x,
+      this.camera.position.z,
+      this.cullingSettings.enableHlod,
+      this.cullingSettings.hlodDetailRadius,
+      this.cullingSettings.hlodProxyRadius,
+      isAerial,
+    );
     this.trashManager.syncFromPile(
       this.pileStore,
       this.camera,
@@ -969,28 +1003,28 @@ export class GameScene {
 
   private updateCameraTransform(): void {
     if (this.inspectionCamMode === 'aerial') {
-      // North-up (-Z) top-down satellite map view of the full 240m × 160m 5-zone TPST Bantar Gebang denah
-      // Offset Z slightly (+4) so view vector is never collinear with camera.up (0, 1, 0)
-      this.camera.position.set(0, 220, 4);
+      // North-up (-Z) top-down satellite map view of the full 1.6 km × 1.1 km 5-zone TPST Bantar Gebang denah
+      // Offset Z slightly (+20) so view vector is never collinear with camera.up
+      this.camera.position.set(0, 1450, 20);
       this.camera.lookAt(0, 0, 0);
       return;
     }
     if (this.inspectionCamMode === 'side') {
-      // Clear close side-profile view of ZONA 1 trash mountain silhouette
-      this.camera.position.set(-88, 11, -18);
-      this.camera.lookAt(-52, 4.5, -28);
+      // Wide profile showing 0–200m detailed ZONA 1 trash + >500m HLOD Proxy Mountains (ZONA 3 & ZONA 5)
+      this.camera.position.set(-550, 48, -60);
+      this.camera.lookAt(-300, 18, -160);
       return;
     }
     if (this.inspectionCamMode === 'facilities') {
       // Close-up view of West-South facilities, Tempat Singgah, Warung P3K & service road clearance
-      this.camera.position.set(-46, 13, 2);
-      this.camera.lookAt(-68, 3.2, 16);
+      this.camera.position.set(-425, 22, 42);
+      this.camera.lookAt(-490, 4, 85);
       return;
     }
     if (this.inspectionCamMode === 'ponds') {
       // Close-up view of South IPL Leachate Ponds + road T-junction
-      this.camera.position.set(-6, 12, 34);
-      this.camera.lookAt(-10, 0.8, 52);
+      this.camera.position.set(-40, 48, 225);
+      this.camera.lookAt(-98, 2, 318);
       return;
     }
 
@@ -1224,6 +1258,7 @@ export class GameScene {
     }
 
     this.backdrop.dispose();
+    this.hlodProxy.dispose();
     this.trashManager.dispose();
     this.facilities.dispose();
     this.truck.dispose();

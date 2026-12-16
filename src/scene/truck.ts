@@ -2,15 +2,15 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { TruckState } from '../sim/types';
 
-// Preallocated Catmull-Rom spline along the updated West Entrance & ZONA 1 Truck Spur:
-// [-108, 10] -> [-78, 6] -> [-76, -6] -> [-66, -15] -> [-58, -15], dumping at (-58, -15).
+// Preallocated Catmull-Rom spline along the true 1.6 km West Entrance & ZONA 1 Truck Spur:
+// [-640, 58] -> [-507, 39] -> [-494, 8] -> [-470, -18] -> [-452, -32], dumping at (-452, -32).
 const TRUCK_ROAD_SPLINE = new THREE.CatmullRomCurve3(
   [
-    new THREE.Vector3(-108.0, 0, 10.0),
-    new THREE.Vector3(-78.0, 0, 6.0),
-    new THREE.Vector3(-76.0, 0, -6.0),
-    new THREE.Vector3(-66.0, 0, -15.0),
-    new THREE.Vector3(-58.0, 0, -15.0),
+    new THREE.Vector3(-640.0, 0, 58.0),
+    new THREE.Vector3(-507.0, 0, 39.0),
+    new THREE.Vector3(-494.0, 0, 8.0),
+    new THREE.Vector3(-470.0, 0, -18.0),
+    new THREE.Vector3(-452.0, 0, -32.0),
   ],
   false,
   'centripetal',
@@ -20,8 +20,8 @@ const _pos = new THREE.Vector3();
 const _look = new THREE.Vector3();
 const _tmpCol = new THREE.Color();
 
-const DUMP_EDGE_X = -58.0;
-const DUMP_EDGE_Z = -15.0;
+const DUMP_EDGE_X = -452.0;
+const DUMP_EDGE_Z = -32.0;
 
 function smoothstep(t: number): number {
   const c = Math.max(0, Math.min(1, t));
@@ -244,7 +244,7 @@ export class OrangeGarbageTruck {
   }
 
   /**
-   * Evaluates smooth Catmull-Rom spline along West Entrance -> ZONA 1 Truck Spur to (-58, -15).
+   * Evaluates smooth Catmull-Rom spline along West Entrance -> ZONA 1 Truck Spur to (-452, -32).
    */
   private evalRoadPoint(t: number, out: THREE.Vector3): THREE.Vector3 {
     const clamped = Math.max(0, Math.min(1, t));

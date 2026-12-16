@@ -8,30 +8,31 @@ const _dummy = new THREE.Object3D();
 const _tmpCol = new THREE.Color();
 
 /**
- * Exact 1:1 Hectare-Scale TPST Bantar Gebang Facility Boundary Polygon (110.3 Ha, ~240m E-W × 160m N-S).
+ * Exact 1:1 True-Scale TPST Bantar Gebang Facility Boundary Polygon (110.3 Ha, 1.6 km E-W × 1.1 km N-S).
+ * Scaled 6.5× from hectare denah: x ∈ [-598, 650], z ∈ [-416, 429].
  * North = -Z, South = +Z, West = -X, East = +X.
  */
 const TPST_BOUNDARY_POLY: ReadonlyArray<readonly [number, number]> = [
-  [-82, -62],
-  [-22, -46],
-  [48, -64],
-  [66, -40],
-  [100, -38],
-  [100, 18],
-  [76, 18],
-  [46, 66],
-  [-14, 56],
-  [-46, 64],
-  [-68, 54],
-  [-82, 8],
-  [-92, -14],
-  [-82, -62],
+  [-533, -403],
+  [-143, -299],
+  [312, -416],
+  [429, -260],
+  [650, -247],
+  [650, 117],
+  [494, 117],
+  [299, 429],
+  [-91, 364],
+  [-299, 416],
+  [-442, 351],
+  [-533, 52],
+  [-598, -91],
+  [-533, -403],
 ];
 
 /**
- * BOTH Leachate Treatment Pond Complexes (IPL / Kolam Lindi) exactly as on the denah:
- * 1) South IPL Complex: 3 bright blue-teal basins along South border below ZONA 2 (x = -26..-4, z = +45..+53, ENE-WSW)
- * 2) East IPL Complex: 3 bright blue-teal basins between ZONA 3, ZONA 4 & ZONA 5 (x = +50..+68, z = +6..+20, NW-SE)
+ * BOTH Leachate Treatment Pond Complexes (IPL / Kolam Lindi) at true 1:1 industrial scale:
+ * 1) South IPL Complex: 3 bright blue-teal basins along South border below ZONA 2 (-98, 318)
+ * 2) East IPL Complex: 3 bright blue-teal basins between ZONA 3, ZONA 4 & ZONA 5 (384, 85)
  */
 interface IPLComplexDef {
   cx: number;
@@ -47,32 +48,32 @@ interface IPLComplexDef {
 const IPL_COMPLEXES: readonly IPLComplexDef[] = [
   {
     // South IPL Complex (below ZONA 2, angled ENE-WSW)
-    cx: -15.0,
-    cz: 49.0,
+    cx: -98.0,
+    cz: 318.0,
     rotY: 0.16,
-    apronW: 21.6,
-    apronD: 8.2,
-    basinW: 6.1,
-    basinD: 6.4,
+    apronW: 118.0,
+    apronD: 46.0,
+    basinW: 34.0,
+    basinD: 36.0,
     basins: [
-      { lx: -6.8, lz: 0, color: '#0284c7' },
+      { lx: -37.0, lz: 0, color: '#0284c7' },
       { lx: 0.0, lz: 0, color: '#0891b2' },
-      { lx: 6.8, lz: 0, color: '#06b6d4' },
+      { lx: 37.0, lz: 0, color: '#06b6d4' },
     ],
   },
   {
     // East IPL Complex (between ZONA 3, ZONA 4, and ZONA 5, angled NW-SE)
-    cx: 59.0,
-    cz: 13.0,
+    cx: 384.0,
+    cz: 85.0,
     rotY: -0.52,
-    apronW: 19.2,
-    apronD: 7.8,
-    basinW: 5.4,
-    basinD: 6.0,
+    apronW: 106.0,
+    apronD: 42.0,
+    basinW: 30.0,
+    basinD: 33.0,
     basins: [
-      { lx: -6.0, lz: 0, color: '#0284c7' },
+      { lx: -33.0, lz: 0, color: '#0284c7' },
       { lx: 0.0, lz: 0, color: '#0891b2' },
-      { lx: 6.0, lz: 0, color: '#14b8a6' },
+      { lx: 33.0, lz: 0, color: '#14b8a6' },
     ],
   },
 ];
@@ -457,7 +458,7 @@ export class LandfillZoneBackdrop {
   }
 
   private buildHaulRoadNetwork(textures: ProceduralTextureSet): void {
-    // Exact Internal Haul Road Network — ZERO overlap with facilities or booths, ZERO z-fighting at intersections
+    // Exact 1:1 Internal Haul Road Network (10 m wide 2-lane haul roads) — ZERO overlap with WORLD_ZONES, ZERO z-fighting
     const roadPolylines: Array<{
       pts: ReadonlyArray<readonly [number, number]>;
       halfWidth: number;
@@ -466,68 +467,68 @@ export class LandfillZoneBackdrop {
       // 1. West Entrance Road
       {
         pts: [
-          [-115, 10],
-          [-82, 8],
-          [-78, 6],
+          [-740, 62],
+          [-533, 52],
+          [-507, 39],
         ],
-        halfWidth: 2.35,
+        halfWidth: 5.0,
       },
       // 2. ZONA 1 Truck Spur
       {
         pts: [
-          [-78, 6],
-          [-76, -6],
-          [-66, -15],
-          [-58, -15],
+          [-507, 39],
+          [-494, 8],
+          [-470, -18],
+          [-452, -32],
         ],
-        halfWidth: 1.9,
+        halfWidth: 5.0,
       },
       // 3. Central Diagonal Haul Road
       {
         pts: [
-          [-78, 6],
-          [-42, -4],
-          [-26, -12],
-          [2, 2],
-          [12, 16],
+          [-507, 39],
+          [-273, -26],
+          [-169, -78],
+          [13, 13],
+          [78, 104],
         ],
-        halfWidth: 2.15,
+        halfWidth: 5.0,
       },
       // 4. ZONA 4 Perimeter Loop
       {
         pts: [
-          [12, 16],
-          [8, 52],
-          [44, 58],
-          [56, 26],
-          [44, 4],
-          [12, 16],
+          [78, 104],
+          [52, 338],
+          [286, 377],
+          [364, 169],
+          [286, 26],
+          [78, 104],
         ],
-        halfWidth: 1.95,
+        halfWidth: 5.0,
         closed: true,
       },
       // 5. East Branch
       {
         pts: [
-          [44, 4],
-          [62, -16],
-          [66, -36],
+          [286, 26],
+          [403, -104],
+          [429, -234],
         ],
-        halfWidth: 1.95,
+        halfWidth: 5.0,
       },
-      // 6. West-South Industrial Service Road (runs cleanly EAST/NORTH of the 6 facilities)
+      // 6. West-South Service Road (cleanly EAST/NORTH of the 6 facilities in WORLD_ZONES)
       {
         pts: [
-          [-78, 6],
-          [-65, 16],
-          [-62, 27],
-          [-59, 38],
-          [-54, 48],
-          [-46, 51],
-          [-35, 52],
-          [-24, 52],
+          [-507, 39],
+          [-472, 96],
+          [-462, 140],
+          [-452, 184],
+          [-438, 228],
+          [-418, 270],
+          [-386, 304],
+          [-170, 338],
         ],
-        halfWidth: 2.0,
+        halfWidth: 5.0,
       },
     ];
 
@@ -539,10 +540,10 @@ export class LandfillZoneBackdrop {
       curbAndCapGeos.push(
         buildPolylineRibbon(
           seg.pts,
-          seg.halfWidth + 0.52,
+          seg.halfWidth + 0.85,
           0.08 + i * 0.0002,
           '#c8a96e',
-          0.08,
+          0.05,
           seg.closed ?? false,
         ),
       );
@@ -550,9 +551,9 @@ export class LandfillZoneBackdrop {
 
     // Junction hub nodes: [x, z, asphaltCapRadius]
     const junctions: ReadonlyArray<readonly [number, number, number]> = [
-      [-78, 6, 3.1], // 4-way West Entrance / ZONA 1 Spur / Central Diagonal / West-South Service hub
-      [12, 16, 2.75], // Central Diagonal / ZONA 4 Loop T-junction
-      [44, 4, 2.65], // ZONA 4 Loop / East Branch T-junction
+      [-507, 39, 6.5], // 4-way West Entrance / ZONA 1 Spur / Central Diagonal / West-South Service hub
+      [78, 104, 6.5], // Central Diagonal / ZONA 4 Loop T-junction
+      [286, 26, 6.5], // ZONA 4 Loop / East Branch T-junction
     ];
     const capParts: Array<{
       geo: THREE.BufferGeometry;
@@ -565,7 +566,7 @@ export class LandfillZoneBackdrop {
       const [jx, jz, jr] = junctions[i];
       // Rounded curb apron beneath junction (y = 0.0815)
       capParts.push({
-        geo: new THREE.CylinderGeometry(jr + 0.54, jr + 0.54, 0.004, 20),
+        geo: new THREE.CylinderGeometry(jr + 0.85, jr + 0.85, 0.006, 24),
         color: '#c8a96e',
         px: jx,
         py: 0.0815,
@@ -573,7 +574,7 @@ export class LandfillZoneBackdrop {
       });
       // Solid flat asphalt junction cap (#333a40, NO yellow stripe) cleanly covering intersections at y = 0.098
       capParts.push({
-        geo: new THREE.CylinderGeometry(jr, jr, 0.004, 20),
+        geo: new THREE.CylinderGeometry(jr, jr, 0.006, 24),
         color: '#333a40',
         px: jx,
         py: 0.098,
@@ -648,9 +649,9 @@ export class LandfillZoneBackdrop {
   }
 
   private buildRedBoundaryPerimeter(): THREE.MeshStandardMaterial {
-    // Exact Red TPST Facility Boundary Polygon (110.3 Ha, #dc2626, y = 0.16, CCW +Y + DoubleSide)
+    // Exact Red TPST Facility Boundary Polygon (110.3 Ha, #dc2626, halfWidth = 5.5m so visible from ground & y = 1450m aerial)
     const ribbonGeo = this.trackGeo(
-      buildPolylineRibbon(TPST_BOUNDARY_POLY, 1.05, 0.16, '#dc2626', 0.05, true),
+      buildPolylineRibbon(TPST_BOUNDARY_POLY, 5.5, 0.22, '#dc2626', 0.02, true),
     );
     const boundaryMat = this.trackMat(
       new THREE.MeshStandardMaterial({
@@ -672,11 +673,11 @@ export class LandfillZoneBackdrop {
     // [px, py, pz, sx, sy, sz, rotY, colorHex]
     const boxes: Array<[number, number, number, number, number, number, number, string]> = [];
 
-    // --- Main Entrance & Weighbridge Gantry at (-80, 6) along West Entrance Road ---
-    // Entrance road runs roughly W->E from (-115, 10) -> (-82, 8) -> (-78, 6)
-    const gateX = -80.5;
-    const gateZ = 7.2;
-    const gateRot = 0.24; // Aligned with road heading ESE
+    // --- Main Entrance & Weighbridge Gantry near (-507, 39) along West Entrance Road ---
+    // Entrance road runs W->E from (-533, 52) -> (-507, 39) (heading angle = 0.4636 rad)
+    const gateX = -520.0;
+    const gateZ = 45.5;
+    const gateRot = 0.4636;
     const placeGateBox = (
       lx: number,
       py: number,
@@ -690,55 +691,55 @@ export class LandfillZoneBackdrop {
       boxes.push([wx, py, wz, sx, sy, sz, gateRot, hex]);
     };
 
-    // Heavy steel weighbridge deck plate flush on entrance road
-    placeGateBox(-2.2, 0.08, 0, 5.4, 0.14, 3.4, '#475569');
+    // Heavy steel weighbridge deck plate flush on 10m entrance road
+    placeGateBox(-3.5, 0.1, 0, 9.0, 0.16, 5.6, '#475569');
     // Amber safety curbs flanking weighbridge
-    placeGateBox(-2.2, 0.18, -1.85, 5.6, 0.24, 0.24, '#f59e0b');
-    placeGateBox(-2.2, 0.18, 1.85, 5.6, 0.24, 0.24, '#f59e0b');
+    placeGateBox(-3.5, 0.22, -3.0, 9.4, 0.3, 0.32, '#f59e0b');
+    placeGateBox(-3.5, 0.22, 3.0, 9.4, 0.3, 0.32, '#f59e0b');
     // Concrete approach ramps
-    placeGateBox(-5.2, 0.05, 0, 0.8, 0.1, 3.6, '#94a3b8');
-    placeGateBox(0.8, 0.05, 0, 0.8, 0.1, 3.6, '#94a3b8');
-    // Pos Timbang control kiosk (south side of weighbridge)
-    placeGateBox(-2.2, 1.1, 3.15, 2.5, 2.2, 1.65, '#e2e8f0');
-    placeGateBox(-2.2, 2.3, 3.15, 2.9, 0.22, 2.0, '#0284c7');
-    placeGateBox(-2.2, 1.4, 2.3, 1.6, 0.78, 0.08, '#38bdf8');
-    // Overhead Entrance Gantry Arch spanning the West Entrance Road at (-80, 6)
-    placeGateBox(0.8, 2.6, -2.75, 0.42, 5.2, 0.42, '#0284c7'); // North gantry leg
-    placeGateBox(0.8, 2.6, 2.75, 0.42, 5.2, 0.42, '#0284c7'); // South gantry leg
-    placeGateBox(0.8, 0.26, -2.75, 0.8, 0.52, 0.8, '#cbd5e1');
-    placeGateBox(0.8, 0.26, 2.75, 0.8, 0.52, 0.8, '#cbd5e1');
-    placeGateBox(0.8, 5.1, 0, 0.42, 0.4, 6.0, '#f97316'); // Top orange truss beam
-    placeGateBox(0.8, 4.35, 0, 0.26, 0.18, 5.6, '#facc15'); // Lower cross brace
+    placeGateBox(-8.5, 0.06, 0, 1.2, 0.12, 5.8, '#94a3b8');
+    placeGateBox(1.5, 0.06, 0, 1.2, 0.12, 5.8, '#94a3b8');
+    // Pos Timbang control kiosk (south side of weighbridge, clear of road & facilities)
+    placeGateBox(-3.2, 1.6, 7.2, 4.2, 3.2, 2.8, '#e2e8f0');
+    placeGateBox(-3.2, 3.35, 7.2, 4.8, 0.3, 3.3, '#0284c7');
+    placeGateBox(-3.2, 2.0, 5.75, 2.6, 1.1, 0.12, '#38bdf8');
+    // Overhead Entrance Gantry Arch spanning the 10m West Entrance Road
+    placeGateBox(2.0, 3.8, -5.8, 0.65, 7.6, 0.65, '#0284c7'); // North gantry leg
+    placeGateBox(2.0, 3.8, 5.8, 0.65, 7.6, 0.65, '#0284c7'); // South gantry leg
+    placeGateBox(2.0, 0.4, -5.8, 1.25, 0.8, 1.25, '#cbd5e1');
+    placeGateBox(2.0, 0.4, 5.8, 1.25, 0.8, 1.25, '#cbd5e1');
+    placeGateBox(2.0, 7.5, 0, 0.65, 0.58, 12.6, '#f97316'); // Top orange truss beam
+    placeGateBox(2.0, 6.4, 0, 0.4, 0.28, 11.8, '#facc15'); // Lower cross brace
 
     // --- BOTH IPL Leachate Pond Complexes (South IPL & East IPL concrete aprons + raised rims) ---
     for (let c = 0; c < IPL_COMPLEXES.length; c++) {
       const comp = IPL_COMPLEXES[c];
       // Shared concrete apron deck
-      boxes.push([comp.cx, 0.14, comp.cz, comp.apronW, 0.28, comp.apronD, comp.rotY, '#cbd5e1']);
+      boxes.push([comp.cx, 0.22, comp.cz, comp.apronW, 0.44, comp.apronD, comp.rotY, '#cbd5e1']);
 
       // Raised concrete walls around each of the 3 basins
-      const halfW = comp.basinW * 0.5 + 0.18;
-      const halfD = comp.basinD * 0.5 + 0.18;
+      const halfW = comp.basinW * 0.5 + 0.65;
+      const halfD = comp.basinD * 0.5 + 0.65;
       for (let b = 0; b < comp.basins.length; b++) {
         const basin = comp.basins[b];
         const [nX, nZ] = localToWorld(comp.cx, comp.cz, comp.rotY, basin.lx, basin.lz - halfD);
         const [sX, sZ] = localToWorld(comp.cx, comp.cz, comp.rotY, basin.lx, basin.lz + halfD);
         const [wX, wZ] = localToWorld(comp.cx, comp.cz, comp.rotY, basin.lx - halfW, basin.lz);
         const [eX, eZ] = localToWorld(comp.cx, comp.cz, comp.rotY, basin.lx + halfW, basin.lz);
-        boxes.push([nX, 0.42, nZ, comp.basinW + 0.55, 0.48, 0.36, comp.rotY, '#94a3b8']);
-        boxes.push([sX, 0.42, sZ, comp.basinW + 0.55, 0.48, 0.36, comp.rotY, '#94a3b8']);
-        boxes.push([wX, 0.42, wZ, 0.36, 0.48, comp.basinD + 0.55, comp.rotY, '#94a3b8']);
-        boxes.push([eX, 0.42, eZ, 0.36, 0.48, comp.basinD + 0.55, comp.rotY, '#94a3b8']);
+        boxes.push([nX, 0.68, nZ, comp.basinW + 1.8, 1.0, 1.3, comp.rotY, '#94a3b8']);
+        boxes.push([sX, 0.68, sZ, comp.basinW + 1.8, 1.0, 1.3, comp.rotY, '#94a3b8']);
+        boxes.push([wX, 0.68, wZ, 1.3, 1.0, comp.basinD + 1.8, comp.rotY, '#94a3b8']);
+        boxes.push([eX, 0.68, eZ, 1.3, 1.0, comp.basinD + 1.8, comp.rotY, '#94a3b8']);
       }
     }
 
     // --- Distant atmospheric Bekasi / Jakarta skyline blocks along far North horizon ---
-    for (let i = 0; i < 16; i++) {
-      const x = -125 + i * 16.5 + ((i * 11) % 5) * 1.1;
-      const z = -112 - (i % 3) * 8.5;
-      const w = 5.5 + ((i * 7) % 5) * 1.5;
-      const h = 11.0 + ((i * 13) % 9) * 2.4;
-      const d = 5.2 + ((i * 5) % 3) * 1.2;
+    for (let i = 0; i < 20; i++) {
+      const x = -920 + i * 98 + ((i * 11) % 5) * 8;
+      const z = -820 - (i % 3) * 58;
+      const w = 28 + ((i * 7) % 5) * 9;
+      const h = 48 + ((i * 13) % 9) * 12;
+      const d = 26 + ((i * 5) % 3) * 8;
       boxes.push([x, h * 0.5, z, w, h, d, ((i % 3) - 1) * 0.08, '#9dbcd4']);
     }
 
@@ -800,7 +801,7 @@ export class LandfillZoneBackdrop {
     tex.colorSpace = THREE.SRGBColorSpace;
     this.texturesToDispose.push(tex);
 
-    const signGeo = this.trackGeo(new THREE.PlaneGeometry(5.2, 1.12));
+    const signGeo = this.trackGeo(new THREE.PlaneGeometry(10.8, 2.3));
     const signMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         map: tex,
@@ -812,10 +813,10 @@ export class LandfillZoneBackdrop {
       }),
     );
     const signMesh = new THREE.Mesh(signGeo, signMat);
-    const [sx, sz] = localToWorld(-80.5, 7.2, 0.24, 0.8, 0);
-    signMesh.position.set(sx, 4.78, sz);
+    const [sx, sz] = localToWorld(-520.0, 45.5, 0.4636, 2.0, 0);
+    signMesh.position.set(sx, 7.0, sz);
     // Face West/East along the entrance road
-    signMesh.rotation.y = Math.PI / 2 + 0.24;
+    signMesh.rotation.y = Math.PI / 2 + 0.4636;
     signMesh.name = 'GantrySignboard';
     this.group.add(signMesh);
 
@@ -847,10 +848,10 @@ export class LandfillZoneBackdrop {
         const [wx, wz] = localToWorld(comp.cx, comp.cz, comp.rotY, basin.lx, basin.lz);
         // Flat BoxGeometry rotated ONLY around Y so all 6 blue leachate surfaces sit 100% flat inside concrete walls
         basinParts.push({
-          geo: new THREE.BoxGeometry(comp.basinW - 0.45, 0.08, comp.basinD - 0.45),
+          geo: new THREE.BoxGeometry(comp.basinW - 0.8, 0.14, comp.basinD - 0.8),
           color: basin.color,
           px: wx,
-          py: 0.42,
+          py: 0.72,
           pz: wz,
           rx: 0,
           ry: comp.rotY,
@@ -860,28 +861,28 @@ export class LandfillZoneBackdrop {
     }
     waterParts.push(buildVertexColoredMerged(basinParts));
 
-    // Perimeter Drainage Channels & Leachate Canals (#0ea5e9) tracing just inside West, North & East boundary
+    // Perimeter Drainage Channels & Leachate Canals (#0ea5e9, halfWidth = 4.5m) tracing inside West, North & East boundary
     const northEastWestCanal: ReadonlyArray<readonly [number, number]> = [
-      [-80, 4],
-      [-88, -14],
-      [-79, -58],
-      [-22, -43],
-      [46, -60],
-      [64, -37],
-      [96, -35],
-      [96, 15],
-      [74, 15],
-      [66, 15],
+      [-520, 26],
+      [-572, -91],
+      [-513.5, -377],
+      [-143, -279.5],
+      [299, -390],
+      [416, -240.5],
+      [624, -227.5],
+      [624, 97.5],
+      [481, 97.5],
+      [429, 97.5],
     ];
     const southWestCanal: ReadonlyArray<readonly [number, number]> = [
-      [-79, 12],
-      [-65, 51],
-      [-45, 60],
-      [-25, 52],
+      [-513.5, 78],
+      [-422.5, 331.5],
+      [-292.5, 390],
+      [-162.5, 338],
     ];
 
-    waterParts.push(buildPolylineRibbon(northEastWestCanal, 0.85, 0.13, '#0ea5e9', 0.08));
-    waterParts.push(buildPolylineRibbon(southWestCanal, 0.72, 0.13, '#0ea5e9', 0.08));
+    waterParts.push(buildPolylineRibbon(northEastWestCanal, 4.5, 0.16, '#0ea5e9', 0.03));
+    waterParts.push(buildPolylineRibbon(southWestCanal, 4.5, 0.16, '#0ea5e9', 0.03));
 
     const mergedWaterGeo = mergeGeometries(waterParts, false);
     for (let i = 0; i < waterParts.length; i++) {
@@ -912,9 +913,9 @@ export class LandfillZoneBackdrop {
     // 6 rotating aerator foam rings across both South & East IPL complexes (1 InstancedMesh = 1 draw call)
     const aeratorGeo = this.trackGeo(
       buildVertexColoredMerged([
-        { geo: new THREE.TorusGeometry(1.15, 0.14, 6, 16), color: '#cffafe', rx: Math.PI / 2 },
-        { geo: new THREE.TorusGeometry(0.62, 0.09, 6, 12), color: '#f0fdfa', rx: Math.PI / 2, py: 0.04 },
-        { geo: new THREE.CylinderGeometry(0.24, 0.3, 0.32, 8), color: '#f97316', py: 0.12 },
+        { geo: new THREE.TorusGeometry(3.8, 0.42, 6, 18), color: '#cffafe', rx: Math.PI / 2 },
+        { geo: new THREE.TorusGeometry(2.1, 0.28, 6, 14), color: '#f0fdfa', rx: Math.PI / 2, py: 0.1 },
+        { geo: new THREE.CylinderGeometry(0.82, 1.0, 0.85, 8), color: '#f97316', py: 0.35 },
       ]),
     );
     const aeratorMat = this.trackMat(
@@ -929,7 +930,7 @@ export class LandfillZoneBackdrop {
     const aeratorMesh = new THREE.InstancedMesh(aeratorGeo, aeratorMat, AERATOR_SPOTS.length);
     for (let i = 0; i < AERATOR_SPOTS.length; i++) {
       const spot = AERATOR_SPOTS[i];
-      _dummy.position.set(spot.x, 0.48, spot.z);
+      _dummy.position.set(spot.x, 0.84, spot.z);
       _dummy.rotation.set(0, i * 1.05, 0);
       _dummy.scale.set(1, 1, 1);
       _dummy.updateMatrix();
@@ -943,23 +944,23 @@ export class LandfillZoneBackdrop {
   }
 
   private buildSurroundingHills(): THREE.Mesh {
-    // Soft rolling tropical green Bekasi hills outside the red TPST perimeter (1 merged mesh = 1 draw call)
+    // Soft rolling tropical green Bekasi hills outside the 1.6 km × 1.1 km red TPST perimeter (radius ~750..1250m)
     const hillSpecs: Array<[number, number, number, number, number, string]> = [
       // North rolling green ridge
-      [-92, -88, 28, 7.5, 22, '#5c9144'],
-      [-28, -82, 34, 8.2, 20, '#62984a'],
-      [42, -92, 36, 9.0, 22, '#588c40'],
-      [112, -74, 30, 8.5, 24, '#63994b'],
+      [-620, -640, 195, 34, 150, '#5c9144'],
+      [-180, -610, 230, 38, 145, '#62984a'],
+      [280, -670, 245, 42, 155, '#588c40'],
+      [740, -540, 210, 36, 165, '#63994b'],
       // East hills (Sumur Batu)
-      [136, -26, 26, 7.8, 30, '#5a8f42'],
-      [132, 30, 28, 7.2, 28, '#669c4e'],
+      [960, -180, 185, 36, 210, '#5a8f42'],
+      [920, 210, 195, 32, 195, '#669c4e'],
       // South hills (Ciketing Udik)
-      [78, 86, 30, 6.8, 22, '#5e9346'],
-      [6, 90, 34, 6.5, 20, '#649a4c'],
-      [-68, 88, 32, 7.2, 22, '#5a8f42'],
+      [540, 620, 210, 30, 155, '#5e9346'],
+      [40, 650, 235, 28, 145, '#649a4c'],
+      [-460, 640, 220, 32, 155, '#5a8f42'],
       // West hills (Cikiwul)
-      [-132, -46, 26, 7.5, 28, '#619649'],
-      [-130, 48, 28, 6.8, 26, '#5c9144'],
+      [-910, -320, 185, 34, 195, '#619649'],
+      [-890, 340, 195, 30, 185, '#5c9144'],
     ];
 
     const parts = hillSpecs.map(([px, pz, rx, ry, rz, color]) => ({
@@ -1016,18 +1017,18 @@ export class LandfillZoneBackdrop {
     const placements: Array<[number, number, number]> = [];
 
     // Deterministic ring of lush tropical greenbelts around Cikiwul (W), Ciketing Udik (S), Sumur Batu (E), & North
-    for (let i = 0; i < 240; i++) {
+    for (let i = 0; i < 360; i++) {
       const ring = i % 3;
-      const angle = (i / 240) * Math.PI * 2 + ring * 0.09;
-      const radX = 104 + ring * 18 + ((i * 19) % 13);
-      const radZ = 68 + ring * 14 + ((i * 23) % 11);
-      const x = Math.cos(angle) * radX + 4;
+      const angle = (i / 360) * Math.PI * 2 + ring * 0.09;
+      const radX = 720 + ring * 135 + ((i * 37) % 85);
+      const radZ = 480 + ring * 105 + ((i * 41) % 75);
+      const x = Math.cos(angle) * radX + 25;
       const z = Math.sin(angle) * radZ;
 
-      // Keep West Cikiwul entrance road clear (z ≈ 8..10, x < -82)
-      const onWestRoad = x < -80 && Math.abs(z - 9.5) < 6.5;
-      if (!onWestRoad && !isInsidePolygon(x, z, TPST_BOUNDARY_POLY, 5.0)) {
-        placements.push([x, z, 0.85 + ((i * 11) % 8) * 0.08]);
+      // Keep West Cikiwul entrance road clear (z ≈ 52..65, x < -530)
+      const onWestRoad = x < -520 && Math.abs(z - 58) < 28;
+      if (!onWestRoad && !isInsidePolygon(x, z, TPST_BOUNDARY_POLY, 28.0)) {
+        placements.push([x, z, 2.2 + ((i * 11) % 8) * 0.25]);
       }
     }
 
@@ -1076,35 +1077,35 @@ export class LandfillZoneBackdrop {
     const clusters: Array<[number, number, number, number]> = [];
 
     // 1. Cikiwul Village (West, outside red boundary, north & south of West Entrance Road)
-    for (let gx = 0; gx < 5; gx++) {
-      for (let gz = 0; gz < 8; gz++) {
-        const x = -132 + gx * 7.2 + (gz % 2) * 1.4;
-        const z = -34 + gz * 10.5 + (gx % 2) * 1.2;
-        const onWestRoad = Math.abs(z - 9.5) < 7.0;
-        if (!onWestRoad && !isInsidePolygon(x, z, TPST_BOUNDARY_POLY, 6.5)) {
-          clusters.push([x, z, ((gx + gz) % 3 - 1) * 0.14, 0.9 + ((gx * 3 + gz) % 4) * 0.1]);
+    for (let gx = 0; gx < 6; gx++) {
+      for (let gz = 0; gz < 10; gz++) {
+        const x = -860 + gx * 42 + (gz % 2) * 10;
+        const z = -260 + gz * 62 + (gx % 2) * 9;
+        const onWestRoad = Math.abs(z - 58) < 34;
+        if (!onWestRoad && !isInsidePolygon(x, z, TPST_BOUNDARY_POLY, 36.0)) {
+          clusters.push([x, z, ((gx + gz) % 3 - 1) * 0.14, 2.4 + ((gx * 3 + gz) % 4) * 0.35]);
         }
       }
     }
 
     // 2. Ciketing Udik Village (South, outside red boundary)
-    for (let gx = 0; gx < 12; gx++) {
-      for (let gz = 0; gz < 3; gz++) {
-        const x = -64 + gx * 11.2 + (gz % 2) * 2.1;
-        const z = 71 + gz * 7.8 + (gx % 2) * 1.5;
-        if (!isInsidePolygon(x, z, TPST_BOUNDARY_POLY, 6.5)) {
-          clusters.push([x, z, ((gx + gz) % 2) * 0.16 - 0.08, 0.88 + ((gx + gz * 2) % 4) * 0.1]);
+    for (let gx = 0; gx < 14; gx++) {
+      for (let gz = 0; gz < 4; gz++) {
+        const x = -430 + gx * 68 + (gz % 2) * 14;
+        const z = 470 + gz * 44 + (gx % 2) * 10;
+        if (!isInsidePolygon(x, z, TPST_BOUNDARY_POLY, 36.0)) {
+          clusters.push([x, z, ((gx + gz) % 2) * 0.16 - 0.08, 2.3 + ((gx + gz * 2) % 4) * 0.35]);
         }
       }
     }
 
     // 3. Sumur Batu Village (East, outside red boundary)
-    for (let gx = 0; gx < 4; gx++) {
-      for (let gz = 0; gz < 9; gz++) {
-        const x = 109 + gx * 7.5 + (gz % 2) * 1.6;
-        const z = -42 + gz * 11.0 + (gx % 2) * 1.4;
-        if (!isInsidePolygon(x, z, TPST_BOUNDARY_POLY, 6.5)) {
-          clusters.push([x, z, ((gx + gz) % 3 - 1) * 0.12, 0.92 + ((gx * 2 + gz) % 4) * 0.1]);
+    for (let gx = 0; gx < 5; gx++) {
+      for (let gz = 0; gz < 10; gz++) {
+        const x = 710 + gx * 45 + (gz % 2) * 12;
+        const z = -290 + gz * 66 + (gx % 2) * 10;
+        if (!isInsidePolygon(x, z, TPST_BOUNDARY_POLY, 36.0)) {
+          clusters.push([x, z, ((gx + gz) % 3 - 1) * 0.12, 2.4 + ((gx * 2 + gz) % 4) * 0.35]);
         }
       }
     }
@@ -1132,11 +1133,11 @@ export class LandfillZoneBackdrop {
   }
 
   private buildBuriedTreasures(): THREE.MeshStandardMaterial {
-    // Three glinting #22 E-Waste treasures resting near ZONA 1 floor (1 InstancedMesh = 1 draw call)
+    // Three glinting #22 E-Waste treasures resting near ZONA 1 active dump toe (-452, -32)
     const spots: Array<{ x: number; z: number; rotY: number; rotX: number }> = [
-      { x: -61.0, z: -27.5, rotY: 0.42, rotX: -0.14 },
-      { x: -54.5, z: -31.8, rotY: -0.35, rotX: -0.1 },
-      { x: -48.2, z: -28.0, rotY: 0.68, rotX: -0.16 },
+      { x: -446.0, z: -42.0, rotY: 0.42, rotX: -0.14 },
+      { x: -438.0, z: -48.0, rotY: -0.35, rotX: -0.1 },
+      { x: -432.0, z: -38.0, rotY: 0.68, rotX: -0.16 },
     ];
 
     const boardGeo = this.trackGeo(
@@ -1198,17 +1199,17 @@ export class LandfillZoneBackdrop {
     this.boundaryMat.emissiveIntensity = 0.42 + Math.sin(timeSec * 2.2) * 0.1 + nightFactor * 0.35;
     this.gantrySignMat.emissiveIntensity = 0.2 + nightFactor * 0.75;
 
-    // Animation culling: only spin IPL aerators when camera is within 120m of an IPL complex (or aerial)
+    // Animation culling: only spin IPL aerators when camera is within 450m of an IPL complex (or aerial)
     let anyAeratorUpdated = false;
     for (let i = 0; i < AERATOR_SPOTS.length; i++) {
       const spot = AERATOR_SPOTS[i];
       if (camX !== undefined && camZ !== undefined) {
         const dx = spot.x - camX;
         const dz = spot.z - camZ;
-        if (dx * dx + dz * dz > 120 * 120) continue;
+        if (dx * dx + dz * dz > 450 * 450) continue;
       }
       const pulse = 0.94 + Math.sin(timeSec * 2.8 + i * 1.35) * 0.09;
-      _dummy.position.set(spot.x, 0.48, spot.z);
+      _dummy.position.set(spot.x, 0.84, spot.z);
       _dummy.rotation.set(0, timeSec * (0.9 + (i % 3) * 0.16) + i * 1.05, 0);
       _dummy.scale.set(pulse, 1, pulse);
       _dummy.updateMatrix();
