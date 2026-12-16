@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { WASTE_BY_ID } from '../config/wasteCatalog';
 import { createInitialState, dispatchAction } from '../engine';
-import { PhysicalPileStore } from '../pileStore';
+import { FIVE_ZONES, PhysicalPileStore } from '../pileStore';
 import { getNearbyTrashFromPile } from '../tagEngine';
 
 function createSeededRng(seed = 42): () => number {
@@ -46,28 +46,32 @@ describe('PhysicalPileStore', () => {
     expect(pile.variantIdx[target - 1]).toBeLessThan(4);
   });
 
-  it('populateInitialMountain spawns 4200 pre-settled real objects forming a ~6.5m mountain', () => {
+  it('populateInitialMountain spawns 6000 pre-settled real objects across all 5 zones with generous ZONA 1 front PET', () => {
     const rng = createSeededRng(101);
     const pile = new PhysicalPileStore({ rng });
-    pile.populateInitialMountain(4200, rng);
+    pile.populateInitialMountain(6000, rng);
 
-    expect(pile.aliveCount).toBe(4200);
+    expect(pile.aliveCount).toBe(6000);
     expect(pile.awakeIndices).toHaveLength(0);
-    expect(pile.totalWeightKg).toBeGreaterThan(12_000);
-    expect(pile.totalWeightKg).toBeLessThan(22_000);
+    expect(pile.totalWeightKg).toBeGreaterThan(16_000);
+    expect(pile.totalWeightKg).toBeLessThan(35_000);
 
     let maxY = 0;
     let frontPetCount = 0;
     for (let i = 0; i < pile.count; i++) {
       if (pile.alive[i] === 0) continue;
       if (pile.y[i] > maxY) maxY = pile.y[i];
-      if (pile.z[i] >= -5.2 && pile.getItemDefByTypeIdx(pile.typeIdx[i])?.id === 'plastic_pet_clear') {
+      if (
+        pile.x[i] <= -33 &&
+        pile.z[i] >= -24 &&
+        pile.getItemDefByTypeIdx(pile.typeIdx[i])?.id === 'plastic_pet_clear'
+      ) {
         frontPetCount++;
       }
     }
 
-    expect(maxY).toBeGreaterThanOrEqual(3.2);
-    expect(maxY).toBeLessThanOrEqual(7.5);
+    expect(maxY).toBeGreaterThanOrEqual(4.0);
+    expect(maxY).toBeLessThanOrEqual(11.0);
     expect(frontPetCount).toBeGreaterThan(60);
 
     // Idle step does zero work and keeps dirtyTypeMask clean once cleared
@@ -76,7 +80,7 @@ describe('PhysicalPileStore', () => {
     expect(pile.dirtyTypeMask).toBe(0);
   });
 
-  it('queueTruckDump(7000, ...) pours >1000 real objects summing to >= 7000 kg', () => {
+  it('queueTruckDump(7000, -58, -14) pours >1000 real objects summing to >= 7000 kg onto ZONA 1', () => {
     const rng = createSeededRng(777);
     const pile = new PhysicalPileStore({ rng });
     pile.populateInitialMountain(400, rng);
@@ -84,7 +88,7 @@ describe('PhysicalPileStore', () => {
     const beforeCount = pile.aliveCount;
     const beforeWeight = pile.totalWeightKg;
 
-    pile.queueTruckDump(7000, -5.5, -4.5);
+    pile.queueTruckDump(7000, -58, -14);
     expect(pile.pendingDumpKg).toBe(7000);
 
     // Step 4.5s in 1/20s increments (2100 kg/s => ~3.34s to pour 7000 kg)
@@ -100,16 +104,16 @@ describe('PhysicalPileStore', () => {
     expect(addedKg).toBeGreaterThanOrEqual(7000);
     expect(pile.dirtyTypeMask).not.toBe(0);
 
-    // Continue stepping physics so dumped items stay within landfill bounds
+    // Continue stepping physics so dumped items stay within hectare-scale landfill bounds
     for (let step = 0; step < 30; step++) {
       pile.step(1 / 30);
     }
     for (let i = beforeCount; i < pile.count; i++) {
       if (pile.alive[i] === 0) continue;
-      expect(pile.x[i]).toBeGreaterThanOrEqual(-15.51);
-      expect(pile.x[i]).toBeLessThanOrEqual(12.51);
-      expect(pile.z[i]).toBeGreaterThanOrEqual(-27.01);
-      expect(pile.z[i]).toBeLessThanOrEqual(-1.19);
+      expect(pile.x[i]).toBeGreaterThanOrEqual(-102.01);
+      expect(pile.x[i]).toBeLessThanOrEqual(102.01);
+      expect(pile.z[i]).toBeGreaterThanOrEqual(-68.01);
+      expect(pile.z[i]).toBeLessThanOrEqual(66.01);
       expect(pile.y[i]).toBeGreaterThanOrEqual(pile.radius[i] * 0.55 - 1e-4);
     }
   });
@@ -368,6 +372,106 @@ describe('PhysicalPileStore', () => {
     }
     const avgDrop = totalDrop / topIndices.length;
     expect(avgDrop).toBeLessThan(0.35);
+  });
+
+  it('zero-spin regression: 200 tightly packed woken particles all sleep within 4.0s and 0 rotate afterward', () => {
+    const rng = createSeededRng(4242);
+    const pile = new PhysicalPileStore({ rng });
+    pile.populateInitialMountain(1200, rng);
+
+    // Wake 200 tightly packed particles around ZONA 1's center
+    const zona1 = FIVE_ZONES[0];
+    const packedIndices = pile.queryNearbyIndices(zona1.cx, zona1.cz, 12, 200);
+    expect(packedIndices.length).toBe(200);
+
+    for (let k = 0; k < packedIndices.length; k++) {
+      const idx = packedIndices[k];
+      pile.asleep[idx] = 0;
+      pile.sleepTimer[idx] = 0;
+      pile.awakeIndices.push(idx);
+    }
+
+    // Step 4.0 seconds (240 frames of 1/60s)
+    for (let frame = 0; frame < 240; frame++) {
+      pile.step(1 / 60);
+    }
+
+    expect(pile.awakeIndices).toHaveLength(0);
+
+    // Snapshot rotX & rotZ of all particles, step another 1.0s (60 frames), assert 0 rotated
+    const rotXSnap = new Float32Array(pile.rotX.subarray(0, pile.count));
+    const rotZSnap = new Float32Array(pile.rotZ.subarray(0, pile.count));
+
+    for (let frame = 0; frame < 60; frame++) {
+      pile.step(1 / 60);
+    }
+
+    let rotatedCount = 0;
+    for (let i = 0; i < pile.count; i++) {
+      if (pile.alive[i] === 0) continue;
+      if (pile.rotX[i] !== rotXSnap[i] || pile.rotZ[i] !== rotZSnap[i]) {
+        rotatedCount++;
+      }
+    }
+    expect(rotatedCount).toBe(0);
+  });
+
+  it('populates ALL 5 hectare-scale zones (ZONA 1..5) with >200 grounded objects each and 0 floating particles', () => {
+    const rng = createSeededRng(5555);
+    const pile = new PhysicalPileStore({ rng });
+    pile.populateInitialMountain(6000, rng);
+
+    expect(pile.aliveCount).toBe(6000);
+    expect(FIVE_ZONES).toHaveLength(5);
+
+    const zoneCounts = new Array<number>(FIVE_ZONES.length).fill(0);
+    let floatingCount = 0;
+
+    for (let i = 0; i < pile.count; i++) {
+      if (pile.alive[i] === 0) continue;
+      const px = pile.x[i];
+      const py = pile.y[i];
+      const pz = pile.z[i];
+      const ir = pile.radius[i];
+
+      // Attribute to matching zone ellipse (with small tolerance for grounded roll-out)
+      for (let z = 0; z < FIVE_ZONES.length; z++) {
+        const zone = FIVE_ZONES[z];
+        const nx = (px - zone.cx) / (zone.rx + 2.0);
+        const nz = (pz - zone.cz) / (zone.rz + 2.0);
+        if (nx * nx + nz * nz <= 1.0) {
+          zoneCounts[z]++;
+          break;
+        }
+      }
+
+      if (py <= ir * 0.55 + 0.03) continue;
+
+      const nearby = pile.queryNearbyIndices(px, pz, ir + 0.65, 128);
+      let supported = false;
+      for (let k = 0; k < nearby.length; k++) {
+        const j = nearby[k];
+        if (j === i || pile.alive[j] === 0) continue;
+        const dy = py - pile.y[j];
+        if (dy <= 0) continue;
+        const dx = px - pile.x[j];
+        const dz = pz - pile.z[j];
+        const horizDist = Math.sqrt(dx * dx + dz * dz);
+        const sumR = (ir + pile.radius[j]) * 0.88;
+        if (horizDist <= sumR * 0.78 && dy <= sumR * 0.8) {
+          supported = true;
+          break;
+        }
+      }
+      if (!supported) {
+        floatingCount++;
+      }
+    }
+
+    for (let z = 0; z < FIVE_ZONES.length; z++) {
+      expect(zoneCounts[z], `${FIVE_ZONES[z].name} count`).toBeGreaterThan(200);
+    }
+    expect(floatingCount).toBe(0);
   });
 
   it('dispatchAction PICK_TRASH supports itemId fallback for items picked from PhysicalPileStore', () => {

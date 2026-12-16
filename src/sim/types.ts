@@ -376,33 +376,33 @@ export interface ZoneLayout {
 }
 
 /**
- * Layout modeled 1:1 after the real TPST Bantar Gebang Satellite Map (110.3 Ha, North = -Z):
- * - North-West / Center (-Z): ZONA 1 Real Physical Trash Mountain inside the yellow Haul Road loop
- * - West-Central Entrance (Cikiwul side): Main Access Road + Weighbridge -> Lapak Loak "Bang Udin"
- * - Central Industrial Spine (NW->SE corridor below ZONA 1): Tempat Singgah (4 racks + Book Podium) & 5 Tier 2 Machines
- * - South-West: Warung Kopi/P3K & Iconic 4-Basin Angled Blue-Teal Leachate Treatment Ponds (IPL)
- * - South-East: Pos Bot Tier 2.5 Preview & Southern Zone
- * - East Flank: Winding Cileungsi / Cipicung River Branch
+ * 1:1 Hectare-Scale TPST Bantar Gebang Topographic Denah (~240m E-W × 160m N-S, North = -Z):
+ * Character is ~1.8m tall × 0.6m wide for true monumental landfill scale.
+ * - 5 Real Waste Mountain Zones: ZONA 1 (NW), ZONA 2 (SW-Center), ZONA 3 (NE-Center), ZONA 4 (SE-Center), ZONA 5 (Far East)
+ * - West Entrance & Weighbridge (Jembatan Timbang) -> Lapak Loak "Bang Udin"
+ * - West-South Industrial Corridor (exact N->S->E order from denah):
+ *   Composting -> Waste Cleaning (Washer) -> Garment Center (Thrift) -> Scrap Metal Smelter (Crusher)
+ *   -> B3 Neutralization Plant (Phase 1.5 Preview) -> Plastic Ore Plant (Press/RDF)
+ * - Both IPL Leachate Pond Complexes: South (below ZONA 2) & East (between ZONA 3/4/5)
  */
 export const WORLD_ZONES: Record<PadId, ZoneLayout> = {
-  // West-Central Main Entrance & Weighbridge (Cikiwul Access Road)
-  lapak_loak: { id: 'lapak_loak', x: -15.5, z: 2.5, radius: 3.1 },
-  // Warung Kopi & Pos P3K (along West Access Road, north of Leachate Ponds)
-  warung_p3k: { id: 'warung_p3k', x: -15.5, z: 8.5, radius: 2.6 },
-  // Central Industrial Spine: Tempat Singgah / Pos Alat (south of open courtyard so chase cam is 100% unobstructed)
-  book_podium: { id: 'book_podium', x: -10.5, z: 7.8, radius: 1.8 },
-  rack_bags: { id: 'rack_bags', x: -7.8, z: 7.8, radius: 2.0 },
-  rack_ppe: { id: 'rack_ppe', x: -4.8, z: 7.8, radius: 2.0 },
-  rack_tools: { id: 'rack_tools', x: -1.8, z: 7.8, radius: 2.0 },
-  rack_carts: { id: 'rack_carts', x: 1.4, z: 7.8, radius: 2.3 },
-  // Central-East Processing Corridor (Composting / PLTSa strip along Haul Road)
-  washer: { id: 'washer', x: 7.5, z: 3.0, radius: 2.6 },
-  composter: { id: 'composter', x: 12.5, z: 3.0, radius: 2.6 },
-  crusher: { id: 'crusher', x: 7.5, z: 8.5, radius: 2.6 },
-  thrift: { id: 'thrift', x: 12.5, z: 8.5, radius: 2.6 },
-  press_rdf: { id: 'press_rdf', x: 10.0, z: 14.0, radius: 2.8 },
-  // South-Central Landfill Mining / Pos Bot Tier 2.5 Preview (east of Leachate Ponds)
-  pos_bot_preview: { id: 'pos_bot_preview', x: 0.5, z: 16.5, radius: 2.6 },
+  // Main Entrance & Weighbridge (West Entrance)
+  lapak_loak: { id: 'lapak_loak', x: -78, z: 6, radius: 4.0 },
+  // Warung Kopi & Pos P3K (beside Main Entrance Courtyard)
+  warung_p3k: { id: 'warung_p3k', x: -82, z: -2, radius: 3.2 },
+  // Tempat Singgah / Pos Alat + Buku Panduan (Open Courtyard right between Entrance & ZONA 1)
+  book_podium: { id: 'book_podium', x: -73, z: -3, radius: 2.2 },
+  rack_bags: { id: 'rack_bags', x: -69, z: -3, radius: 2.3 },
+  rack_ppe: { id: 'rack_ppe', x: -65, z: -3, radius: 2.3 },
+  rack_tools: { id: 'rack_tools', x: -61, z: -3, radius: 2.3 },
+  rack_carts: { id: 'rack_carts', x: -56.5, z: -3, radius: 2.6 },
+  // West-South Industrial Strip (EXACT top-to-bottom-to-right order from topographic denah!)
+  composter: { id: 'composter', x: -74, z: 16, radius: 3.4 }, // Composting Facility
+  washer: { id: 'washer', x: -71, z: 27, radius: 3.4 }, // Pusat Pembersihan Limbah
+  thrift: { id: 'thrift', x: -68, z: 38, radius: 3.4 }, // Pusat Produksi Garmen
+  crusher: { id: 'crusher', x: -63, z: 48, radius: 3.4 }, // Pusat Smelter Logam Bekas (Non-B3)
+  pos_bot_preview: { id: 'pos_bot_preview', x: -53, z: 54, radius: 3.4 }, // Plant Netralisasi Zat B3 / Tier 2.5
+  press_rdf: { id: 'press_rdf', x: -41, z: 56, radius: 3.6 }, // Plant Pengolahan Bijih Plastik
 };
 
 export const INITIAL_MOUNTAIN_KG = 55_000_000_000; // 55,000,000 tons

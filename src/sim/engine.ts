@@ -352,8 +352,8 @@ export function createInitialState(
     elapsedSec: 0,
     environmentScore: 100,
     player: {
-      x: -2.0,
-      z: -0.2,
+      x: -62,
+      z: -13.5,
       facingYaw: 0,
       targetX: null,
       targetZ: null,

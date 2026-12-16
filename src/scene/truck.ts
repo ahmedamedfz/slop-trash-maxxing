@@ -3,18 +3,18 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { TruckState } from '../sim/types';
 
 // Preallocated scratch vectors for zero-allocation cubic Bezier spline along the TPST Haul Road:
-// Enters from South-West Cikiwul Access Road (-26, 14), drives north through the
-// West Main Entrance Weighbridge (-17.5, 2.5), turns onto ZONA 1 Haul Road, and dumps at (-10.0, -5.0).
-const _p0 = new THREE.Vector3(-26.0, 0, 14.0);
-const _p1 = new THREE.Vector3(-20.0, 0, 8.5);
-const _p2 = new THREE.Vector3(-17.5, 0, 1.5);
-const _p3 = new THREE.Vector3(-10.0, 0, -5.0);
+// Enters from West Cikiwul Entrance (-108, 10), passes through the Main Entrance Weighbridge (-78, 6),
+// curves NE onto the ZONA 1 Haul Road spur, and dumps right onto ZONA 1 (-58, -14).
+const _p0 = new THREE.Vector3(-108.0, 0, 10.0);
+const _p1 = new THREE.Vector3(-88.0, 0, 8.5);
+const _p2 = new THREE.Vector3(-73.0, 0, 4.5);
+const _p3 = new THREE.Vector3(-58.0, 0, -14.0);
 const _pos = new THREE.Vector3();
 const _look = new THREE.Vector3();
 const _tmpCol = new THREE.Color();
 
-const DUMP_EDGE_X = -10.0;
-const DUMP_EDGE_Z = -5.0;
+const DUMP_EDGE_X = -58.0;
+const DUMP_EDGE_Z = -14.0;
 
 function smoothstep(t: number): number {
   const c = Math.max(0, Math.min(1, t));

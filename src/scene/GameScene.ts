@@ -21,7 +21,7 @@ export interface GameSceneCallbacks {
 export interface GameSceneOptions {
   /** Optional external PhysicalPileStore shared with the simulation/UI layer. */
   pileStore?: PhysicalPileStore;
-  /** Initial real trash object count when GameScene constructs its own PhysicalPileStore (default 4200). */
+  /** Initial real trash object count when GameScene constructs its own PhysicalPileStore (default 6000). */
   initialPileCount?: number;
 }
 
@@ -33,11 +33,11 @@ export interface PlayerScreenAnchor {
 
 const PAD_IDS = Object.keys(WORLD_ZONES) as PadId[];
 
-// Playable yard & real mountain bounds (player can climb all the way across the real trash mountain!)
-const MIN_X = -21.0;
-const MAX_X = 18.5;
-const MIN_Z = -24.5;
-const MAX_Z = 19.5;
+// Playable 1:1 hectare-scale TPST Bantar Gebang walk bounds (player can explore all 5 zones & facilities)
+const MIN_X = -98.0;
+const MAX_X = 98.0;
+const MIN_Z = -66.0;
+const MAX_Z = 66.0;
 
 // Locked Third-Person Chase Camera defaults & limits
 const DEFAULT_CAM_DIST = 9.5;
@@ -240,17 +240,17 @@ export class GameScene {
   private camYaw = DEFAULT_CAM_YAW;
   private camPitch = DEFAULT_CAM_PITCH;
   private camDist = DEFAULT_CAM_DIST;
-  private readonly camTarget = new THREE.Vector3(0, 1.35, 6);
+  private readonly camTarget = new THREE.Vector3(-62, 1.35, -13.5);
   private wheelCapturedByUi = false;
 
   // Player locomotion state
-  private playerX = 0;
+  private playerX = -62;
   private playerY = 0;
-  private playerZ = 6;
+  private playerZ = -13.5;
   private targetX: number | null = null;
   private targetZ: number | null = null;
-  private lastReportedX = 0;
-  private lastReportedZ = 6;
+  private lastReportedX = -62;
+  private lastReportedZ = -13.5;
   private moveReportAccum = 0;
   private activePadId: PadId | null = null;
 
@@ -310,29 +310,36 @@ export class GameScene {
     this.bgColor = new THREE.Color('#87ceeb');
     this.scene.background = this.bgColor;
     const isAerial = this.inspectionCamMode === 'aerial';
-    this.fog = new THREE.Fog('#c8e6f7', isAerial ? 150 : 42, isAerial ? 300 : 128);
-    this.scene.fog = this.fog;
+    this.fog = new THREE.Fog('#c8e6f7', 75, 290);
+    // Disable fog in ?cam=aerial mode so the entire 240m × 160m denah renders crystal-clear
+    this.scene.fog = isAerial ? null : this.fog;
 
     // Camera
     const aspect = Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(48, aspect, 0.4, isAerial ? 320 : 220);
+    this.camera = new THREE.PerspectiveCamera(48, aspect, 0.4, 520);
+    if (isAerial) {
+      // North-up (-Z) orientation for straight-down aerial camera (avoids lookAt singularity at (0, 215, 0))
+      this.camera.up.set(0, 0, -1);
+    }
 
     // Sunlit tropical lighting (dynamically arcs across 24h cycle)
     this.hemiLight = new THREE.HemisphereLight('#87CEEB', '#A67B5B', 0.94);
     this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight('#FFF3D6', 2.25);
-    this.sunLight.position.set(22, 34, 20);
+    this.sunLight.position.set(22, 48, 20);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 5;
-    this.sunLight.shadow.camera.far = 95;
-    this.sunLight.shadow.camera.left = -28;
-    this.sunLight.shadow.camera.right = 28;
-    this.sunLight.shadow.camera.top = 28;
-    this.sunLight.shadow.camera.bottom = -28;
+    this.sunLight.shadow.camera.far = 220;
+    const shadowSpan = isAerial ? 125 : 48;
+    this.sunLight.shadow.camera.left = -shadowSpan;
+    this.sunLight.shadow.camera.right = shadowSpan;
+    this.sunLight.shadow.camera.top = shadowSpan;
+    this.sunLight.shadow.camera.bottom = -shadowSpan;
     this.sunLight.shadow.bias = -0.0008;
     this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
 
     // Procedural PBR textures
     this.textures = createProceduralTextures();
@@ -346,12 +353,12 @@ export class GameScene {
     this.backdrop = new LandfillZoneBackdrop(this.textures);
     this.scene.add(this.backdrop.group);
 
-    // Authoritative uncapped physical trash pile store (4,200+ real 3D pickable objects)
+    // Authoritative uncapped physical trash pile store (6,000+ real 3D pickable objects across all 5 zones)
     if (options?.pileStore) {
       this.pileStore = options.pileStore;
     } else {
       this.pileStore = new PhysicalPileStore();
-      this.pileStore.populateInitialMountain(options?.initialPileCount ?? 4200);
+      this.pileStore.populateInitialMountain(options?.initialPileCount ?? 6000);
     }
 
     this.trashManager = new TrashInstanceManager(this.textures);
@@ -395,11 +402,11 @@ export class GameScene {
   private buildEnvironment(): {
     moveMarker: THREE.Mesh;
   } {
-    // Lush tropical Bekasi surrounding ground plane (contrasts cleanly with sandy-brown TPST interior)
-    const groundGeo = new THREE.PlaneGeometry(220, 220);
+    // Lush tropical Bekasi surrounding ground plane (420m × 420m, #6fa154 outside red TPST boundary)
+    const groundGeo = new THREE.PlaneGeometry(420, 420);
     groundGeo.rotateX(-Math.PI / 2);
     const groundMat = new THREE.MeshStandardMaterial({
-      color: '#7da860',
+      color: '#6fa154',
       map: this.textures.groundAlbedo,
       bumpMap: this.textures.groundBump,
       bumpScale: 0.14,
@@ -634,20 +641,25 @@ export class GameScene {
     this.hemiLight.groundColor.copy(k0.hemiGround).lerp(k1.hemiGround, alpha);
     this.hemiLight.intensity = k0.hemiInt + (k1.hemiInt - k0.hemiInt) * alpha;
 
+    // Center directional shadow frustum around player (or site origin in aerial mode)
+    const focusX = this.inspectionCamMode === 'aerial' ? 0 : this.playerX;
+    const focusZ = this.inspectionCamMode === 'aerial' ? 0 : this.playerZ;
+    this.sunLight.target.position.set(focusX, 0, focusZ);
+
     // Arc sun smoothly from East (06:00) -> overhead (12:00) -> West (18:00),
     // and switch to high cool moonlight during 19:00..05:00
     if (h >= 5.5 && h <= 18.5) {
       const dayT = (h - 5.5) / 13.0; // 0..1
       const angle = dayT * Math.PI;
-      const sx = Math.cos(angle) * 36;
-      const sy = Math.max(7.5, Math.sin(angle) * 38);
-      this.sunLight.position.set(sx, sy, 18);
+      const sx = focusX + Math.cos(angle) * 52;
+      const sy = Math.max(14.0, Math.sin(angle) * 58);
+      this.sunLight.position.set(sx, sy, focusZ + 26);
     } else {
       const nightH = h >= 18.5 ? h - 18.5 : h + 5.5; // 0..11
       const moonAngle = (nightH / 11.0) * Math.PI;
-      const mx = Math.cos(moonAngle) * 24;
-      const my = 20 + Math.sin(moonAngle) * 14;
-      this.sunLight.position.set(mx, my, -14);
+      const mx = focusX + Math.cos(moonAngle) * 38;
+      const my = 28 + Math.sin(moonAngle) * 18;
+      this.sunLight.position.set(mx, my, focusZ - 20);
     }
 
     // Smooth night factor (0 during day, smoothly ramps ON for timeOfDay < 6.0 || timeOfDay > 17.5)
@@ -868,15 +880,16 @@ export class GameScene {
 
   private updateCameraTransform(): void {
     if (this.inspectionCamMode === 'aerial') {
-      // North-up (-Z) top-down satellite map view of TPST Bantar Gebang
-      this.camera.position.set(0, 72, 4);
-      this.camera.lookAt(0, 0, 2);
+      // North-up (-Z) top-down satellite map view of the full 240m × 160m 5-zone TPST Bantar Gebang denah
+      // Offset Z slightly (+4) so view vector is never collinear with camera.up (0, 1, 0)
+      this.camera.position.set(0, 220, 4);
+      this.camera.lookAt(0, 0, 0);
       return;
     }
     if (this.inspectionCamMode === 'side') {
-      // Close side-profile view of the ZONA 1 trash mountain silhouette
-      this.camera.position.set(-24, 5.5, -10);
-      this.camera.lookAt(-2, 3.0, -12);
+      // Clear close side-profile view of ZONA 1 trash mountain silhouette
+      this.camera.position.set(-88, 11, -18);
+      this.camera.lookAt(-52, 4.5, -28);
       return;
     }
 

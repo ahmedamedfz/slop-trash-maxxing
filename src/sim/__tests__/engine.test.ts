@@ -32,8 +32,8 @@ describe('engine', () => {
     const state = createInitialState(() => 0.5);
     expect(state.rupiah).toBe(0);
     expect(state.mountainRemainingKg).toBe(DEFAULT_WORLD_TUNING.initialMountainKg);
-    expect(state.player.x).toBe(-2);
-    expect(state.player.z).toBe(-0.2);
+    expect(state.player.x).toBe(-62);
+    expect(state.player.z).toBe(-13.5);
     expect(state.player.facingYaw).toBe(0);
     expect(state.player.fatiguePenalty).toBe(0);
     expect(state.player.injuryPenalty).toBe(0);
@@ -149,7 +149,7 @@ describe('engine', () => {
     expect(hit.events[0]).toMatchObject({ type: 'PICKED_TRASH', staminaHit: 28 });
 
     // Exhausted slows movement to 0.35x and blocks pickup
-    expect(getPlayerMoveSpeed(hit.state)).toBeCloseTo(5.2 * 0.35, 5);
+    expect(getPlayerMoveSpeed(hit.state)).toBeCloseTo(8.2 * 0.35, 5);
     const blocked = dispatchAction(hit.state, { type: 'PICK_TRASH', uid: 'shards_1' });
     expect(blocked.events[0]).toMatchObject({ type: 'PICKUP_REJECTED', reason: 'EXHAUSTED' });
 
@@ -157,7 +157,7 @@ describe('engine', () => {
     const recovered = stepSimulation(hit.state, 2.1);
     expect(recovered.state.player.exhaustedTimerSec).toBe(0);
     expect(recovered.state.player.stamina).toBeGreaterThan(20);
-    expect(getPlayerMoveSpeed(recovered.state)).toBeCloseTo(5.2, 5);
+    expect(getPlayerMoveSpeed(recovered.state)).toBeCloseTo(8.2, 5);
 
     const canPickAgain = dispatchAction(recovered.state, { type: 'PICK_TRASH', uid: 'shards_1' });
     expect(canPickAgain.events[0]).toMatchObject({ type: 'PICKED_TRASH', itemId: 'glass_shards' });

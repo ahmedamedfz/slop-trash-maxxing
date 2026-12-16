@@ -42,7 +42,7 @@ export interface LapakSellEvaluation {
   rejectedOrganicCount: number;
 }
 
-const BASE_MOVE_SPEED = 5.2;
+const BASE_MOVE_SPEED = 8.2;
 const EXHAUSTED_SPEED_MULTIPLIER = 0.35;
 const BASE_PICKUP_RADIUS = 2.1;
 const BASE_NEARBY_RADIUS = 3.2;
