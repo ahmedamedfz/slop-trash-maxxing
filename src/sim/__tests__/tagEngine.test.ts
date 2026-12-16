@@ -3,6 +3,7 @@ import { DEFAULT_WORLD_TUNING } from '../config/gameConfig';
 import { WASTE_BY_ID } from '../config/wasteCatalog';
 import { createInitialState } from '../engine';
 import {
+  computeCurrentDayDurationSec,
   evaluateLapakSell,
   evaluateMachineCompatibility,
   evaluatePickup,
@@ -178,24 +179,31 @@ describe('tagEngine', () => {
       const cleanOnly = evaluateLapakSell(state, 'clean_only');
       expect(cleanOnly.soldItems).toHaveLength(1);
       expect(cleanOnly.soldItems[0].itemId).toBe('plastic_pet_clear');
-      // 2 * 0.15kg * 5200 = 1560 Rp
-      expect(cleanOnly.totalRp).toBe(1560);
+      // Day 1 has Daily Market Surge on Group C (1.55x): round(2 * 0.15kg * 5200 * 1.55) = 2418 Rp
+      expect(cleanOnly.totalRp).toBe(2418);
       expect(cleanOnly.dirtyPenaltyApplied).toBe(false);
       expect(cleanOnly.rejectedOrganicCount).toBe(3);
 
       const sellAll = evaluateLapakSell(state, 'all');
       expect(sellAll.soldItems).toHaveLength(2);
       expect(sellAll.dirtyPenaltyApplied).toBe(true);
-      // Dirty PET: 2 * 0.25kg * 4400 * 0.4 = 880 Rp -> total 2440 Rp
-      expect(sellAll.totalRp).toBe(1560 + 880);
+      // Dirty PET (Group C, 1.55x surge): round(2 * 0.25kg * 4400 * 0.4 * 1.55) = 1364 Rp -> total 3782 Rp
+      expect(sellAll.totalRp).toBe(2418 + 1364);
       expect(sellAll.rejectedOrganicCount).toBe(3);
 
-      // Group filter sells only matching WasteGroup
+      // Non-surge group (Group B) gets base 1.0x payout without surge bonus
       state.inventory.paper_cardboard = { itemId: 'paper_cardboard', count: 2, washedCount: 2 };
       const groupB = evaluateLapakSell(state, 'group', 'B');
       expect(groupB.soldItems).toHaveLength(1);
       expect(groupB.soldItems[0].itemId).toBe('paper_cardboard');
+      // 2 * 1.8kg * 2800 = 10080 Rp (no surge)
+      expect(groupB.totalRp).toBe(10080);
       expect(groupB.dirtyPenaltyApplied).toBe(false);
+
+      // Switching dailySurgeGroup to B applies multiplier to Group B and removes it from Group C
+      state.clock = { ...state.clock!, dailySurgeGroup: 'B', dailySurgeMultiplier: 1.75 };
+      expect(evaluateLapakSell(state, 'group', 'B').totalRp).toBe(Math.round(10080 * 1.75));
+      expect(evaluateLapakSell(state, 'group', 'C').totalRp).toBe(1560 + 880);
     });
   });
 
@@ -340,6 +348,30 @@ describe('tagEngine', () => {
       expect(
         getEffectiveMaxStamina(state, { ...DEFAULT_WORLD_TUNING, minEffectiveMaxStamina: 25 }),
       ).toBe(25);
+    });
+  });
+
+  describe('computeCurrentDayDurationSec (Progression-scaled 24h cycle)', () => {
+    it('starts at baseDayDurationSec (480s) and smoothly shrinks toward minDayDurationSec (90s) with progression', () => {
+      const state = createInitialState();
+      const baseDur = computeCurrentDayDurationSec(state);
+      expect(baseDur).toBeCloseTo(480, 5);
+
+      // Clearing waste + upgrading bags/tools/machines shrinks day duration
+      state.totalClearedKg = 500;
+      state.bags.bag_plastic = 3;
+      state.tools.sorting_hook = 2;
+      state.machines.washer.level = 2;
+      const midDur = computeCurrentDayDurationSec(state);
+      expect(midDur).toBeLessThan(baseDur);
+      expect(midDur).toBeGreaterThan(90);
+
+      // Massive progression approaches minDayDurationSec (90s) asymptotically without dropping below
+      state.totalClearedKg = 1_000_000;
+      const lateDur = computeCurrentDayDurationSec(state);
+      expect(lateDur).toBeLessThan(midDur);
+      expect(lateDur).toBeGreaterThanOrEqual(90);
+      expect(lateDur).toBeLessThan(95);
     });
   });
 });

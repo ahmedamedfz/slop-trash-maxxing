@@ -11,6 +11,7 @@ import { BAG_DEFS, MILESTONES, TOOL_DEFS } from './config/upgrades';
 import { PHASE1_ACTIVE_WASTE, WASTE_BY_ID } from './config/wasteCatalog';
 import { TRASH_HEAPS, type TrashHeapDef } from './heapLayout';
 import {
+  computeCurrentDayDurationSec,
   evaluateLapakSell,
   evaluateMachineCompatibility,
   evaluatePickup,
@@ -30,7 +31,10 @@ import {
   type SimEvent,
   type SinkTrapState,
   type ToolId,
+  type WasteGroup,
+  type WorldClockState,
   type WorldTrashNode,
+  type WorldTuningConfig,
 } from './types';
 
 export interface SimStepResult {
@@ -66,6 +70,54 @@ const EXHAUSTED_DURATION_SEC = 2.0;
 const RECOIL_DURATION_SEC = 0.45;
 const DIRTY_FEEDBACK_DURATION_SEC = 2.5;
 const SHARP_REJECT_STAMINA_HIT = 14;
+const MORNING_TRUCK_HOUR = 6.0;
+const INITIAL_TIME_OF_DAY_HOURS = 8.5;
+const MAX_OFFLINE_TRUCK_CATCHUP = 5;
+const SURGE_GROUPS: readonly WasteGroup[] = ['A', 'B', 'C', 'D'];
+const SURGE_MULTIPLIERS: readonly number[] = [1.55, 1.65, 1.75, 1.6, 1.8, 1.5, 1.7];
+
+function computeDailySurge(dayNumber: number): { group: WasteGroup; multiplier: number } {
+  const safeDay = Math.max(1, Math.floor(dayNumber));
+  // Day 1 -> index 2 ('C'), Day 2 -> 'D', Day 3 -> 'A', Day 4 -> 'B', ...
+  const group = SURGE_GROUPS[(safeDay + 1) % SURGE_GROUPS.length];
+  const multiplier = SURGE_MULTIPLIERS[(safeDay - 1) % SURGE_MULTIPLIERS.length];
+  return { group, multiplier };
+}
+
+function normalizeHours(hours: number): number {
+  return ((hours % 24) + 24) % 24;
+}
+
+export function computeSecUntilNextMorningTruck(
+  timeOfDayHours: number,
+  currentDayDurationSec: number,
+): number {
+  const h = normalizeHours(timeOfDayHours);
+  const hoursUntil6 = h < MORNING_TRUCK_HOUR ? MORNING_TRUCK_HOUR - h : 24 - h + MORNING_TRUCK_HOUR;
+  const effectiveHours = hoursUntil6 <= 0 ? 24 : hoursUntil6;
+  return (effectiveHours / 24) * currentDayDurationSec;
+}
+
+function countMorningCrossings(prevHours: number, deltaHours: number): number {
+  if (deltaHours <= 0) return 0;
+  const shiftedPrev = normalizeHours(prevHours - MORNING_TRUCK_HOUR);
+  return Math.floor((shiftedPrev + deltaHours) / 24);
+}
+
+function createInitialClock(
+  tuning: WorldTuningConfig,
+  nowMs: number = Date.now(),
+): WorldClockState {
+  const baseDay = tuning.baseDayDurationSec ?? 480;
+  return {
+    dayNumber: 1,
+    timeOfDayHours: INITIAL_TIME_OF_DAY_HOURS,
+    currentDayDurationSec: baseDay,
+    lastWallClockMs: nowMs,
+    dailySurgeGroup: 'C',
+    dailySurgeMultiplier: 1.55,
+  };
+}
 
 let trashUidCounter = 1;
 
@@ -284,6 +336,11 @@ export function createInitialState(
     typeof configOrRng === 'function' ? DEFAULT_GAME_CONFIG : (configOrRng ?? DEFAULT_GAME_CONFIG);
   const rng = typeof configOrRng === 'function' ? configOrRng : maybeRng;
   const tuning = config.worldTuning;
+  const clock = createInitialClock(tuning);
+  const initialTruckCountdownSec = computeSecUntilNextMorningTruck(
+    clock.timeOfDayHours,
+    clock.currentDayDurationSec,
+  );
 
   return {
     saveVersion: SAVE_VERSION,
@@ -316,12 +373,13 @@ export function createInitialState(
     machines: createInitialMachines(),
     worldTrash: spawnTrashBatch(tuning.activePileTargetCount, { initial: true, rng }),
     truck: {
-      countdownSec: tuning.truckIntervalSec,
-      intervalSec: tuning.truckIntervalSec,
+      countdownSec: initialTruckCountdownSec,
+      intervalSec: clock.currentDayDurationSec,
       dumpTonPerArrival: tuning.truckDumpTons,
       arrivalCount: 0,
       activeAnimationSec: 0,
     },
+    clock,
     claimedMilestonesKg: [],
     pickedKgByItem: {},
     actionBatch: [],
@@ -376,13 +434,20 @@ function applyTruckInflow(state: GameState, config: GameConfig): SimStepResult {
     nextWorldTrash = nextWorldTrash.slice(nextWorldTrash.length - maxWorldTrash);
   }
 
+  const nextCountdownSec = state.clock
+    ? computeSecUntilNextMorningTruck(
+        state.clock.timeOfDayHours,
+        state.clock.currentDayDurationSec,
+      )
+    : state.truck.intervalSec;
+
   const nextState: GameState = {
     ...state,
     mountainRemainingKg: state.mountainRemainingKg + addedKg,
     worldTrash: nextWorldTrash,
     truck: {
       ...state.truck,
-      countdownSec: state.truck.intervalSec,
+      countdownSec: nextCountdownSec,
       arrivalCount: nextArrivalCount,
       activeAnimationSec: TRUCK_ANIMATION_SEC,
     },
@@ -1165,6 +1230,86 @@ export function dispatchAction(
   }
 }
 
+export interface OfflineClockCatchupResult {
+  state: GameState;
+  missedTruckDumps: number;
+  events: SimEvent[];
+}
+
+/**
+ * Advances the persistent 24-hour world clock based on real wall-clock time elapsed
+ * while the app was closed. Counts missed 06:00 morning truck deliveries (capped at 5),
+ * rotates the Daily Market Surge, and syncs truck countdown to the next 06:00 delivery.
+ */
+export function applyOfflineClockCatchup(
+  state: GameState,
+  nowMs: number,
+  config: GameConfig = DEFAULT_GAME_CONFIG,
+): OfflineClockCatchupResult {
+  const tuning = config.worldTuning;
+  const currentDayDurationSec = computeCurrentDayDurationSec(state, tuning);
+  const prevClock = state.clock ?? createInitialClock(tuning, nowMs);
+
+  const elapsedRealSec = Math.max(0, (nowMs - prevClock.lastWallClockMs) / 1000);
+  const deltaHours = (elapsedRealSec / currentDayDurationSec) * 24;
+  const rawCrossings = countMorningCrossings(prevClock.timeOfDayHours, deltaHours);
+  const nextTimeOfDayHours = normalizeHours(prevClock.timeOfDayHours + deltaHours);
+  const nextDayNumber = prevClock.dayNumber + rawCrossings;
+  const missedTruckDumps = Math.min(MAX_OFFLINE_TRUCK_CATCHUP, rawCrossings);
+
+  const surge =
+    rawCrossings > 0
+      ? computeDailySurge(nextDayNumber)
+      : { group: prevClock.dailySurgeGroup, multiplier: prevClock.dailySurgeMultiplier };
+
+  const nextClock: WorldClockState = {
+    dayNumber: nextDayNumber,
+    timeOfDayHours: nextTimeOfDayHours,
+    currentDayDurationSec,
+    lastWallClockMs: nowMs,
+    dailySurgeGroup: surge.group,
+    dailySurgeMultiplier: surge.multiplier,
+  };
+
+  const nextCountdownSec = computeSecUntilNextMorningTruck(
+    nextTimeOfDayHours,
+    currentDayDurationSec,
+  );
+
+  let nextState: GameState = {
+    ...state,
+    clock: nextClock,
+    truck: {
+      ...state.truck,
+      countdownSec: nextCountdownSec,
+      intervalSec: currentDayDurationSec,
+    },
+  };
+
+  const events: SimEvent[] = [];
+
+  if (rawCrossings > 0) {
+    events.push({
+      type: 'NEW_DAY_SURGE',
+      dayNumber: nextDayNumber,
+      group: nextClock.dailySurgeGroup,
+      multiplier: nextClock.dailySurgeMultiplier,
+    });
+  }
+
+  for (let i = 0; i < missedTruckDumps; i++) {
+    const truckRes = applyTruckInflow(nextState, config);
+    nextState = truckRes.state;
+    events.push(...truckRes.events);
+  }
+
+  return {
+    state: nextState,
+    missedTruckDumps,
+    events,
+  };
+}
+
 export function stepSimulation(
   state: GameState,
   dtSec: number,
@@ -1327,6 +1472,32 @@ export function stepSimulation(
     }
   }
 
+  // Advance persistent 24-hour day-night cycle & Daily Market Surge
+  const currentDayDurationSec = computeCurrentDayDurationSec(state, tuning);
+  const prevClock = state.clock ?? createInitialClock(tuning);
+  const deltaHours = (dtSec / currentDayDurationSec) * 24;
+  const morningCrossings = countMorningCrossings(prevClock.timeOfDayHours, deltaHours);
+  const nextTimeOfDayHours = normalizeHours(prevClock.timeOfDayHours + deltaHours);
+  const nextDayNumber = prevClock.dayNumber + morningCrossings;
+  const nextSurge =
+    morningCrossings > 0
+      ? computeDailySurge(nextDayNumber)
+      : { group: prevClock.dailySurgeGroup, multiplier: prevClock.dailySurgeMultiplier };
+
+  const nextClock: WorldClockState = {
+    dayNumber: nextDayNumber,
+    timeOfDayHours: nextTimeOfDayHours,
+    currentDayDurationSec,
+    lastWallClockMs: Date.now(),
+    dailySurgeGroup: nextSurge.group,
+    dailySurgeMultiplier: nextSurge.multiplier,
+  };
+
+  const nextTruckCountdownSec = computeSecUntilNextMorningTruck(
+    nextTimeOfDayHours,
+    currentDayDurationSec,
+  );
+
   let nextState: GameState = {
     ...state,
     elapsedSec: nextElapsedSec,
@@ -1344,15 +1515,23 @@ export function stepSimulation(
       dirtyFeedbackTimerSec: nextDirtyFeedbackTimerSec,
     },
     machines: nextMachines,
+    clock: nextClock,
     truck: {
       ...state.truck,
-      countdownSec: state.truck.countdownSec - dtSec,
+      countdownSec: nextTruckCountdownSec,
+      intervalSec: currentDayDurationSec,
       activeAnimationSec: Math.max(0, state.truck.activeAnimationSec - dtSec),
     },
   };
 
-  // Truck inflow check (only source of pile replenishment so players can deplete the pile)
-  if (nextState.truck.countdownSec <= 0) {
+  // Morning 06:00 delivery triggers NEW_DAY_SURGE + routine 7-ton Truck Arrival
+  if (morningCrossings > 0) {
+    events.push({
+      type: 'NEW_DAY_SURGE',
+      dayNumber: nextDayNumber,
+      group: nextClock.dailySurgeGroup,
+      multiplier: nextClock.dailySurgeMultiplier,
+    });
     const truckRes = applyTruckInflow(nextState, config);
     nextState = truckRes.state;
     events.push(...truckRes.events);

@@ -7,6 +7,13 @@ export const DEFAULT_WORLD_TUNING: WorldTuningConfig = {
   truckIntervalSec: 90,
   truckDumpTons: 7,
   initialMountainKg: 0, // Computed live from actual sum of real physical trash objects
+  baseDayDurationSec: 480, // 8 real mins per 24h in-game day at Tier 1 start (shrinks with progression!)
+  minDayDurationSec: 90, // Accelerates down to 90s per 24h day at high progression
+  daySpeedProgressionScale: 0.0006,
+  gravity: -38,
+  variantCount: 4,
+  sizeScaleMin: 1.0,
+  sizeScaleMax: 4.0,
   fatiguePerPickup: 1.6,
   fatiguePerMoveMeter: 0.14,
   fatigueMaxCapPenalty: 62,

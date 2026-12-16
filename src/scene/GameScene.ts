@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DEFAULT_WORLD_TUNING } from '../sim/config/gameConfig';
 import { PhysicalPileStore } from '../sim/pileStore';
 import { WORLD_ZONES, type GameState, type PadId, type QualityPreset } from '../sim/types';
@@ -34,8 +35,8 @@ export interface PlayerScreenAnchor {
 const PAD_IDS = Object.keys(WORLD_ZONES) as PadId[];
 
 // Playable yard & real mountain bounds (player can climb all the way across the real trash mountain!)
-const MIN_X = -18.0;
-const MAX_X = 18.0;
+const MIN_X = -21.0;
+const MAX_X = 18.5;
 const MIN_Z = -24.5;
 const MAX_Z = 19.5;
 
@@ -77,13 +78,116 @@ const _pScale = new THREE.Vector3();
 const _pMat = new THREE.Matrix4();
 const _pColor = new THREE.Color();
 
+// Preallocated 24-hour Day-Night lighting keyframes (zero per-frame heap allocations!)
+interface SkyKeyframe {
+  hour: number;
+  bg: THREE.Color;
+  fog: THREE.Color;
+  sun: THREE.Color;
+  sunInt: number;
+  hemiSky: THREE.Color;
+  hemiGround: THREE.Color;
+  hemiInt: number;
+}
+
+const SKY_KEYFRAMES: readonly SkyKeyframe[] = [
+  {
+    hour: 0.0,
+    bg: new THREE.Color('#121b33'),
+    fog: new THREE.Color('#162240'),
+    sun: new THREE.Color('#7da2d9'),
+    sunInt: 0.52,
+    hemiSky: new THREE.Color('#273a66'),
+    hemiGround: new THREE.Color('#1b2236'),
+    hemiInt: 0.44,
+  },
+  {
+    hour: 4.8,
+    bg: new THREE.Color('#16213e'),
+    fog: new THREE.Color('#1e2c4f'),
+    sun: new THREE.Color('#8cb0e0'),
+    sunInt: 0.56,
+    hemiSky: new THREE.Color('#324878'),
+    hemiGround: new THREE.Color('#242b40'),
+    hemiInt: 0.48,
+  },
+  {
+    hour: 6.2,
+    bg: new THREE.Color('#ffd194'),
+    fog: new THREE.Color('#f5c590'),
+    sun: new THREE.Color('#ffb86c'),
+    sunInt: 1.55,
+    hemiSky: new THREE.Color('#ffdfb0'),
+    hemiGround: new THREE.Color('#8c6a52'),
+    hemiInt: 0.78,
+  },
+  {
+    hour: 9.0,
+    bg: new THREE.Color('#87ceeb'),
+    fog: new THREE.Color('#c8e6f7'),
+    sun: new THREE.Color('#fff3d6'),
+    sunInt: 2.2,
+    hemiSky: new THREE.Color('#87ceeb'),
+    hemiGround: new THREE.Color('#a67b5b'),
+    hemiInt: 0.94,
+  },
+  {
+    hour: 15.0,
+    bg: new THREE.Color('#87ceeb'),
+    fog: new THREE.Color('#c8e6f7'),
+    sun: new THREE.Color('#fff1cc'),
+    sunInt: 2.25,
+    hemiSky: new THREE.Color('#87ceeb'),
+    hemiGround: new THREE.Color('#a67b5b'),
+    hemiInt: 0.94,
+  },
+  {
+    hour: 17.8,
+    bg: new THREE.Color('#ff8c5a'),
+    fog: new THREE.Color('#e8926d'),
+    sun: new THREE.Color('#ff9a52'),
+    sunInt: 1.48,
+    hemiSky: new THREE.Color('#ffad78'),
+    hemiGround: new THREE.Color('#7d5746'),
+    hemiInt: 0.72,
+  },
+  {
+    hour: 19.5,
+    bg: new THREE.Color('#121b33'),
+    fog: new THREE.Color('#162240'),
+    sun: new THREE.Color('#7da2d9'),
+    sunInt: 0.52,
+    hemiSky: new THREE.Color('#273a66'),
+    hemiGround: new THREE.Color('#1b2236'),
+    hemiInt: 0.44,
+  },
+  {
+    hour: 24.0,
+    bg: new THREE.Color('#121b33'),
+    fog: new THREE.Color('#162240'),
+    sun: new THREE.Color('#7da2d9'),
+    sunInt: 0.52,
+    hemiSky: new THREE.Color('#273a66'),
+    hemiGround: new THREE.Color('#1b2236'),
+    hemiInt: 0.44,
+  },
+];
+
+function smoothstep01(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 export class GameScene {
   private readonly container: HTMLElement;
   private readonly callbacks: GameSceneCallbacks;
 
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
+  private readonly bgColor: THREE.Color;
+  private readonly fog: THREE.Fog;
   private readonly camera: THREE.PerspectiveCamera;
+  private readonly hemiLight: THREE.HemisphereLight;
   private readonly sunLight: THREE.DirectionalLight;
 
   private readonly textures: ProceduralTextureSet;
@@ -97,8 +201,7 @@ export class GameScene {
   // Environment meshes tracked for disposal
   private readonly envGeometries: THREE.BufferGeometry[] = [];
   private readonly envMaterials: THREE.Material[] = [];
-  private readonly palmTrunksMesh: THREE.InstancedMesh;
-  private readonly palmCrownsMesh: THREE.InstancedMesh;
+  private readonly palmsMesh: THREE.InstancedMesh;
   private readonly moveMarker: THREE.Mesh;
 
   // Pooled particle burst InstancedMesh
@@ -171,18 +274,20 @@ export class GameScene {
     this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
-    // Scene & vibrant sunlit tropical atmosphere
+    // Scene & vibrant sunlit tropical atmosphere (animated by 24-hour day-night cycle)
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#9ad4f5');
-    this.scene.fog = new THREE.Fog('#c8e6f7', 42, 128);
+    this.bgColor = new THREE.Color('#87ceeb');
+    this.scene.background = this.bgColor;
+    this.fog = new THREE.Fog('#c8e6f7', 42, 128);
+    this.scene.fog = this.fog;
 
     // Camera
     const aspect = Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight);
     this.camera = new THREE.PerspectiveCamera(48, aspect, 0.4, 220);
 
-    // Sunlit tropical lighting
-    const hemi = new THREE.HemisphereLight('#87CEEB', '#A67B5B', 0.94);
-    this.scene.add(hemi);
+    // Sunlit tropical lighting (dynamically arcs across 24h cycle)
+    this.hemiLight = new THREE.HemisphereLight('#87CEEB', '#A67B5B', 0.94);
+    this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight('#FFF3D6', 2.25);
     this.sunLight.position.set(22, 34, 20);
@@ -200,10 +305,9 @@ export class GameScene {
     // Procedural PBR textures
     this.textures = createProceduralTextures();
 
-    // Yard ground, west road, tropical palms, and move marker
+    // Yard ground, tropical palms, and move marker (curved Haul Road is built in LandfillZoneBackdrop)
     const env = this.buildEnvironment();
-    this.palmTrunksMesh = env.palmTrunks;
-    this.palmCrownsMesh = env.palmCrowns;
+    this.palmsMesh = env.palmsMesh;
     this.moveMarker = env.moveMarker;
 
     // Clean landfill ground zone & perimeter retaining wall backdrop (no fake mountain!)
@@ -257,8 +361,7 @@ export class GameScene {
   }
 
   private buildEnvironment(): {
-    palmTrunks: THREE.InstancedMesh;
-    palmCrowns: THREE.InstancedMesh;
+    palmsMesh: THREE.InstancedMesh;
     moveMarker: THREE.Mesh;
   } {
     // Sunlit tropical yard ground
@@ -276,21 +379,7 @@ export class GameScene {
     ground.receiveShadow = true;
     this.scene.add(ground);
 
-    // West asphalt truck inflow road
-    const roadGeo = new THREE.PlaneGeometry(6.2, 46);
-    roadGeo.rotateX(-Math.PI / 2);
-    const roadMat = new THREE.MeshStandardMaterial({
-      map: this.textures.asphaltAlbedo,
-      roughness: 0.85,
-    });
-    this.envGeometries.push(roadGeo);
-    this.envMaterials.push(roadMat);
-    const road = new THREE.Mesh(roadGeo, roadMat);
-    road.position.set(-20.5, 0.02, 8);
-    road.receiveShadow = true;
-    this.scene.add(road);
-
-    // Decorative tropical palm trees framing the TPA perimeter (2 InstancedMeshes = 2 draw calls)
+    // Decorative tropical palm trees framing the TPA perimeter (merged trunk+crown = 1 draw call!)
     const palmCoords: Array<[number, number, number]> = [
       [-26, -4, 1.05],
       [-28, 8, 0.95],
@@ -305,34 +394,57 @@ export class GameScene {
       [-27, -14, 1.1],
       [18, 25, 0.88],
     ];
-    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 4.4, 7);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: '#8d6e63', roughness: 0.9 });
-    const crownGeo = new THREE.DodecahedronGeometry(1.55, 0);
-    const crownMat = new THREE.MeshStandardMaterial({ color: '#4ade80', roughness: 0.72 });
-    this.envGeometries.push(trunkGeo, crownGeo);
-    this.envMaterials.push(trunkMat, crownMat);
 
-    const palmTrunks = new THREE.InstancedMesh(trunkGeo, trunkMat, palmCoords.length);
-    const palmCrowns = new THREE.InstancedMesh(crownGeo, crownMat, palmCoords.length);
+    const trunkG = new THREE.CylinderGeometry(0.18, 0.28, 4.4, 7).toNonIndexed();
+    trunkG.translate(0, 2.2, 0);
+    const crownG = new THREE.DodecahedronGeometry(1.55, 0).toNonIndexed();
+    crownG.scale(1.15, 0.65, 1.15);
+    crownG.translate(0, 4.6, 0);
+
+    const paintGeo = (g: THREE.BufferGeometry, hex: string): void => {
+      if (!g.getAttribute('normal')) g.computeVertexNormals();
+      const vCount = g.getAttribute('position').count;
+      if (!g.getAttribute('uv')) {
+        g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vCount * 2), 2));
+      }
+      _pColor.set(hex);
+      const cols = new Float32Array(vCount * 3);
+      for (let v = 0; v < vCount; v++) {
+        cols[v * 3] = _pColor.r;
+        cols[v * 3 + 1] = _pColor.g;
+        cols[v * 3 + 2] = _pColor.b;
+      }
+      g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    };
+    paintGeo(trunkG, '#8d6e63');
+    paintGeo(crownG, '#4ade80');
+    const palmGeo = mergeGeometries([trunkG, crownG], false);
+    trunkG.dispose();
+    crownG.dispose();
+    if (!palmGeo) {
+      throw new Error('Failed to merge palm tree geometry');
+    }
+    const palmMat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      vertexColors: true,
+      roughness: 0.8,
+    });
+    this.envGeometries.push(palmGeo);
+    this.envMaterials.push(palmMat);
+
+    const palmsMesh = new THREE.InstancedMesh(palmGeo, palmMat, palmCoords.length);
     const dummy = new THREE.Object3D();
-
     for (let i = 0; i < palmCoords.length; i++) {
       const [px, pz, sc] = palmCoords[i];
-      dummy.position.set(px, 2.2 * sc, pz);
-      dummy.rotation.set(0.06 * ((i % 3) - 1), i * 0.9, 0.05 * ((i % 2) - 0.5));
+      dummy.position.set(px, 0, pz);
+      dummy.rotation.set(0.05 * ((i % 3) - 1), i * 0.9, 0.04 * ((i % 2) - 0.5));
       dummy.scale.set(sc, sc, sc);
       dummy.updateMatrix();
-      palmTrunks.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(px, 4.6 * sc, pz);
-      dummy.scale.set(sc * 1.15, sc * 0.65, sc * 1.15);
-      dummy.updateMatrix();
-      palmCrowns.setMatrixAt(i, dummy.matrix);
+      palmsMesh.setMatrixAt(i, dummy.matrix);
     }
-    palmTrunks.castShadow = true;
-    palmCrowns.castShadow = true;
-    this.scene.add(palmTrunks);
-    this.scene.add(palmCrowns);
+    palmsMesh.castShadow = true;
+    palmsMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(palmsMesh);
 
     // Click/tap-to-move destination ring marker
     const markerGeo = new THREE.RingGeometry(0.32, 0.48, 20);
@@ -350,7 +462,7 @@ export class GameScene {
     moveMarker.visible = false;
     this.scene.add(moveMarker);
 
-    return { palmTrunks, palmCrowns, moveMarker };
+    return { palmsMesh, moveMarker };
   }
 
   private buildParticlePool(): THREE.InstancedMesh {
@@ -437,22 +549,19 @@ export class GameScene {
       this.renderer.setPixelRatio(Math.min(dpr, 1));
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
-      this.palmTrunksMesh.visible = false;
-      this.palmCrownsMesh.visible = false;
+      this.palmsMesh.visible = false;
     } else if (preset === 'medium') {
       this.renderer.setPixelRatio(Math.min(dpr, 1.5));
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
       this.sunLight.shadow.mapSize.set(1024, 1024);
-      this.palmTrunksMesh.visible = true;
-      this.palmCrownsMesh.visible = true;
+      this.palmsMesh.visible = true;
     } else {
       this.renderer.setPixelRatio(Math.min(dpr, 2));
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
       this.sunLight.shadow.mapSize.set(2048, 2048);
-      this.palmTrunksMesh.visible = true;
-      this.palmCrownsMesh.visible = true;
+      this.palmsMesh.visible = true;
     }
     if (this.sunLight.shadow.map) {
       this.sunLight.shadow.map.dispose();
@@ -534,22 +643,88 @@ export class GameScene {
     this.renderer.render(this.scene, this.camera);
   };
 
+  /**
+   * Smoothly interpolates sky, fog, hemisphere light, and directional sun/moon arc
+   * across the 24-hour in-game clock with zero per-frame heap allocations.
+   * Returns `nightFactor` (0 = full day, 1 = full night) for headlamps & facility lamps.
+   */
+  private updateDayNightCycle(timeOfDayHours: number): number {
+    const h = ((timeOfDayHours % 24) + 24) % 24;
+
+    // Find surrounding keyframes
+    let k0 = SKY_KEYFRAMES[0];
+    let k1 = SKY_KEYFRAMES[SKY_KEYFRAMES.length - 1];
+    for (let i = 0; i < SKY_KEYFRAMES.length - 1; i++) {
+      if (h >= SKY_KEYFRAMES[i].hour && h <= SKY_KEYFRAMES[i + 1].hour) {
+        k0 = SKY_KEYFRAMES[i];
+        k1 = SKY_KEYFRAMES[i + 1];
+        break;
+      }
+    }
+    const span = Math.max(0.001, k1.hour - k0.hour);
+    const alpha = Math.max(0, Math.min(1, (h - k0.hour) / span));
+
+    this.bgColor.copy(k0.bg).lerp(k1.bg, alpha);
+    this.fog.color.copy(k0.fog).lerp(k1.fog, alpha);
+    this.sunLight.color.copy(k0.sun).lerp(k1.sun, alpha);
+    this.sunLight.intensity = k0.sunInt + (k1.sunInt - k0.sunInt) * alpha;
+    this.hemiLight.color.copy(k0.hemiSky).lerp(k1.hemiSky, alpha);
+    this.hemiLight.groundColor.copy(k0.hemiGround).lerp(k1.hemiGround, alpha);
+    this.hemiLight.intensity = k0.hemiInt + (k1.hemiInt - k0.hemiInt) * alpha;
+
+    // Arc sun smoothly from East (06:00) -> overhead (12:00) -> West (18:00),
+    // and switch to high cool moonlight during 19:00..05:00
+    if (h >= 5.5 && h <= 18.5) {
+      const dayT = (h - 5.5) / 13.0; // 0..1
+      const angle = dayT * Math.PI;
+      const sx = Math.cos(angle) * 36;
+      const sy = Math.max(7.5, Math.sin(angle) * 38);
+      this.sunLight.position.set(sx, sy, 18);
+    } else {
+      const nightH = h >= 18.5 ? h - 18.5 : h + 5.5; // 0..11
+      const moonAngle = (nightH / 11.0) * Math.PI;
+      const mx = Math.cos(moonAngle) * 24;
+      const my = 20 + Math.sin(moonAngle) * 14;
+      this.sunLight.position.set(mx, my, -14);
+    }
+
+    // Smooth night factor (0 during day, smoothly ramps ON for timeOfDay < 6.0 || timeOfDay > 17.5)
+    let nightFactor = 0;
+    if (h >= 17.5) {
+      nightFactor = smoothstep01(17.5, 19.2, h);
+    } else if (h <= 6.2) {
+      nightFactor = 1 - smoothstep01(4.8, 6.2, h);
+    }
+    return nightFactor;
+  }
+
   private update(dt: number): void {
+    const timeOfDay = this.latestState?.clock?.timeOfDayHours ?? 10;
+    const nightFactor = this.updateDayNightCycle(timeOfDay);
+
     this.pileStore.step(dt);
     this.trashManager.syncFromPileStore(this.pileStore, this.elapsedSec);
     this.updatePlayerMovement(dt);
     this.updateCameraFollow(dt);
     this.updateParticles(dt);
-    this.backdrop.update(this.elapsedSec);
+    this.backdrop.update(this.elapsedSec, nightFactor);
 
     if (this.latestState) {
-      this.facilities.syncFacilities(this.latestState, dt);
+      this.facilities.syncFacilities(this.latestState, dt, nightFactor);
       this.truck.update(
         this.latestState.truck,
         this.handleTruckDumpBurst,
         this.handleTruckStartTipping,
+        nightFactor,
       );
-      this.playerMesh.update(this.latestState, this.playerX, this.playerZ, dt, this.playerY);
+      this.playerMesh.update(
+        this.latestState,
+        this.playerX,
+        this.playerZ,
+        dt,
+        this.playerY,
+        nightFactor,
+      );
     }
   }
 

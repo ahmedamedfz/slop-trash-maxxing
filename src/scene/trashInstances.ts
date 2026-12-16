@@ -1,357 +1,562 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { PHASE1_ACTIVE_WASTE } from '../sim/config/wasteCatalog';
 import type { PhysicalPileStore } from '../sim/pileStore';
 import type { ProceduralTextureSet } from './textures';
 
-/** Initial capacity per waste type (10 types × 2,048 = 20,480 immediate capacity; doubles dynamically with ZERO cap). */
-const INITIAL_CAPACITY_PER_TYPE = 2048;
+/** 4 distinct procedural silhouettes per waste type (10 types × 4 variants = 40 InstancedMeshes). */
+const VARIANTS_PER_TYPE = 4;
+/** Initial capacity per variant (40 × 512 = 20,480 immediate capacity; doubles dynamically with ZERO cap). */
+const INITIAL_CAPACITY_PER_VARIANT = 512;
 
 // Preallocated scratch objects for zero-allocation syncFromPileStore()
 const _pos = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
 const _scale = new THREE.Vector3();
 const _euler = new THREE.Euler();
-const _baseMat = new THREE.Matrix4();
-const _localMat = new THREE.Matrix4();
-const _finalMat = new THREE.Matrix4();
+const _mat = new THREE.Matrix4();
+const _tmpColor = new THREE.Color();
 
-interface PartSpec {
-  geometry: THREE.BufferGeometry;
-  material: THREE.Material;
-  localMatrix: THREE.Matrix4;
+interface ColoredPart {
+  geo: THREE.BufferGeometry;
+  color: string;
+  px?: number;
+  py?: number;
+  pz?: number;
+  rx?: number;
+  ry?: number;
+  rz?: number;
+  sx?: number;
+  sy?: number;
+  sz?: number;
 }
 
-interface PoolPart {
+interface VariantPool {
+  itemId: string;
+  typeIdx: number;
+  variantIdx: number;
   mesh: THREE.InstancedMesh;
   geometry: THREE.BufferGeometry;
   material: THREE.Material;
-  localMatrix: THREE.Matrix4;
-  partIndex: number;
-}
-
-interface TrashPool {
-  itemId: string;
-  typeIdx: number;
-  parts: PoolPart[];
   instanceUids: string[];
   capacity: number;
   activeCount: number;
-  glints: boolean;
 }
 
-function makeLocalMatrix(
-  px: number,
-  py: number,
-  pz: number,
-  rx = 0,
-  ry = 0,
-  rz = 0,
-  sx = 1,
-  sy = 1,
-  sz = 1,
-): THREE.Matrix4 {
-  const m = new THREE.Matrix4();
-  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz));
-  m.compose(new THREE.Vector3(px, py, pz), q, new THREE.Vector3(sx, sy, sz));
-  return m;
+/**
+ * Merges multiple primitives with per-part vertex colors into 1 single non-indexed BufferGeometry
+ * so each shape variant renders in exactly 1 InstancedMesh draw call with multi-color PBR detail.
+ */
+function buildColoredMergedGeo(parts: ColoredPart[]): THREE.BufferGeometry {
+  const prepared: THREE.BufferGeometry[] = [];
+  const mat = new THREE.Matrix4();
+  const quat = new THREE.Quaternion();
+  const euler = new THREE.Euler();
+  const pos = new THREE.Vector3();
+  const sc = new THREE.Vector3();
+
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    const g = p.geo.index ? p.geo.toNonIndexed() : p.geo.clone();
+    p.geo.dispose();
+
+    euler.set(p.rx ?? 0, p.ry ?? 0, p.rz ?? 0);
+    quat.setFromEuler(euler);
+    pos.set(p.px ?? 0, p.py ?? 0, p.pz ?? 0);
+    sc.set(p.sx ?? 1, p.sy ?? 1, p.sz ?? 1);
+    mat.compose(pos, quat, sc);
+    g.applyMatrix4(mat);
+
+    if (!g.getAttribute('normal')) {
+      g.computeVertexNormals();
+    }
+    const posAttr = g.getAttribute('position');
+    const vCount = posAttr.count;
+    if (!g.getAttribute('uv')) {
+      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vCount * 2), 2));
+    }
+
+    _tmpColor.set(p.color);
+    const colors = new Float32Array(vCount * 3);
+    for (let v = 0; v < vCount; v++) {
+      colors[v * 3] = _tmpColor.r;
+      colors[v * 3 + 1] = _tmpColor.g;
+      colors[v * 3 + 2] = _tmpColor.b;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    prepared.push(g);
+  }
+
+  const merged = mergeGeometries(prepared, false);
+  for (let i = 0; i < prepared.length; i++) {
+    prepared[i].dispose();
+  }
+  if (!merged) {
+    throw new Error('Failed to merge procedural waste variant geometry');
+  }
+  return merged;
 }
 
-function buildPartsForWaste(
+/**
+ * Builds 4 clearly distinct procedural silhouettes + 1 shared material for a given waste type.
+ * All geometries are centered near (0,0,0) and stay within each type's physics bounding sphere
+ * so 1×–4× sizeMult scaling (Math.pow(sizeMult, 0.52)) never clips!
+ */
+function buildVariantsForWaste(
   itemId: string,
   colorHex: string,
   accentHex: string,
   textures: ProceduralTextureSet,
-): { parts: PartSpec[]; glints: boolean } {
+): { geometries: THREE.BufferGeometry[]; material: THREE.Material } {
   switch (itemId) {
     case 'plastic_pet_clear': {
-      // Centered around (0,0,0), max radius ~0.224m < 0.24m physics sphere
-      const bodyGeo = new THREE.CylinderGeometry(0.095, 0.1, 0.34, 10);
-      const bodyMat = new THREE.MeshStandardMaterial({
-        color: colorHex,
-        roughness: 0.18,
-        metalness: 0.05,
+      const material = new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        vertexColors: true,
+        roughness: 0.16,
+        metalness: 0.06,
         transparent: true,
-        opacity: 0.84,
-      });
-      const capGeo = new THREE.CylinderGeometry(0.045, 0.05, 0.07, 8);
-      const capMat = new THREE.MeshStandardMaterial({
-        color: accentHex,
-        roughness: 0.35,
+        opacity: 0.86,
       });
       return {
-        parts: [
-          { geometry: bodyGeo, material: bodyMat, localMatrix: makeLocalMatrix(0, -0.03, 0) },
-          { geometry: capGeo, material: capMat, localMatrix: makeLocalMatrix(0, 0.17, 0) },
+        material,
+        geometries: [
+          // 0: Classic tall PET bottle + cap
+          buildColoredMergedGeo([
+            { geo: new THREE.CylinderGeometry(0.085, 0.095, 0.3, 8), color: colorHex, py: -0.04 },
+            { geo: new THREE.CylinderGeometry(0.042, 0.085, 0.07, 8), color: '#bae6fd', py: 0.14 },
+            { geo: new THREE.CylinderGeometry(0.045, 0.045, 0.055, 8), color: accentHex, py: 0.2 },
+          ]),
+          // 1: Crushed flat bottle
+          buildColoredMergedGeo([
+            {
+              geo: new THREE.CylinderGeometry(0.09, 0.095, 0.34, 8),
+              color: colorHex,
+              rx: Math.PI / 2,
+              sx: 1.25,
+              sy: 1.0,
+              sz: 0.42,
+            },
+            {
+              geo: new THREE.CylinderGeometry(0.045, 0.048, 0.06, 7),
+              color: accentHex,
+              pz: 0.19,
+              rx: Math.PI / 2,
+            },
+          ]),
+          // 2: Wide squat gallon jug + top handle
+          buildColoredMergedGeo([
+            { geo: new THREE.CylinderGeometry(0.145, 0.155, 0.25, 10), color: colorHex, py: -0.02 },
+            { geo: new THREE.BoxGeometry(0.11, 0.07, 0.04), color: '#e0f2fe', py: 0.14, px: 0.03 },
+            { geo: new THREE.CylinderGeometry(0.052, 0.055, 0.06, 8), color: accentHex, py: 0.14, px: -0.04 },
+          ]),
+          // 3: Bundled 3-bottle cluster
+          buildColoredMergedGeo([
+            { geo: new THREE.CylinderGeometry(0.062, 0.066, 0.28, 7), color: colorHex, px: -0.065, pz: -0.04 },
+            { geo: new THREE.CylinderGeometry(0.062, 0.066, 0.28, 7), color: '#7dd3fc', px: 0.065, pz: -0.04 },
+            { geo: new THREE.CylinderGeometry(0.062, 0.066, 0.28, 7), color: colorHex, px: 0, pz: 0.065 },
+            { geo: new THREE.CylinderGeometry(0.145, 0.145, 0.05, 8), color: accentHex, py: 0 },
+          ]),
         ],
-        glints: false,
       };
     }
 
     case 'plastic_pet_dirty': {
-      // Centered around (0,0,0), max radius ~0.200m < 0.25m physics sphere
-      const bodyGeo = new THREE.CylinderGeometry(0.1, 0.105, 0.34, 10);
-      const bodyMat = new THREE.MeshStandardMaterial({
-        color: colorHex,
-        roughness: 0.55,
+      const material = new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        vertexColors: true,
+        roughness: 0.58,
         metalness: 0.05,
       });
-      const labelGeo = new THREE.CylinderGeometry(0.108, 0.108, 0.13, 10);
-      const labelMat = new THREE.MeshStandardMaterial({
-        color: accentHex,
-        roughness: 0.6,
-      });
       return {
-        parts: [
-          {
-            geometry: bodyGeo,
-            material: bodyMat,
-            localMatrix: makeLocalMatrix(0, 0, 0),
-          },
-          {
-            geometry: labelGeo,
-            material: labelMat,
-            localMatrix: makeLocalMatrix(0, 0, 0),
-          },
+        material,
+        geometries: [
+          // 0: Smudged bottle with wrap label
+          buildColoredMergedGeo([
+            { geo: new THREE.CylinderGeometry(0.095, 0.1, 0.34, 8), color: colorHex },
+            { geo: new THREE.CylinderGeometry(0.105, 0.105, 0.13, 8), color: accentHex },
+            { geo: new THREE.CylinderGeometry(0.045, 0.05, 0.05, 7), color: '#78350f', py: 0.19 },
+          ]),
+          // 1: Flattened muddy bottle
+          buildColoredMergedGeo([
+            {
+              geo: new THREE.CylinderGeometry(0.095, 0.1, 0.35, 8),
+              color: colorHex,
+              rz: Math.PI / 2,
+              sx: 0.45,
+              sy: 1.0,
+              sz: 1.25,
+            },
+            {
+              geo: new THREE.BoxGeometry(0.14, 0.095, 0.24),
+              color: accentHex,
+              ry: 0.12,
+            },
+          ]),
+          // 2: Stained industrial jerrycan
+          buildColoredMergedGeo([
+            { geo: new THREE.BoxGeometry(0.24, 0.28, 0.16), color: colorHex, py: -0.01 },
+            { geo: new THREE.BoxGeometry(0.25, 0.09, 0.17), color: accentHex, py: 0.01 },
+            { geo: new THREE.CylinderGeometry(0.042, 0.045, 0.06, 7), color: '#475569', px: -0.06, py: 0.16 },
+          ]),
+          // 3: Twin taped dirty bottles
+          buildColoredMergedGeo([
+            { geo: new THREE.CylinderGeometry(0.072, 0.076, 0.3, 7), color: colorHex, px: -0.07, rz: 0.1 },
+            { geo: new THREE.CylinderGeometry(0.072, 0.076, 0.3, 7), color: '#a8a29e', px: 0.07, rz: -0.08 },
+            { geo: new THREE.BoxGeometry(0.28, 0.07, 0.16), color: accentHex },
+          ]),
         ],
-        glints: false,
       };
     }
 
     case 'paper_cardboard': {
-      // Centered around (0,0,0), max radius ~0.301m < 0.34m physics sphere
-      const boxGeo = new THREE.BoxGeometry(0.42, 0.24, 0.36);
-      const boxMat = new THREE.MeshStandardMaterial({
+      const material = new THREE.MeshStandardMaterial({
         color: '#ffffff',
         map: textures.cardboardAlbedo,
+        vertexColors: true,
         roughness: 0.9,
       });
       return {
-        parts: [
-          {
-            geometry: boxGeo,
-            material: boxMat,
-            localMatrix: makeLocalMatrix(0, 0, 0),
-          },
+        material,
+        geometries: [
+          // 0: Flat folded cardboard stack
+          buildColoredMergedGeo([
+            { geo: new THREE.BoxGeometry(0.44, 0.055, 0.36), color: '#f5ebe0', py: -0.07 },
+            { geo: new THREE.BoxGeometry(0.42, 0.055, 0.34), color: '#e6ccb2', py: 0, ry: 0.12 },
+            { geo: new THREE.BoxGeometry(0.4, 0.055, 0.33), color: '#fefae0', py: 0.07, ry: -0.08 },
+          ]),
+          // 1: Medium cube shipping carton + tape
+          buildColoredMergedGeo([
+            { geo: new THREE.BoxGeometry(0.36, 0.28, 0.34), color: '#ffffff' },
+            { geo: new THREE.BoxGeometry(0.37, 0.02, 0.08), color: accentHex, py: 0.145 },
+          ]),
+          // 2: Wide pizza-style flat box
+          buildColoredMergedGeo([
+            { geo: new THREE.BoxGeometry(0.48, 0.09, 0.44), color: '#faedcd' },
+            { geo: new THREE.BoxGeometry(0.49, 0.03, 0.12), color: accentHex, py: 0.04, pz: 0.12 },
+          ]),
+          // 3: Crumpled wedge / open-flap carton
+          buildColoredMergedGeo([
+            { geo: new THREE.BoxGeometry(0.34, 0.2, 0.3), color: '#e6ccb2', py: -0.03, rz: 0.12 },
+            { geo: new THREE.BoxGeometry(0.34, 0.03, 0.16), color: '#f5ebe0', py: 0.11, pz: 0.12, rx: -0.52 },
+            { geo: new THREE.BoxGeometry(0.34, 0.03, 0.16), color: accentHex, py: 0.1, pz: -0.13, rx: 0.48 },
+          ]),
         ],
-        glints: false,
       };
     }
 
     case 'organic_veg': {
-      // Centered around (0,0,0), max radius ~0.272m < 0.32m physics sphere
-      const clumpGeo = new THREE.DodecahedronGeometry(0.24, 0);
-      const clumpMat = new THREE.MeshStandardMaterial({
-        color: colorHex,
+      const material = new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        vertexColors: true,
         roughness: 0.78,
       });
-      const leafGeo = new THREE.ConeGeometry(0.11, 0.22, 6);
-      const leafMat = new THREE.MeshStandardMaterial({
-        color: accentHex,
-        roughness: 0.65,
-      });
       return {
-        parts: [
-          {
-            geometry: clumpGeo,
-            material: clumpMat,
-            localMatrix: makeLocalMatrix(0, -0.02, 0, 0.15, 0, 0.1, 1.05, 0.85, 0.98),
-          },
-          {
-            geometry: leafGeo,
-            material: leafMat,
-            localMatrix: makeLocalMatrix(0.08, 0.11, 0.03, 0.3, 0.5, -0.5),
-          },
+        material,
+        geometries: [
+          // 0: Leafy veg lump
+          buildColoredMergedGeo([
+            {
+              geo: new THREE.DodecahedronGeometry(0.22, 0),
+              color: colorHex,
+              py: -0.02,
+              sx: 1.1,
+              sy: 0.85,
+              sz: 1.0,
+            },
+            {
+              geo: new THREE.ConeGeometry(0.11, 0.24, 6),
+              color: accentHex,
+              px: 0.09,
+              py: 0.11,
+              rx: 0.3,
+              rz: -0.5,
+            },
+          ]),
+          // 1: Tied wet kitchen bag
+          buildColoredMergedGeo([
+            {
+              geo: new THREE.DodecahedronGeometry(0.21, 0),
+              color: '#3f7d4d',
+              py: -0.05,
+              sx: 1.05,
+              sy: 0.92,
+              sz: 1.05,
+            },
+            { geo: new THREE.CylinderGeometry(0.06, 0.11, 0.12, 6), color: accentHex, py: 0.14 },
+            { geo: new THREE.DodecahedronGeometry(0.08, 0), color: '#a3e635', py: 0.21 },
+          ]),
+          // 2: Split melon / rind halves
+          buildColoredMergedGeo([
+            {
+              geo: new THREE.CylinderGeometry(0.18, 0.14, 0.14, 8),
+              color: colorHex,
+              px: -0.07,
+              py: -0.03,
+              rz: 0.45,
+            },
+            {
+              geo: new THREE.CylinderGeometry(0.15, 0.12, 0.05, 8),
+              color: '#fb7185',
+              px: -0.05,
+              py: 0.03,
+              rz: 0.45,
+            },
+            {
+              geo: new THREE.CylinderGeometry(0.16, 0.12, 0.12, 8),
+              color: accentHex,
+              px: 0.1,
+              py: -0.04,
+              rz: -0.5,
+            },
+          ]),
+          // 3: Stacked compost clump
+          buildColoredMergedGeo([
+            { geo: new THREE.DodecahedronGeometry(0.16, 0), color: colorHex, px: -0.1, py: -0.04 },
+            { geo: new THREE.DodecahedronGeometry(0.15, 0), color: '#65a30d', px: 0.1, py: -0.03, pz: 0.05 },
+            { geo: new THREE.DodecahedronGeometry(0.14, 0), color: accentHex, px: 0.01, py: 0.1, pz: -0.04 },
+          ]),
         ],
-        glints: false,
       };
     }
 
     case 'organic_bone': {
-      // Centered around (0,0,0), max radius ~0.265m < 0.29m physics sphere
-      const shaftGeo = new THREE.CylinderGeometry(0.055, 0.06, 0.38, 7);
-      const boneMat = new THREE.MeshStandardMaterial({
-        color: colorHex,
+      const material = new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        vertexColors: true,
         roughness: 0.62,
       });
-      const knobGeo = new THREE.DodecahedronGeometry(0.095, 0);
-      const knobMat = new THREE.MeshStandardMaterial({
-        color: accentHex,
-        roughness: 0.68,
-      });
       return {
-        parts: [
-          {
-            geometry: shaftGeo,
-            material: boneMat,
-            localMatrix: makeLocalMatrix(0, 0, 0, 0, 0, Math.PI / 2),
-          },
-          {
-            geometry: knobGeo,
-            material: knobMat,
-            localMatrix: makeLocalMatrix(0.17, 0, 0, 0, 0, 0),
-          },
+        material,
+        geometries: [
+          // 0: Classic marrow bone
+          buildColoredMergedGeo([
+            { geo: new THREE.CylinderGeometry(0.052, 0.056, 0.36, 7), color: colorHex, rz: Math.PI / 2 },
+            { geo: new THREE.DodecahedronGeometry(0.09, 0), color: accentHex, px: 0.17 },
+            { geo: new THREE.DodecahedronGeometry(0.085, 0), color: accentHex, px: -0.17 },
+          ]),
+          // 1: Rib rack scrap
+          buildColoredMergedGeo([
+            { geo: new THREE.BoxGeometry(0.32, 0.07, 0.08), color: accentHex, pz: -0.08 },
+            { geo: new THREE.BoxGeometry(0.05, 0.06, 0.24), color: colorHex, px: -0.1, pz: 0.04, rx: 0.18 },
+            { geo: new THREE.BoxGeometry(0.05, 0.06, 0.24), color: colorHex, px: 0, pz: 0.05, rx: 0.15 },
+            { geo: new THREE.BoxGeometry(0.05, 0.06, 0.24), color: colorHex, px: 0.1, pz: 0.04, rx: 0.18 },
+          ]),
+          // 2: Fishbone spine cluster
+          buildColoredMergedGeo([
+            { geo: new THREE.CylinderGeometry(0.032, 0.025, 0.42, 6), color: colorHex, rz: Math.PI / 2 },
+            { geo: new THREE.BoxGeometry(0.025, 0.03, 0.22), color: accentHex, px: -0.1 },
+            { geo: new THREE.BoxGeometry(0.025, 0.03, 0.26), color: accentHex, px: 0 },
+            { geo: new THREE.BoxGeometry(0.025, 0.03, 0.18), color: accentHex, px: 0.1 },
+          ]),
+          // 3: Crossed broken bones
+          buildColoredMergedGeo([
+            { geo: new THREE.CylinderGeometry(0.048, 0.052, 0.36, 6), color: colorHex, rz: Math.PI / 2, ry: 0.55 },
+            { geo: new THREE.CylinderGeometry(0.048, 0.052, 0.34, 6), color: accentHex, rz: Math.PI / 2, ry: -0.6, py: 0.06 },
+            { geo: new THREE.DodecahedronGeometry(0.08, 0), color: colorHex, px: 0.14, pz: 0.08 },
+          ]),
         ],
-        glints: false,
       };
     }
 
     case 'plastic_sachet': {
-      // Centered around (0,0,0), max radius ~0.182m < 0.24m physics sphere
-      const pillowGeo = new THREE.BoxGeometry(0.28, 0.08, 0.22);
-      const pillowMat = new THREE.MeshStandardMaterial({
-        color: colorHex,
-        roughness: 0.25,
-        metalness: 0.35,
-      });
-      const stripeGeo = new THREE.BoxGeometry(0.29, 0.086, 0.065);
-      const stripeMat = new THREE.MeshStandardMaterial({
-        color: accentHex,
-        roughness: 0.25,
-        metalness: 0.45,
+      const material = new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        vertexColors: true,
+        roughness: 0.24,
+        metalness: 0.38,
       });
       return {
-        parts: [
-          {
-            geometry: pillowGeo,
-            material: pillowMat,
-            localMatrix: makeLocalMatrix(0, 0, 0),
-          },
-          {
-            geometry: stripeGeo,
-            material: stripeMat,
-            localMatrix: makeLocalMatrix(0, 0, 0),
-          },
+        material,
+        geometries: [
+          // 0: Single foil pillow sachet
+          buildColoredMergedGeo([
+            { geo: new THREE.BoxGeometry(0.28, 0.075, 0.22), color: colorHex },
+            { geo: new THREE.BoxGeometry(0.29, 0.082, 0.065), color: accentHex },
+          ]),
+          // 1: Bent / crumpled foil packet
+          buildColoredMergedGeo([
+            { geo: new THREE.BoxGeometry(0.18, 0.06, 0.22), color: colorHex, px: -0.07, rz: 0.35 },
+            { geo: new THREE.BoxGeometry(0.18, 0.06, 0.22), color: accentHex, px: 0.07, rz: -0.38 },
+          ]),
+          // 2: 3-sachet strip (rentengan)
+          buildColoredMergedGeo([
+            { geo: new THREE.BoxGeometry(0.12, 0.05, 0.16), color: colorHex, px: -0.14 },
+            { geo: new THREE.BoxGeometry(0.12, 0.05, 0.16), color: accentHex, px: 0 },
+            { geo: new THREE.BoxGeometry(0.12, 0.05, 0.16), color: colorHex, px: 0.14 },
+          ]),
+          // 3: Puffed snack bag
+          buildColoredMergedGeo([
+            { geo: new THREE.DodecahedronGeometry(0.14, 0), color: colorHex, sx: 1.2, sy: 0.65, sz: 0.95 },
+            { geo: new THREE.BoxGeometry(0.22, 0.025, 0.05), color: accentHex, pz: 0.14 },
+            { geo: new THREE.BoxGeometry(0.22, 0.025, 0.05), color: accentHex, pz: -0.14 },
+          ]),
         ],
-        glints: true,
       };
     }
 
     case 'textile_clothes': {
-      // Centered around (0,0,0), max radius ~0.277m < 0.33m physics sphere
-      const foldGeo = new THREE.BoxGeometry(0.4, 0.16, 0.34);
-      const foldMat = new THREE.MeshStandardMaterial({
-        color: colorHex,
+      const material = new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        vertexColors: true,
         roughness: 0.92,
       });
-      const collarGeo = new THREE.BoxGeometry(0.22, 0.07, 0.16);
-      const collarMat = new THREE.MeshStandardMaterial({
-        color: accentHex,
-        roughness: 0.88,
-      });
       return {
-        parts: [
-          {
-            geometry: foldGeo,
-            material: foldMat,
-            localMatrix: makeLocalMatrix(0, -0.01, 0),
-          },
-          {
-            geometry: collarGeo,
-            material: collarMat,
-            localMatrix: makeLocalMatrix(0.02, 0.085, -0.03, 0, 0.15, 0),
-          },
+        material,
+        geometries: [
+          // 0: Folded shirt bundle + collar
+          buildColoredMergedGeo([
+            { geo: new THREE.BoxGeometry(0.4, 0.15, 0.34), color: colorHex, py: -0.01 },
+            { geo: new THREE.BoxGeometry(0.22, 0.07, 0.16), color: accentHex, px: 0.02, py: 0.085, pz: -0.03, ry: 0.15 },
+          ]),
+          // 1: Rolled towel / rag cylinder
+          buildColoredMergedGeo([
+            { geo: new THREE.CylinderGeometry(0.12, 0.12, 0.42, 9), color: colorHex, rz: Math.PI / 2 },
+            { geo: new THREE.CylinderGeometry(0.128, 0.128, 0.08, 9), color: accentHex, rz: Math.PI / 2 },
+          ]),
+          // 2: Crumpled fabric heap
+          buildColoredMergedGeo([
+            { geo: new THREE.DodecahedronGeometry(0.2, 0), color: colorHex, px: -0.07, py: -0.02, sx: 1.15, sy: 0.65, sz: 1.0 },
+            { geo: new THREE.DodecahedronGeometry(0.17, 0), color: accentHex, px: 0.1, py: 0.03, pz: 0.05, sx: 1.0, sy: 0.7, sz: 1.1 },
+          ]),
+          // 3: Stacked 3-layer cloth pile
+          buildColoredMergedGeo([
+            { geo: new THREE.BoxGeometry(0.38, 0.07, 0.34), color: colorHex, py: -0.08 },
+            { geo: new THREE.BoxGeometry(0.36, 0.07, 0.32), color: accentHex, py: 0, ry: 0.25 },
+            { geo: new THREE.BoxGeometry(0.32, 0.07, 0.28), color: '#f8fafc', py: 0.08, ry: -0.18 },
+          ]),
         ],
-        glints: false,
       };
     }
 
     case 'metal_aluminum': {
-      // Centered around (0,0,0), max radius ~0.182m < 0.24m physics sphere
-      const canGeo = new THREE.CylinderGeometry(0.095, 0.095, 0.26, 10);
-      const canMat = new THREE.MeshStandardMaterial({
-        color: colorHex,
-        roughness: 0.26,
-        metalness: 0.78,
-      });
-      const rimGeo = new THREE.CylinderGeometry(0.09, 0.096, 0.04, 10);
-      const rimMat = new THREE.MeshStandardMaterial({
-        color: accentHex,
-        roughness: 0.2,
-        metalness: 0.9,
+      const material = new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        vertexColors: true,
+        roughness: 0.24,
+        metalness: 0.82,
       });
       return {
-        parts: [
-          {
-            geometry: canGeo,
-            material: canMat,
-            localMatrix: makeLocalMatrix(0, 0, 0),
-          },
-          {
-            geometry: rimGeo,
-            material: rimMat,
-            localMatrix: makeLocalMatrix(0, 0.135, 0),
-          },
+        material,
+        geometries: [
+          // 0: Upright soda can + bright rims
+          buildColoredMergedGeo([
+            { geo: new THREE.CylinderGeometry(0.092, 0.092, 0.26, 9), color: colorHex },
+            { geo: new THREE.CylinderGeometry(0.086, 0.094, 0.036, 9), color: accentHex, py: 0.135 },
+            { geo: new THREE.CylinderGeometry(0.094, 0.086, 0.03, 9), color: accentHex, py: -0.132 },
+          ]),
+          // 1: Crushed flat puck can
+          buildColoredMergedGeo([
+            { geo: new THREE.CylinderGeometry(0.13, 0.135, 0.08, 9), color: colorHex },
+            { geo: new THREE.CylinderGeometry(0.125, 0.125, 0.025, 9), color: accentHex, py: 0.045, rz: 0.12 },
+          ]),
+          // 2: Foil food tray
+          buildColoredMergedGeo([
+            { geo: new THREE.BoxGeometry(0.3, 0.07, 0.22), color: accentHex, py: -0.01 },
+            { geo: new THREE.BoxGeometry(0.33, 0.022, 0.25), color: colorHex, py: 0.035 },
+          ]),
+          // 3: Twin dented cans
+          buildColoredMergedGeo([
+            { geo: new THREE.CylinderGeometry(0.075, 0.078, 0.24, 8), color: colorHex, px: -0.08, rz: 0.15 },
+            { geo: new THREE.CylinderGeometry(0.075, 0.078, 0.24, 8), color: accentHex, px: 0.08, rx: 0.2, rz: -0.2 },
+          ]),
         ],
-        glints: true,
       };
     }
 
     case 'metal_iron': {
-      // Centered around (0,0,0), max radius ~0.28m < 0.35m physics sphere
-      const plateGeo = new THREE.BoxGeometry(0.46, 0.11, 0.2);
-      const plateMat = new THREE.MeshStandardMaterial({
-        color: colorHex,
-        roughness: 0.75,
-        metalness: 0.6,
-      });
-      const rebarGeo = new THREE.CylinderGeometry(0.035, 0.04, 0.44, 6);
-      const rebarMat = new THREE.MeshStandardMaterial({
-        color: accentHex,
-        roughness: 0.45,
-        metalness: 0.82,
+      const material = new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        vertexColors: true,
+        roughness: 0.65,
+        metalness: 0.72,
       });
       return {
-        parts: [
-          {
-            geometry: plateGeo,
-            material: plateMat,
-            localMatrix: makeLocalMatrix(0, 0, 0),
-          },
-          {
-            geometry: rebarGeo,
-            material: rebarMat,
-            localMatrix: makeLocalMatrix(0, 0.02, 0, 0.25, 0.35, Math.PI / 2 - 0.35),
-          },
+        material,
+        geometries: [
+          // 0: Rusty plate + crossed rebar
+          buildColoredMergedGeo([
+            { geo: new THREE.BoxGeometry(0.44, 0.1, 0.2), color: colorHex },
+            {
+              geo: new THREE.CylinderGeometry(0.034, 0.038, 0.44, 6),
+              color: accentHex,
+              py: 0.02,
+              rx: 0.25,
+              ry: 0.35,
+              rz: Math.PI / 2 - 0.35,
+            },
+          ]),
+          // 1: Bent L-bracket angle iron
+          buildColoredMergedGeo([
+            { geo: new THREE.BoxGeometry(0.42, 0.07, 0.18), color: colorHex, py: -0.07 },
+            { geo: new THREE.BoxGeometry(0.42, 0.22, 0.06), color: accentHex, py: 0.04, pz: -0.07 },
+          ]),
+          // 2: Scrap gear / heavy pipe flange
+          buildColoredMergedGeo([
+            { geo: new THREE.CylinderGeometry(0.19, 0.19, 0.09, 10), color: colorHex },
+            { geo: new THREE.CylinderGeometry(0.085, 0.085, 0.16, 8), color: accentHex },
+            { geo: new THREE.BoxGeometry(0.42, 0.06, 0.07), color: accentHex },
+          ]),
+          // 3: Bundled 3 rebar rods
+          buildColoredMergedGeo([
+            { geo: new THREE.CylinderGeometry(0.036, 0.036, 0.46, 6), color: colorHex, pz: -0.06, rz: Math.PI / 2 },
+            { geo: new THREE.CylinderGeometry(0.036, 0.036, 0.46, 6), color: accentHex, pz: 0.06, rz: Math.PI / 2 },
+            { geo: new THREE.CylinderGeometry(0.036, 0.036, 0.46, 6), color: colorHex, py: 0.06, rz: Math.PI / 2 },
+            { geo: new THREE.BoxGeometry(0.06, 0.14, 0.18), color: '#f59e0b' },
+          ]),
         ],
-        glints: false,
       };
     }
 
     case 'glass_shards':
     default: {
-      // Centered around (0,0,0), max radius ~0.252m < 0.30m physics sphere
-      const shardGeo = new THREE.ConeGeometry(0.14, 0.34, 4);
-      const shardMat = new THREE.MeshStandardMaterial({
-        color: colorHex,
+      const material = new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        vertexColors: true,
         roughness: 0.1,
-        metalness: 0.2,
+        metalness: 0.24,
         transparent: true,
         opacity: 0.86,
         emissive: '#0891b2',
         emissiveIntensity: 0.22,
       });
-      const shard2Geo = new THREE.OctahedronGeometry(0.13, 0);
-      const shard2Mat = new THREE.MeshStandardMaterial({
-        color: accentHex,
-        roughness: 0.08,
-        metalness: 0.35,
-        emissive: '#67e8f9',
-        emissiveIntensity: 0.25,
-      });
       return {
-        parts: [
-          {
-            geometry: shardGeo,
-            material: shardMat,
-            localMatrix: makeLocalMatrix(0.02, 0, 0, 0.28, 0.2, -0.45),
-          },
-          {
-            geometry: shard2Geo,
-            material: shard2Mat,
-            localMatrix: makeLocalMatrix(-0.08, -0.02, 0.06, 0.4, 0.6, 0.2, 1.15, 0.55, 0.85),
-          },
+        material,
+        geometries: [
+          // 0: Jagged spire shard + crystal chip
+          buildColoredMergedGeo([
+            { geo: new THREE.ConeGeometry(0.13, 0.34, 4), color: colorHex, px: 0.02, rx: 0.28, ry: 0.2, rz: -0.45 },
+            {
+              geo: new THREE.OctahedronGeometry(0.125, 0),
+              color: accentHex,
+              px: -0.08,
+              py: -0.02,
+              pz: 0.06,
+              rx: 0.4,
+              ry: 0.6,
+              rz: 0.2,
+              sx: 1.15,
+              sy: 0.55,
+              sz: 0.85,
+            },
+          ]),
+          // 1: Broken bottle neck
+          buildColoredMergedGeo([
+            { geo: new THREE.CylinderGeometry(0.05, 0.055, 0.18, 7), color: colorHex, py: 0.09 },
+            { geo: new THREE.ConeGeometry(0.14, 0.16, 5), color: accentHex, py: -0.04 },
+          ]),
+          // 2: Shattered flat pane cluster
+          buildColoredMergedGeo([
+            { geo: new THREE.ConeGeometry(0.16, 0.04, 3), color: colorHex, px: -0.06, ry: 0.3 },
+            { geo: new THREE.ConeGeometry(0.15, 0.04, 3), color: accentHex, px: 0.08, py: 0.04, ry: 1.8, rz: 0.2 },
+            { geo: new THREE.ConeGeometry(0.13, 0.04, 3), color: '#cffafe', pz: -0.09, py: 0.02, ry: 2.9, rx: -0.25 },
+          ]),
+          // 3: Thick glass chunk + side splinter
+          buildColoredMergedGeo([
+            { geo: new THREE.OctahedronGeometry(0.16, 0), color: colorHex, sx: 1.1, sy: 0.78, sz: 0.95 },
+            { geo: new THREE.ConeGeometry(0.075, 0.28, 4), color: accentHex, px: 0.12, py: 0.04, rz: -0.85 },
+          ]),
         ],
-        glints: true,
       };
     }
   }
@@ -359,19 +564,21 @@ function buildPartsForWaste(
 
 /**
  * Dynamic, uncapped GPU InstancedMesh renderer for PhysicalPileStore.
- * Starts at 2,048 instances per waste type (20,480 total) and doubles automatically
- * with zero hard cap, using dirtyTypeMask for 0ms CPU / 0-byte GPU idle frames.
+ * Renders 10 waste types × 4 distinct procedural silhouettes = 40 InstancedMeshes total,
+ * scaled smoothly by Math.pow(sizeMult, 0.52) with dirty-only GPU upload and zero per-frame allocations.
  */
 export class TrashInstanceManager {
   public readonly group = new THREE.Group();
-  private readonly poolsByIndex: TrashPool[] = [];
+  /** Flat array of pools indexed by `typeIdx * VARIANTS_PER_TYPE + variantIdx`. */
+  private readonly pools: VariantPool[] = [];
+  private readonly typeCount: number;
   private readonly raycastTargets: THREE.InstancedMesh[] = [];
-  private readonly meshToPool = new Map<THREE.InstancedMesh, TrashPool>();
+  private readonly meshToPool = new Map<THREE.InstancedMesh, VariantPool>();
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
 
-  // Preallocated scratch counters per waste type (zero per-frame heap allocations)
-  private readonly dirtyTypeCounts: Int32Array;
+  // Preallocated scratch counters per (typeIdx * 4 + variantIdx) — zero per-frame heap allocations
+  private readonly dirtyVariantCounts: Int32Array;
 
   // Selection highlight beacon for the currently selected [F] scroll list item
   private readonly highlightGroup = new THREE.Group();
@@ -381,7 +588,8 @@ export class TrashInstanceManager {
 
   constructor(textures: ProceduralTextureSet) {
     this.group.name = 'TrashInstanceManager';
-    this.dirtyTypeCounts = new Int32Array(Math.max(16, PHASE1_ACTIVE_WASTE.length));
+    this.typeCount = PHASE1_ACTIVE_WASTE.length;
+    this.dirtyVariantCounts = new Int32Array(this.typeCount * VARIANTS_PER_TYPE);
 
     // Crisp glowing ground ring + bobbing pointer arrow for [F] target selection
     const hlRingGeo = new THREE.RingGeometry(0.42, 0.58, 24);
@@ -400,7 +608,7 @@ export class TrashInstanceManager {
     this.highlightGroup.add(this.highlightRing);
 
     const hlArrowGeo = new THREE.ConeGeometry(0.22, 0.42, 4);
-    hlArrowGeo.rotateX(Math.PI); // Point downward toward the trash item
+    hlArrowGeo.rotateX(Math.PI);
     const hlArrowMat = new THREE.MeshStandardMaterial({
       color: '#facc15',
       emissive: '#f59e0b',
@@ -416,107 +624,90 @@ export class TrashInstanceManager {
     this.highlightGroup.visible = false;
     this.group.add(this.highlightGroup);
 
-    for (let typeIdx = 0; typeIdx < PHASE1_ACTIVE_WASTE.length; typeIdx++) {
+    // Build 10 × 4 = 40 InstancedMeshes (1 draw call per active variant)
+    for (let typeIdx = 0; typeIdx < this.typeCount; typeIdx++) {
       const waste = PHASE1_ACTIVE_WASTE[typeIdx];
-      const built = buildPartsForWaste(waste.id, waste.colorHex, waste.accentHex, textures);
-      const pool: TrashPool = {
-        itemId: waste.id,
-        typeIdx,
-        parts: [],
-        instanceUids: new Array<string>(INITIAL_CAPACITY_PER_TYPE).fill(''),
-        capacity: INITIAL_CAPACITY_PER_TYPE,
-        activeCount: 0,
-        glints: built.glints,
-      };
+      const built = buildVariantsForWaste(waste.id, waste.colorHex, waste.accentHex, textures);
+      this.materials.push(built.material);
 
-      for (let p = 0; p < built.parts.length; p++) {
-        const spec = built.parts[p];
-        this.geometries.push(spec.geometry);
-        this.materials.push(spec.material);
+      for (let v = 0; v < VARIANTS_PER_TYPE; v++) {
+        const geo = built.geometries[v];
+        this.geometries.push(geo);
 
-        const inst = this.createInstancedPartMesh(
+        const inst = this.createInstancedVariantMesh(
           waste.id,
-          p,
-          spec.geometry,
-          spec.material,
-          INITIAL_CAPACITY_PER_TYPE,
+          v,
+          geo,
+          built.material,
+          INITIAL_CAPACITY_PER_VARIANT,
         );
         this.group.add(inst);
-        pool.parts.push({
+
+        const pool: VariantPool = {
+          itemId: waste.id,
+          typeIdx,
+          variantIdx: v,
           mesh: inst,
-          geometry: spec.geometry,
-          material: spec.material,
-          localMatrix: spec.localMatrix,
-          partIndex: p,
-        });
+          geometry: geo,
+          material: built.material,
+          instanceUids: new Array<string>(INITIAL_CAPACITY_PER_VARIANT).fill(''),
+          capacity: INITIAL_CAPACITY_PER_VARIANT,
+          activeCount: 0,
+        };
 
-        // Only primary part needs raycasting for snappy picking
-        if (p === 0) {
-          this.raycastTargets.push(inst);
-          this.meshToPool.set(inst, pool);
-        }
+        this.pools.push(pool);
+        this.raycastTargets.push(inst);
+        this.meshToPool.set(inst, pool);
       }
-
-      this.poolsByIndex.push(pool);
     }
   }
 
-  private createInstancedPartMesh(
+  private createInstancedVariantMesh(
     itemId: string,
-    partIndex: number,
+    variantIdx: number,
     geometry: THREE.BufferGeometry,
     material: THREE.Material,
     capacity: number,
   ): THREE.InstancedMesh {
     const inst = new THREE.InstancedMesh(geometry, material, capacity);
     inst.count = 0;
-    inst.castShadow = partIndex === 0; // Primary silhouette casts shadow; accent skips shadow pass
+    inst.castShadow = true;
     inst.receiveShadow = true;
-    inst.frustumCulled = false; // Dynamic world-spanning pile
-    inst.name = `trash_${itemId}_p${partIndex}`;
+    inst.frustumCulled = false;
+    inst.name = `trash_${itemId}_v${variantIdx}`;
     return inst;
   }
 
   /**
-   * Dynamically doubles a waste type's InstancedMesh capacity whenever live count exceeds it.
+   * Dynamically doubles a variant's InstancedMesh capacity whenever live count exceeds it.
    * Cleanly disposes the replaced InstancedMesh instanceMatrix buffer to prevent GPU leaks.
    */
-  private growPool(pool: TrashPool, needed: number): void {
+  private growPool(pool: VariantPool, needed: number): void {
     let nextCap = pool.capacity * 2;
     while (nextCap < needed) {
       nextCap *= 2;
     }
 
-    for (let p = 0; p < pool.parts.length; p++) {
-      const part = pool.parts[p];
-      const oldMesh = part.mesh;
-
-      this.group.remove(oldMesh);
-      if (part.partIndex === 0) {
-        this.meshToPool.delete(oldMesh);
-        const targetIdx = this.raycastTargets.indexOf(oldMesh);
-        if (targetIdx !== -1) {
-          this.raycastTargets.splice(targetIdx, 1);
-        }
-      }
-      // Frees the old instanceMatrix GPU buffer without disposing shared geometry/material
-      oldMesh.dispose();
-
-      const nextMesh = this.createInstancedPartMesh(
-        pool.itemId,
-        part.partIndex,
-        part.geometry,
-        part.material,
-        nextCap,
-      );
-      this.group.add(nextMesh);
-      part.mesh = nextMesh;
-
-      if (part.partIndex === 0) {
-        this.raycastTargets.push(nextMesh);
-        this.meshToPool.set(nextMesh, pool);
-      }
+    const oldMesh = pool.mesh;
+    this.group.remove(oldMesh);
+    this.meshToPool.delete(oldMesh);
+    const targetIdx = this.raycastTargets.indexOf(oldMesh);
+    if (targetIdx !== -1) {
+      this.raycastTargets.splice(targetIdx, 1);
     }
+    oldMesh.dispose();
+
+    const nextMesh = this.createInstancedVariantMesh(
+      pool.itemId,
+      pool.variantIdx,
+      pool.geometry,
+      pool.material,
+      nextCap,
+    );
+    this.group.add(nextMesh);
+    pool.mesh = nextMesh;
+    this.raycastTargets.push(nextMesh);
+    this.meshToPool.set(nextMesh, pool);
 
     const oldLen = pool.instanceUids.length;
     pool.instanceUids.length = nextCap;
@@ -537,90 +728,83 @@ export class TrashInstanceManager {
   /**
    * Synchronizes GPU InstancedMesh buffers directly from PhysicalPileStore's Structure-of-Arrays.
    * - If `pile.dirtyTypeMask === 0`, skips ALL matrix rebuilds & GPU uploads (0ms CPU, 0 bytes GPU!).
-   * - For dirty types only, dynamically grows buffers if needed and uploads updated matrices.
+   * - Uses variantIdx (0..3) and Math.pow(sizeMult, 0.52) with safe fallback if sim fields are pending.
    * - Zero per-frame heap allocations during steady-state updates!
    */
   public syncFromPileStore(pile: PhysicalPileStore, timeSec: number): void {
     const dirtyMask = pile.dirtyTypeMask;
-    const poolCount = this.poolsByIndex.length;
+    const typeCount = this.typeCount;
 
     if (dirtyMask !== 0) {
       const totalSlots = pile.count;
       const aliveArr = pile.alive;
       const typeArr = pile.typeIdx;
-      const pile3d = pile as PhysicalPileStore & {
-        rotX?: Float32Array;
-        rotZ?: Float32Array;
-      };
+      const variantArr = pile.variantIdx;
+      const sizeMultArr = pile.sizeMult;
       const xArr = pile.x;
       const yArr = pile.y;
       const zArr = pile.z;
-      const rotXArr = pile3d.rotX;
+      const rotXArr = pile.rotX;
       const rotYArr = pile.rotY;
-      const rotZArr = pile3d.rotZ;
-      const scaleArr = pile.scale;
+      const rotZArr = pile.rotZ;
       const uidList = pile.uidList;
 
-      // Pass 1: Count alive instances per dirty type to grow any overflowing InstancedMesh once
-      this.dirtyTypeCounts.fill(0);
+      // Pass 1: Count alive instances per dirty (type, variant) to grow any overflowing pool once
+      this.dirtyVariantCounts.fill(0);
       for (let i = 0; i < totalSlots; i++) {
         if (aliveArr[i] === 0) continue;
         const t = typeArr[i];
-        if (t < poolCount && (dirtyMask & (1 << t)) !== 0) {
-          this.dirtyTypeCounts[t]++;
+        if (t < typeCount && (dirtyMask & (1 << t)) !== 0) {
+          const v = variantArr ? variantArr[i] & 3 : i & 3;
+          this.dirtyVariantCounts[t * VARIANTS_PER_TYPE + v]++;
         }
       }
 
-      for (let t = 0; t < poolCount; t++) {
+      for (let t = 0; t < typeCount; t++) {
         if ((dirtyMask & (1 << t)) === 0) continue;
-        const pool = this.poolsByIndex[t];
-        const needed = this.dirtyTypeCounts[t];
-        if (needed > pool.capacity) {
-          this.growPool(pool, needed);
+        const base = t * VARIANTS_PER_TYPE;
+        for (let v = 0; v < VARIANTS_PER_TYPE; v++) {
+          const poolIdx = base + v;
+          const pool = this.pools[poolIdx];
+          const needed = this.dirtyVariantCounts[poolIdx];
+          if (needed > pool.capacity) {
+            this.growPool(pool, needed);
+          }
+          pool.activeCount = 0;
         }
-        pool.activeCount = 0;
       }
 
       // Pass 2: Write transforms for dirty waste types directly into GPU matrix buffers
       for (let i = 0; i < totalSlots; i++) {
         if (aliveArr[i] === 0) continue;
         const t = typeArr[i];
-        if (t >= poolCount || (dirtyMask & (1 << t)) === 0) continue;
+        if (t >= typeCount || (dirtyMask & (1 << t)) === 0) continue;
 
-        const pool = this.poolsByIndex[t];
+        const v = variantArr ? variantArr[i] & 3 : i & 3;
+        const pool = this.pools[t * VARIANTS_PER_TYPE + v];
         const idx = pool.activeCount;
         pool.activeCount = idx + 1;
         pool.instanceUids[idx] = uidList[i] ?? '';
 
-        const px = xArr[i];
-        const py = yArr[i];
-        const pz = zArr[i];
-        const s = scaleArr[i] || 1;
+        const sizeMult = sizeMultArr ? sizeMultArr[i] || 1 : 1;
+        const s = Math.pow(sizeMult, 0.52);
 
-        _pos.set(px, py, pz);
+        _pos.set(xArr[i], yArr[i], zArr[i]);
         _euler.set(rotXArr ? rotXArr[i] : 0, rotYArr[i], rotZArr ? rotZArr[i] : 0);
         _quat.setFromEuler(_euler);
         _scale.set(s, s, s);
-        _baseMat.compose(_pos, _quat, _scale);
-
-        const parts = pool.parts;
-        for (let p = 0; p < parts.length; p++) {
-          const part = parts[p];
-          _localMat.copy(part.localMatrix);
-          _finalMat.multiplyMatrices(_baseMat, _localMat);
-          part.mesh.setMatrixAt(idx, _finalMat);
-        }
+        _mat.compose(_pos, _quat, _scale);
+        pool.mesh.setMatrixAt(idx, _mat);
       }
 
       // Commit counts & dirty flags only for types that changed
-      for (let t = 0; t < poolCount; t++) {
+      for (let t = 0; t < typeCount; t++) {
         if ((dirtyMask & (1 << t)) === 0) continue;
-        const pool = this.poolsByIndex[t];
-        const parts = pool.parts;
-        for (let p = 0; p < parts.length; p++) {
-          const mesh = parts[p].mesh;
-          mesh.count = pool.activeCount;
-          mesh.instanceMatrix.needsUpdate = true;
+        const base = t * VARIANTS_PER_TYPE;
+        for (let v = 0; v < VARIANTS_PER_TYPE; v++) {
+          const pool = this.pools[base + v];
+          pool.mesh.count = pool.activeCount;
+          pool.mesh.instanceMatrix.needsUpdate = true;
         }
       }
 
@@ -646,7 +830,7 @@ export class TrashInstanceManager {
   }
 
   /**
-   * Raycasts against all active trash instances and returns the clicked node's uid (or null).
+   * Raycasts against all active trash variant instances and returns the clicked node's uid (or null).
    */
   public raycastTrash(raycaster: THREE.Raycaster): string | null {
     const hits = raycaster.intersectObjects(this.raycastTargets, false);
@@ -663,11 +847,8 @@ export class TrashInstanceManager {
   }
 
   public dispose(): void {
-    for (let t = 0; t < this.poolsByIndex.length; t++) {
-      const parts = this.poolsByIndex[t].parts;
-      for (let p = 0; p < parts.length; p++) {
-        parts[p].mesh.dispose();
-      }
+    for (let i = 0; i < this.pools.length; i++) {
+      this.pools[i].mesh.dispose();
     }
     for (const g of this.geometries) {
       g.dispose();

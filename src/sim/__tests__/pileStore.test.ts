@@ -20,16 +20,18 @@ describe('PhysicalPileStore', () => {
     const target = 17_200;
     const petWeight = WASTE_BY_ID.plastic_pet_clear.unitWeightKg;
 
+    let expectedWeightKg = 0;
     for (let i = 0; i < target; i++) {
       const px = -14 + (i % 200) * 0.11;
       const pz = -22 + Math.floor(i / 200) * 0.22;
-      pile.spawnObject('plastic_pet_clear', px, 0.4, pz, { asleep: true });
+      const idx = pile.spawnObject('plastic_pet_clear', px, 0.4, pz, { asleep: true });
+      expectedWeightKg += petWeight * pile.sizeMult[idx];
     }
 
     expect(pile.capacity).toBe(32768);
     expect(pile.count).toBe(target);
     expect(pile.aliveCount).toBe(target);
-    expect(pile.totalWeightKg).toBeCloseTo(target * petWeight, 1);
+    expect(pile.totalWeightKg).toBeCloseTo(expectedWeightKg, 1);
 
     // Spot-check preserved entries before and after growth boundary
     const firstUid = pile.uidList[0];
@@ -38,6 +40,10 @@ describe('PhysicalPileStore', () => {
     expect(pile.getIndexByUid(lastUid)).toBe(target - 1);
     expect(pile.alive[0]).toBe(1);
     expect(pile.alive[target - 1]).toBe(1);
+    expect(pile.sizeMult[0]).toBeGreaterThanOrEqual(1.0);
+    expect(pile.sizeMult[target - 1]).toBeGreaterThanOrEqual(1.0);
+    expect(pile.variantIdx[0]).toBeLessThan(4);
+    expect(pile.variantIdx[target - 1]).toBeLessThan(4);
   });
 
   it('populateInitialMountain spawns 4200 pre-settled real objects forming a ~6.5m mountain', () => {
@@ -47,8 +53,8 @@ describe('PhysicalPileStore', () => {
 
     expect(pile.aliveCount).toBe(4200);
     expect(pile.awakeIndices).toHaveLength(0);
-    expect(pile.totalWeightKg).toBeGreaterThan(7_000);
-    expect(pile.totalWeightKg).toBeLessThan(12_000);
+    expect(pile.totalWeightKg).toBeGreaterThan(12_000);
+    expect(pile.totalWeightKg).toBeLessThan(22_000);
 
     let maxY = 0;
     let frontPetCount = 0;
@@ -61,8 +67,8 @@ describe('PhysicalPileStore', () => {
     }
 
     expect(maxY).toBeGreaterThan(5.0);
-    expect(maxY).toBeLessThanOrEqual(7.0);
-    expect(frontPetCount).toBeGreaterThan(150);
+    expect(maxY).toBeLessThanOrEqual(22.0);
+    expect(frontPetCount).toBeGreaterThan(60);
 
     // Idle step does zero work and keeps dirtyTypeMask clean once cleared
     pile.clearDirtyMask();
@@ -123,10 +129,11 @@ describe('PhysicalPileStore', () => {
       uid: 'card_far',
     });
 
+    const ironWeightKg = WASTE_BY_ID.metal_iron.unitWeightKg * pile.sizeMult[baseIdx];
     const expectedBeforeKg =
-      WASTE_BY_ID.metal_iron.unitWeightKg +
-      WASTE_BY_ID.plastic_pet_clear.unitWeightKg +
-      WASTE_BY_ID.paper_cardboard.unitWeightKg;
+      ironWeightKg +
+      WASTE_BY_ID.plastic_pet_clear.unitWeightKg * pile.sizeMult[topIdx] +
+      WASTE_BY_ID.paper_cardboard.unitWeightKg * pile.sizeMult[farIdx];
 
     expect(pile.aliveCount).toBe(3);
     expect(pile.totalWeightKg).toBeCloseTo(expectedBeforeKg, 4);
@@ -136,13 +143,10 @@ describe('PhysicalPileStore', () => {
     const removed = pile.removeByUid('iron_base');
     expect(removed).not.toBeNull();
     expect(removed?.itemId).toBe('metal_iron');
-    expect(removed?.weightKg).toBeCloseTo(WASTE_BY_ID.metal_iron.unitWeightKg, 4);
+    expect(removed?.weightKg).toBeCloseTo(ironWeightKg, 4);
 
     expect(pile.aliveCount).toBe(2);
-    expect(pile.totalWeightKg).toBeCloseTo(
-      expectedBeforeKg - WASTE_BY_ID.metal_iron.unitWeightKg,
-      4,
-    );
+    expect(pile.totalWeightKg).toBeCloseTo(expectedBeforeKg - ironWeightKg, 4);
     expect(pile.dirtyTypeMask).not.toBe(0);
     expect(pile.getIndexByUid('iron_base')).toBe(-1);
 
@@ -266,9 +270,69 @@ describe('PhysicalPileStore', () => {
       expect(pile.y[i]).toBeGreaterThanOrEqual(pile.radius[i] - 1e-4);
     }
 
-    expect(pile.aliveCount).toBeGreaterThan(2000);
+    expect(pile.aliveCount).toBeGreaterThan(1200);
     expect(maxY).toBeGreaterThanOrEqual(2.0);
     expect(highCount).toBeGreaterThan(20);
+  });
+
+  it('guarantees ZERO floating particles and full variant (0..3) & sizeMult (1x..4x) diversity after populateInitialMountain(4200)', () => {
+    const rng = createSeededRng(2025);
+    const pile = new PhysicalPileStore({ rng });
+    pile.populateInitialMountain(4200, rng);
+
+    expect(pile.aliveCount).toBe(4200);
+
+    let floatingCount = 0;
+    const seenVariants = new Set<number>();
+    let minSizeMult = Infinity;
+    let maxSizeMult = 0;
+    let megaCount = 0;
+
+    for (let i = 0; i < pile.count; i++) {
+      if (pile.alive[i] === 0) continue;
+
+      seenVariants.add(pile.variantIdx[i]);
+      const sm = pile.sizeMult[i];
+      if (sm < minSizeMult) minSizeMult = sm;
+      if (sm > maxSizeMult) maxSizeMult = sm;
+      if (sm >= 3.0) megaCount++;
+
+      const ir = pile.radius[i];
+      const iy = pile.y[i];
+
+      // Touches ground floor
+      if (iy <= ir + 0.02) continue;
+
+      // Otherwise MUST have at least one alive neighbor below it within sumR + 0.05
+      const nearby = pile.queryNearbyIndices(pile.x[i], pile.z[i], ir + 0.72, 128);
+      let supported = false;
+      for (let k = 0; k < nearby.length; k++) {
+        const j = nearby[k];
+        if (j === i || pile.alive[j] === 0) continue;
+        if (pile.y[j] >= iy) continue;
+        const dx = pile.x[i] - pile.x[j];
+        const dy = iy - pile.y[j];
+        const dz = pile.z[i] - pile.z[j];
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        const sumR = ir + pile.radius[j];
+        if (dist <= sumR + 0.05) {
+          supported = true;
+          break;
+        }
+      }
+
+      if (!supported) {
+        floatingCount++;
+      }
+    }
+
+    expect(floatingCount).toBe(0);
+    expect([...seenVariants].sort((a, b) => a - b)).toEqual([0, 1, 2, 3]);
+    expect(minSizeMult).toBeGreaterThanOrEqual(1.0);
+    expect(minSizeMult).toBeLessThan(1.1);
+    expect(maxSizeMult).toBeGreaterThan(3.8);
+    expect(maxSizeMult).toBeLessThanOrEqual(4.0);
+    expect(megaCount).toBeGreaterThan(200);
   });
 
   it('dispatchAction PICK_TRASH supports itemId fallback for items picked from PhysicalPileStore', () => {

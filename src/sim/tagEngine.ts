@@ -105,6 +105,34 @@ export function getEffectiveMaxStamina(
   return Math.max(tuning.minEffectiveMaxStamina, state.player.maxStamina - fatigue - injury);
 }
 
+/**
+ * Computes current real seconds per 24 in-game hours.
+ * Smoothly accelerates from baseDayDurationSec (480s) toward minDayDurationSec (90s)
+ * as the player clears waste and upgrades bags, tools, and machines.
+ */
+export function computeCurrentDayDurationSec(
+  state: GameState,
+  tuning: WorldTuningConfig = DEFAULT_WORLD_TUNING,
+): number {
+  const baseDay = tuning.baseDayDurationSec ?? 480;
+  const minDay = tuning.minDayDurationSec ?? 90;
+  const scale = tuning.daySpeedProgressionScale ?? 0.0006;
+
+  let totalLevels = 0;
+  for (const lv of Object.values(state.bags)) {
+    totalLevels += lv ?? 0;
+  }
+  for (const lv of Object.values(state.tools)) {
+    totalLevels += lv ?? 0;
+  }
+  for (const machine of Object.values(state.machines)) {
+    totalLevels += machine?.level ?? 0;
+  }
+
+  const prog = Math.max(0, state.totalClearedKg) + totalLevels * 45;
+  return minDay + (baseDay - minDay) / (1 + prog * scale);
+}
+
 export function evaluatePickup(state: GameState, item: WasteItemDef): PickupEvaluation {
   if (state.player.exhaustedTimerSec > 0) {
     return {
@@ -375,9 +403,14 @@ export function evaluateLapakSell(
     const sellCount = sellCleanCount + sellUnwashedCount;
     if (sellCount <= 0) continue;
 
+    const surgeMult =
+      state.clock?.dailySurgeGroup && state.clock.dailySurgeGroup === item.group
+        ? (state.clock.dailySurgeMultiplier ?? 1)
+        : 1;
     const unitBaseRp = item.baseRawRpPerKg * item.unitWeightKg;
     const itemRp = Math.round(
-      sellCleanCount * unitBaseRp + sellUnwashedCount * unitBaseRp * DIRTY_SELL_MULTIPLIER,
+      (sellCleanCount * unitBaseRp + sellUnwashedCount * unitBaseRp * DIRTY_SELL_MULTIPLIER) *
+        surgeMult,
     );
     const itemKg = sellCount * item.unitWeightKg;
     const dirtyPenalty = sellUnwashedCount > 0;

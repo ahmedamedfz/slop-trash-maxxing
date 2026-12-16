@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { getBagCapacity, getBagUsedCount } from '../sim/tagEngine';
 import type { BagId, GameState } from '../sim/types';
 
@@ -56,6 +57,8 @@ export class PlayerCharacterMesh {
   private readonly vestMat: THREE.MeshStandardMaterial;
   private readonly shirtMat: THREE.MeshStandardMaterial;
   private readonly handMat: THREE.MeshStandardMaterial;
+  private readonly headlampLensMat: THREE.MeshStandardMaterial;
+  private readonly headlampLight: THREE.SpotLight;
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
 
@@ -91,15 +94,6 @@ export class PlayerCharacterMesh {
     const pantsMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.85 }),
     );
-    const skinMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#e0ac69', roughness: 0.72 }),
-    );
-    const capingMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.85 }),
-    );
-    const capingRimMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#92400e', roughness: 0.88 }),
-    );
     const bootMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.48 }),
     );
@@ -122,24 +116,85 @@ export class PlayerCharacterMesh {
     backStripe.position.y = 0.94;
     this.bodyRoot.add(backStripe);
 
-    // Head + Recognizable Indonesian Caping (wide woven tropical sun hat)
-    const headGeo = this.trackGeo(new THREE.SphereGeometry(0.23, 12, 10));
-    const head = new THREE.Mesh(headGeo, skinMat);
-    head.position.y = 1.56;
-    head.castShadow = true;
-    this.bodyRoot.add(head);
+    // Head + Recognizable Indonesian Caping (wide woven tropical sun hat) merged into 1 draw call!
+    const headCapingParts: Array<{ geo: THREE.BufferGeometry; color: string }> = [];
+    const hGeo = new THREE.SphereGeometry(0.23, 12, 10).toNonIndexed();
+    hGeo.translate(0, 1.56, 0);
+    headCapingParts.push({ geo: hGeo, color: '#e0ac69' });
 
-    const capingConeGeo = this.trackGeo(new THREE.ConeGeometry(0.54, 0.28, 16));
-    const capingCone = new THREE.Mesh(capingConeGeo, capingMat);
-    capingCone.position.y = 1.84;
-    capingCone.castShadow = true;
-    this.bodyRoot.add(capingCone);
+    const cCone = new THREE.ConeGeometry(0.54, 0.28, 16).toNonIndexed();
+    cCone.translate(0, 1.84, 0);
+    headCapingParts.push({ geo: cCone, color: '#eab308' });
 
-    const capingRimGeo = this.trackGeo(new THREE.TorusGeometry(0.53, 0.032, 6, 16));
-    capingRimGeo.rotateX(Math.PI / 2);
-    const capingRim = new THREE.Mesh(capingRimGeo, capingRimMat);
-    capingRim.position.y = 1.71;
-    this.bodyRoot.add(capingRim);
+    const cRim = new THREE.TorusGeometry(0.53, 0.032, 6, 16).toNonIndexed();
+    cRim.rotateX(Math.PI / 2);
+    cRim.translate(0, 1.71, 0);
+    headCapingParts.push({ geo: cRim, color: '#92400e' });
+
+    const lampHousing = new THREE.BoxGeometry(0.16, 0.1, 0.12).toNonIndexed();
+    lampHousing.translate(0, 1.76, 0.42);
+    headCapingParts.push({ geo: lampHousing, color: '#1e293b' });
+
+    const preparedHead: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < headCapingParts.length; i++) {
+      const part = headCapingParts[i];
+      if (!part.geo.getAttribute('normal')) part.geo.computeVertexNormals();
+      const vCount = part.geo.getAttribute('position').count;
+      if (!part.geo.getAttribute('uv')) {
+        part.geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vCount * 2), 2));
+      }
+      _tmpColor.set(part.color);
+      const cols = new Float32Array(vCount * 3);
+      for (let v = 0; v < vCount; v++) {
+        cols[v * 3] = _tmpColor.r;
+        cols[v * 3 + 1] = _tmpColor.g;
+        cols[v * 3 + 2] = _tmpColor.b;
+      }
+      part.geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      preparedHead.push(part.geo);
+    }
+    const mergedHeadGeo = mergeGeometries(preparedHead, false);
+    for (let i = 0; i < preparedHead.length; i++) preparedHead[i].dispose();
+    if (!mergedHeadGeo) {
+      throw new Error('Failed to merge player head & caping geometry');
+    }
+    this.trackGeo(mergedHeadGeo);
+
+    const headCapingMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        vertexColors: true,
+        roughness: 0.82,
+      }),
+    );
+    const headCapingMesh = new THREE.Mesh(mergedHeadGeo, headCapingMat);
+    headCapingMesh.castShadow = true;
+    this.bodyRoot.add(headCapingMesh);
+
+    // Tier 2 Surprise Night Headlamp: glowing lens + warm SpotLight mounted on caping front (+Z)
+    this.headlampLensMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#fef9c3',
+        emissive: '#fde047',
+        emissiveIntensity: 0.12,
+        roughness: 0.15,
+      }),
+    );
+    const lensGeo = this.trackGeo(new THREE.CylinderGeometry(0.055, 0.055, 0.04, 10));
+    lensGeo.rotateX(Math.PI / 2);
+    const headlampLens = new THREE.Mesh(lensGeo, this.headlampLensMat);
+    headlampLens.position.set(0, 1.76, 0.49);
+    this.bodyRoot.add(headlampLens);
+
+    this.headlampLight = new THREE.SpotLight('#fff3cc', 0, 22, Math.PI / 4.8, 0.58, 1.15);
+    this.headlampLight.position.set(0, 1.76, 0.52);
+    this.headlampLight.castShadow = false;
+    this.headlampLight.visible = false;
+    const headlampTarget = new THREE.Object3D();
+    headlampTarget.position.set(0, 0.2, 8.0);
+    this.bodyRoot.add(headlampTarget);
+    this.headlampLight.target = headlampTarget;
+    this.bodyRoot.add(this.headlampLight);
 
     // Legs + Heavy Safety Boots
     const legGeo = this.trackGeo(new THREE.BoxGeometry(0.18, 0.62, 0.2));
@@ -379,8 +434,24 @@ export class PlayerCharacterMesh {
    * (Sharp recoil, Dirty grime bobble, Exhausted slouch), and diegetic sacks/cart cargo fill.
    * Zero per-frame heap allocations!
    */
-  public update(state: GameState, x: number, z: number, dt: number, y = 0): void {
+  public update(
+    state: GameState,
+    x: number,
+    z: number,
+    dt: number,
+    y = 0,
+    nightFactor = 0,
+  ): void {
     this.animClock += dt;
+
+    // Tier 2 Surprise Night Headlamp: automatically fades ON during dusk/night
+    const clampedNight = Math.max(0, Math.min(1, nightFactor));
+    this.headlampLensMat.emissiveIntensity = 0.12 + clampedNight * 2.9;
+    const lampOn = clampedNight > 0.02;
+    this.headlampLight.visible = lampOn;
+    if (lampOn) {
+      this.headlampLight.intensity = clampedNight * 11.5;
+    }
     const dx = x - this.lastX;
     const dz = z - this.lastZ;
     const dist = Math.hypot(dx, dz);

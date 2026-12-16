@@ -17,6 +17,8 @@ export interface SpawnObjectOptions {
   rotY?: number;
   rotZ?: number;
   scale?: number;
+  sizeMult?: number;
+  variantIdx?: number;
   radius?: number;
   asleep?: boolean;
   uid?: string;
@@ -38,10 +40,13 @@ export interface PileSurfaceSample {
 
 const DEFAULT_INITIAL_CAPACITY = 16384;
 const DEFAULT_DUMP_RATE_KG_PER_SEC = 2100;
-const DEFAULT_CELL_SIZE = 0.76; // 2 * maxRadius (0.36m) + margin
+const DEFAULT_CELL_SIZE = 1.4; // >= 2 * MAX_PARTICLE_RADIUS (0.68m)
 const DEFAULT_VERLET_SUBSTEPS = 4;
-const MAX_PARTICLE_RADIUS = 0.36;
-const GRAVITY = -16.0;
+const MAX_PARTICLE_RADIUS = 0.68;
+const DEFAULT_GRAVITY = -38.0;
+const DEFAULT_VARIANT_COUNT = 4;
+const DEFAULT_SIZE_SCALE_MIN = 1.0;
+const DEFAULT_SIZE_SCALE_MAX = 4.0;
 const DAMPING = 0.94;
 const SLEEP_DURATION_SEC = 0.35;
 const MAX_SUBSTEP_DT = 0.05;
@@ -63,7 +68,7 @@ const LANDFILL_MAX_Z = -0.9;
 const GRID_MIN_X = -17.0;
 const GRID_MAX_X = 11.0;
 const GRID_MIN_Y = 0.0;
-const GRID_MAX_Y = 12.0;
+const GRID_MAX_Y = 22.0;
 const GRID_MIN_Z = -26.5;
 const GRID_MAX_Z = 2.0;
 
@@ -96,18 +101,20 @@ const TYPE_IS_SHARP = Uint8Array.from(PHASE1_ACTIVE_WASTE, (item) =>
 );
 const PET_CLEAR_TYPE_IDX = ITEM_ID_TO_TYPE_IDX['plastic_pet_clear'] ?? 0;
 
-// Balanced realistic Bantar Gebang mix (~2.15 kg/object avg => 4200 objs ≈ 9.0 tons, 7t dump ≈ 3250 objs)
+// Real Kumparan / UPST DLH 2025 Bantar Gebang composition weights:
+// ~45% Organic (veg 3.5 + bone 0.8), ~34% Plastic (dirty PET 1.6 + sachet 1.2 + clear PET 0.45),
+// ~8% Textile (0.8), ~5% Paper (0.5), ~8% Metal & Glass (0.25 each)
 const PILE_SPAWN_WEIGHTS: ReadonlyArray<{ typeIdx: number; weight: number }> = [
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['plastic_pet_clear'] ?? 0, weight: 14 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['paper_cardboard'] ?? 0, weight: 14 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['plastic_pet_dirty'] ?? 0, weight: 10 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['organic_veg'] ?? 0, weight: 16 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['plastic_sachet'] ?? 0, weight: 7 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['textile_clothes'] ?? 0, weight: 9 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['metal_aluminum'] ?? 0, weight: 8 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['organic_bone'] ?? 0, weight: 8 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['metal_iron'] ?? 0, weight: 7 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['glass_shards'] ?? 0, weight: 7 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['organic_veg'] ?? 0, weight: 3.5 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['organic_bone'] ?? 0, weight: 0.8 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['plastic_pet_dirty'] ?? 0, weight: 1.6 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['plastic_sachet'] ?? 0, weight: 1.2 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['textile_clothes'] ?? 0, weight: 0.8 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['paper_cardboard'] ?? 0, weight: 0.5 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['plastic_pet_clear'] ?? 0, weight: 0.45 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['metal_aluminum'] ?? 0, weight: 0.25 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['metal_iron'] ?? 0, weight: 0.25 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['glass_shards'] ?? 0, weight: 0.25 },
 ];
 
 const TOTAL_PILE_SPAWN_WEIGHT = PILE_SPAWN_WEIGHTS.reduce((sum, entry) => sum + entry.weight, 0);
@@ -194,8 +201,11 @@ export class PhysicalPileStore {
   public rotY: Float32Array;
   public rotZ: Float32Array;
   public scale: Float32Array;
+  public sizeMult: Float32Array;
+  public weightKg: Float32Array;
   public radius: Float32Array;
   public typeIdx: Uint8Array;
+  public variantIdx: Uint8Array;
   public alive: Uint8Array;
   public asleep: Uint8Array;
   public sleepTimer: Float32Array;
@@ -226,6 +236,10 @@ export class PhysicalPileStore {
   private readonly verletSubsteps: number;
   private readonly baseParticleRadius: number;
   private readonly sleepVelocityThreshold: number;
+  private readonly gravity: number;
+  private readonly variantCount: number;
+  private readonly sizeScaleMin: number;
+  private readonly sizeScaleMax: number;
   private readonly rng: () => number;
 
   // Intrusive 3D spatial hash grid (zero allocations during physics & queries)
@@ -255,6 +269,13 @@ export class PhysicalPileStore {
     );
     this.baseParticleRadius = tuning.particleRadius;
     this.sleepVelocityThreshold = tuning.sleepVelocityThreshold;
+    this.gravity = tuning.gravity ?? DEFAULT_GRAVITY;
+    this.variantCount = Math.max(1, Math.floor(tuning.variantCount ?? DEFAULT_VARIANT_COUNT));
+    this.sizeScaleMin = Math.max(0.25, tuning.sizeScaleMin ?? DEFAULT_SIZE_SCALE_MIN);
+    this.sizeScaleMax = Math.max(
+      this.sizeScaleMin,
+      tuning.sizeScaleMax ?? DEFAULT_SIZE_SCALE_MAX,
+    );
     this.rng = options.rng ?? Math.random;
 
     this.x = new Float32Array(this.capacity);
@@ -267,8 +288,11 @@ export class PhysicalPileStore {
     this.rotY = new Float32Array(this.capacity);
     this.rotZ = new Float32Array(this.capacity);
     this.scale = new Float32Array(this.capacity);
+    this.sizeMult = new Float32Array(this.capacity);
+    this.weightKg = new Float32Array(this.capacity);
     this.radius = new Float32Array(this.capacity);
     this.typeIdx = new Uint8Array(this.capacity);
+    this.variantIdx = new Uint8Array(this.capacity);
     this.alive = new Uint8Array(this.capacity);
     this.asleep = new Uint8Array(this.capacity);
     this.sleepTimer = new Float32Array(this.capacity);
@@ -350,8 +374,11 @@ export class PhysicalPileStore {
     this.rotY = growFloat(this.rotY);
     this.rotZ = growFloat(this.rotZ);
     this.scale = growFloat(this.scale);
+    this.sizeMult = growFloat(this.sizeMult);
+    this.weightKg = growFloat(this.weightKg);
     this.radius = growFloat(this.radius);
     this.typeIdx = growUint8(this.typeIdx);
+    this.variantIdx = growUint8(this.variantIdx);
     this.alive = growUint8(this.alive);
     this.asleep = growUint8(this.asleep);
     this.sleepTimer = growFloat(this.sleepTimer);
@@ -396,10 +423,18 @@ export class PhysicalPileStore {
       idx = this.count++;
     }
 
-    const scaleVal = opts.scale ?? 0.92 + this.rng() * 0.16;
+    const sizeMultVal =
+      opts.sizeMult ??
+      this.sizeScaleMin + Math.pow(this.rng(), 2.2) * (this.sizeScaleMax - this.sizeScaleMin);
+    const scaleVal = opts.scale ?? sizeMultVal;
+    const variantVal =
+      opts.variantIdx !== undefined
+        ? clamp(Math.floor(opts.variantIdx), 0, this.variantCount - 1)
+        : Math.floor(this.rng() * this.variantCount) % this.variantCount;
     const typeBaseR = TYPE_RADIUS[tIdx] ?? this.baseParticleRadius;
     const radiusVal =
-      opts.radius ?? clamp(typeBaseR * (0.94 + (scaleVal - 0.92) * 0.4), 0.22, MAX_PARTICLE_RADIUS);
+      opts.radius ?? clamp(typeBaseR * Math.pow(sizeMultVal, 0.52), 0.22, MAX_PARTICLE_RADIUS);
+    const objectWeightKg = TYPE_WEIGHT_KG[tIdx] * sizeMultVal;
     const rotXVal = opts.rotX ?? (this.rng() - 0.5) * Math.PI * 1.25;
     const rotYVal = opts.rotY ?? this.rng() * Math.PI * 2;
     const rotZVal = opts.rotZ ?? (this.rng() - 0.5) * Math.PI * 1.25;
@@ -419,8 +454,11 @@ export class PhysicalPileStore {
     this.rotY[idx] = rotYVal;
     this.rotZ[idx] = rotZVal;
     this.scale[idx] = scaleVal;
+    this.sizeMult[idx] = sizeMultVal;
+    this.weightKg[idx] = objectWeightKg;
     this.radius[idx] = radiusVal;
     this.typeIdx[idx] = tIdx;
+    this.variantIdx[idx] = variantVal;
     this.alive[idx] = 1;
     this.asleep[idx] = isAsleep ? 1 : 0;
     this.sleepTimer[idx] = 0;
@@ -437,7 +475,7 @@ export class PhysicalPileStore {
     }
 
     this.aliveCount += 1;
-    this.totalWeightKg += TYPE_WEIGHT_KG[tIdx];
+    this.totalWeightKg += objectWeightKg;
     this.dirtyTypeMask |= 1 << tIdx;
 
     return idx;
@@ -451,14 +489,16 @@ export class PhysicalPileStore {
   public populateInitialMountain(targetCount = 4200, rng: () => number = this.rng): void {
     if (targetCount <= 0) return;
 
-    const dx = 0.72;
-    const dz = 0.624; // dx * sqrt(3)/2 for hexagonal close-packing
-    const dy = dx * 0.8; // 0.576m tetrahedral/HCP vertical layer step
-    const baseR = 0.32;
-    const jitter = 0.03;
-    const maxLayers = 13;
+    const dx = 1.18;
+    const dz = 1.02; // dx * sqrt(3)/2 for hexagonal close-packing
+    const dy = 0.65; // vertical layer step tuned for 1x-4x sizeMult radii
+    const baseR = 0.34;
+    const jitter = 0.04;
+    const maxLayers = 12;
 
-    // Collect valid bottom-up HCP lattice sites inside the mountain envelope
+    // Collect valid bottom-up HCP lattice sites inside the mountain envelope.
+    // Broad base skirt (tapering gently to the front toe z ≈ -2) ensures all 4200
+    // polydisperse (1x-4x) objects fit cleanly on HCP sites with a natural ~10-14m peak.
     const sites: Array<{ x: number; y: number; z: number; layer: number }> = [];
 
     for (let layer = 0; layer < maxLayers; layer++) {
@@ -479,7 +519,8 @@ export class PhysicalPileStore {
           const pxBase = gx + rowOffsetX + layerOffsetX;
           if (pxBase < MOUNTAIN_MIN_X + 0.35 || pxBase > MOUNTAIN_MAX_X - 0.35) continue;
 
-          const peakH = mountainPeakHeight(pxBase, pzBase);
+          const frontTaper = clamp((-1.6 - pzBase) / 3.8, 0.15, 1);
+          const peakH = Math.max(5.8 * frontTaper, mountainPeakHeight(pxBase, pzBase) * 1.65);
           if (peakH < layerY) continue;
 
           // Keep clear of facility pads
@@ -526,21 +567,182 @@ export class PhysicalPileStore {
       }
     }
 
-    // If caller requested more than the HCP envelope holds, top up along the outer ridges
-    while (spawned < targetCount && totalSites > 0) {
-      const base = sites[Math.floor(rng() * totalSites)];
+    // If caller requested more than the HCP envelope holds, distribute across the full
+    // mountain footprint using a coarse heightmap so extra pieces fill valleys naturally
+    // rather than stacking into tall spires.
+    const footprintSpanX = MOUNTAIN_MAX_X - MOUNTAIN_MIN_X - 0.8;
+    const footprintSpanZ = MOUNTAIN_MAX_Z - MOUNTAIN_MIN_Z - 0.8;
+    const hmCols = 24;
+    const hmRows = 22;
+    const colCounts = new Uint16Array(hmCols * hmRows);
+    for (let i = 0; i < this.count; i++) {
+      if (this.alive[i] === 0) continue;
+      const hx = clamp(
+        Math.floor(((this.x[i] - MOUNTAIN_MIN_X) / (MOUNTAIN_MAX_X - MOUNTAIN_MIN_X)) * hmCols),
+        0,
+        hmCols - 1,
+      );
+      const hz = clamp(
+        Math.floor(((this.z[i] - MOUNTAIN_MIN_Z) / (MOUNTAIN_MAX_Z - MOUNTAIN_MIN_Z)) * hmRows),
+        0,
+        hmRows - 1,
+      );
+      colCounts[hz * hmCols + hx]++;
+    }
+
+    let guard = 0;
+    while (spawned < targetCount && guard < targetCount * 8) {
+      guard++;
+      // Best-of-4 candidate selection: pick the lowest column relative to mountainPeakHeight
+      let bestX = 0;
+      let bestZ = 0;
+      let bestPeak = 0;
+      let bestScore = Infinity;
+      let bestCell = -1;
+
+      for (let c = 0; c < 4; c++) {
+        const px = MOUNTAIN_MIN_X + 0.4 + rng() * footprintSpanX;
+        const pz = MOUNTAIN_MIN_Z + 0.4 + rng() * footprintSpanZ;
+        const peakH = mountainPeakHeight(px, pz);
+        if (peakH <= 0.15) continue;
+
+        let insideZone = false;
+        for (let zIdx = 0; zIdx < FACILITY_ZONES.length; zIdx++) {
+          const zone = FACILITY_ZONES[zIdx];
+          const zdx = px - zone.x;
+          const zdz = pz - zone.z;
+          const padR = zone.radius + MAX_PARTICLE_RADIUS + 0.1;
+          if (zdx * zdx + zdz * zdz < padR * padR) {
+            insideZone = true;
+            break;
+          }
+        }
+        if (insideZone) continue;
+
+        const hx = clamp(
+          Math.floor(((px - MOUNTAIN_MIN_X) / (MOUNTAIN_MAX_X - MOUNTAIN_MIN_X)) * hmCols),
+          0,
+          hmCols - 1,
+        );
+        const hz = clamp(
+          Math.floor(((pz - MOUNTAIN_MIN_Z) / (MOUNTAIN_MAX_Z - MOUNTAIN_MIN_Z)) * hmRows),
+          0,
+          hmRows - 1,
+        );
+        const cellIdx = hz * hmCols + hx;
+        const score = colCounts[cellIdx] - peakH * 1.1;
+        if (score < bestScore) {
+          bestScore = score;
+          bestX = px;
+          bestZ = pz;
+          bestPeak = peakH;
+          bestCell = cellIdx;
+        }
+      }
+
+      if (bestCell === -1) continue;
+      colCounts[bestCell]++;
+
       this.spawnMountainSite(
         {
-          x: clamp(base.x + (rng() - 0.5) * 0.1, MOUNTAIN_MIN_X + 0.4, MOUNTAIN_MAX_X - 0.4),
-          y: base.y + dy,
-          z: clamp(base.z + (rng() - 0.5) * 0.1, MOUNTAIN_MIN_Z + 0.4, MOUNTAIN_MAX_Z - 0.2),
-          layer: base.layer + 1,
+          x: bestX,
+          y: baseR + rng() * bestPeak,
+          z: bestZ,
+          layer: maxLayers,
         },
         jitter,
         rng,
       );
       spawned++;
     }
+
+    // Mathematically guarantee ZERO floating particles and ZERO overlaps
+    this.groundAllParticlesBottomUp();
+  }
+
+  /**
+   * Bottom-up deterministic grounding pass: sorts all alive particles by ascending Y,
+   * clears & rebuilds the 3D spatial grid incrementally, and settles every particle onto
+   * either the ground floor (y = r_i) or exact tangent contact with the highest grounded
+   * neighbor below it. Guarantees ZERO floating objects and ZERO initial overlaps.
+   */
+  public groundAllParticlesBottomUp(): void {
+    const aliveList: number[] = [];
+    for (let i = 0; i < this.count; i++) {
+      if (this.alive[i] === 1) {
+        aliveList.push(i);
+      }
+    }
+    if (aliveList.length === 0) return;
+
+    const xArr = this.x;
+    const yArr = this.y;
+    const zArr = this.z;
+    const prevXArr = this.prevX;
+    const prevYArr = this.prevY;
+    const prevZArr = this.prevZ;
+    const radArr = this.radius;
+    const asleepArr = this.asleep;
+    const sleepTimerArr = this.sleepTimer;
+
+    aliveList.sort((a, b) => yArr[a] - yArr[b]);
+
+    // Clear 3D spatial grid & awake list
+    this.gridHead.fill(-1);
+    for (let i = 0; i < this.count; i++) {
+      this.particleCell[i] = -1;
+      this.cellPrev[i] = -1;
+      this.cellNext[i] = -1;
+    }
+    this.awakeIndices.length = 0;
+    this.isInAwakeList.fill(0);
+
+    for (let k = 0; k < aliveList.length; k++) {
+      const i = aliveList[k];
+      const ix = xArr[i];
+      const iz = zArr[i];
+      const ir = radArr[i];
+      const searchR = ir + MAX_PARTICLE_RADIUS + 0.02;
+
+      const minCx = this.worldToCellX(ix - searchR);
+      const maxCx = this.worldToCellX(ix + searchR);
+      const minCz = this.worldToCellZ(iz - searchR);
+      const maxCz = this.worldToCellZ(iz + searchR);
+
+      let supportY = ir;
+
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          for (let cy = 0; cy < this.gridNy; cy++) {
+            let j = this.gridHead[this.cellIndex(cx, cy, cz)];
+            while (j !== -1) {
+              const dx = ix - xArr[j];
+              const dz = iz - zArr[j];
+              const horizDistSq = dx * dx + dz * dz;
+              const sumR = ir + radArr[j];
+              if (horizDistSq < sumR * sumR) {
+                const contactY = yArr[j] + Math.sqrt(sumR * sumR - horizDistSq);
+                if (contactY > supportY) {
+                  supportY = contactY;
+                }
+              }
+              j = this.cellNext[j];
+            }
+          }
+        }
+      }
+
+      yArr[i] = supportY;
+      prevXArr[i] = ix;
+      prevYArr[i] = supportY;
+      prevZArr[i] = iz;
+      asleepArr[i] = 1;
+      sleepTimerArr[i] = 0;
+
+      this.gridInsert(i);
+    }
+
+    this.markAllDirty();
   }
 
   private spawnMountainSite(
@@ -550,10 +752,12 @@ export class PhysicalPileStore {
   ): void {
     const isFrontSlope = site.z >= -5.2;
     const tIdx =
-      isFrontSlope && rng() < 0.45 ? PET_CLEAR_TYPE_IDX : pickWeightedTypeIdx(rng);
-    const scaleVal = 0.92 + rng() * 0.16;
+      isFrontSlope && rng() < 0.16 ? PET_CLEAR_TYPE_IDX : pickWeightedTypeIdx(rng);
+    const sizeMultVal =
+      this.sizeScaleMin + Math.pow(rng(), 2.2) * (this.sizeScaleMax - this.sizeScaleMin);
+    const variantVal = Math.floor(rng() * this.variantCount) % this.variantCount;
     const typeBaseR = TYPE_RADIUS[tIdx] ?? this.baseParticleRadius;
-    const radiusVal = clamp(typeBaseR * (0.94 + (scaleVal - 0.92) * 0.4), 0.22, MAX_PARTICLE_RADIUS);
+    const radiusVal = clamp(typeBaseR * Math.pow(sizeMultVal, 0.52), 0.22, MAX_PARTICLE_RADIUS);
 
     const px = clamp(
       site.x + (rng() - 0.5) * 2 * jitter,
@@ -571,7 +775,9 @@ export class PhysicalPileStore {
       rotX: (rng() - 0.5) * Math.PI * 1.25,
       rotY: rng() * Math.PI * 2,
       rotZ: (rng() - 0.5) * Math.PI * 1.25,
-      scale: scaleVal,
+      scale: sizeMultVal,
+      sizeMult: sizeMultVal,
+      variantIdx: variantVal,
       radius: radiusVal,
       asleep: true,
     });
@@ -640,7 +846,7 @@ export class PhysicalPileStore {
     const rz = this.z[idx];
     const tIdx = this.typeIdx[idx];
     const itemDef = PHASE1_ACTIVE_WASTE[tIdx];
-    const weightKg = TYPE_WEIGHT_KG[tIdx];
+    const weightKg = this.weightKg[idx];
 
     this.gridRemove(idx);
     this.alive[idx] = 0;
@@ -795,14 +1001,14 @@ export class PhysicalPileStore {
         const vz = Math.sin(angle) * speed + 0.15;
         const vy = -1.2 - this.rng() * 0.9;
 
-        this.spawnObject(tIdx, sx, sy, sz, {
+        const spawnedIdx = this.spawnObject(tIdx, sx, sy, sz, {
           vx,
           vy,
           vz,
           asleep: false,
         });
 
-        const unitKg = TYPE_WEIGHT_KG[tIdx];
+        const unitKg = this.weightKg[spawnedIdx];
         kgBudget -= unitKg;
         this.pendingDumpKg -= unitKg;
         spawnedThisStep++;
@@ -862,7 +1068,7 @@ export class PhysicalPileStore {
         prevZArr[i] = zArr[i];
 
         xArr[i] += vx;
-        yArr[i] += vy + GRAVITY * subDtSq;
+        yArr[i] += vy + this.gravity * subDtSq;
         zArr[i] += vz;
       }
 

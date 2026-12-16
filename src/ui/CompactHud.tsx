@@ -3,12 +3,18 @@ import {
   BookOpen,
   Coins,
   Crosshair,
+  Flame,
+  Moon,
   Mountain,
   RotateCcw,
+  Sun,
+  Sunrise,
+  Sunset,
   Truck,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { DEFAULT_WORLD_TUNING } from '../sim/config/gameConfig';
 import type { GameState, Language, QualityPreset } from '../sim/types';
 import {
   formatCountdown,
@@ -55,6 +61,31 @@ export function CompactHud({
   }, [confirmingReset]);
 
   const truckDumping = state.truck.activeAnimationSec > 0;
+  const clock = state.clock;
+  const normalizedHours = clock ? ((clock.timeOfDayHours % 24) + 24) % 24 : 8;
+  const clockTotalMinutes = Math.floor(normalizedHours * 60);
+  const clockHh = Math.floor(clockTotalMinutes / 60) % 24;
+  const clockMm = clockTotalMinutes % 60;
+  const formattedClock = `${String(clockHh).padStart(2, '0')}:${String(clockMm).padStart(2, '0')}`;
+  const isNight = normalizedHours >= 19 || normalizedHours < 5;
+  const baseDaySec = DEFAULT_WORLD_TUNING.baseDayDurationSec ?? 480;
+  const daySpeedMult =
+    clock && clock.currentDayDurationSec > 0 ? baseDaySec / clock.currentDayDurationSec : 1;
+  const hasMarketSurge = Boolean(clock && clock.dailySurgeMultiplier > 1);
+  const surgePct = clock ? Math.round((clock.dailySurgeMultiplier - 1) * 100) : 0;
+
+  const renderClockIcon = () => {
+    if (normalizedHours >= 5 && normalizedHours < 7) {
+      return <Sunrise className="h-3.5 w-3.5 shrink-0 text-amber-300" />;
+    }
+    if (normalizedHours >= 7 && normalizedHours < 17) {
+      return <Sun className="h-3.5 w-3.5 shrink-0 text-yellow-300" />;
+    }
+    if (normalizedHours >= 17 && normalizedHours < 19) {
+      return <Sunset className="h-3.5 w-3.5 shrink-0 text-orange-400" />;
+    }
+    return <Moon className="h-3.5 w-3.5 shrink-0 text-indigo-300" />;
+  };
 
   const handleResetClick = () => {
     if (!confirmingReset) {
@@ -103,6 +134,48 @@ export function CompactHud({
             </span>
           )}
         </div>
+
+        {/* 24-Hour Day-Night Clock + Progression Speed */}
+        {clock && (
+          <>
+            <span className="hidden h-3.5 w-px bg-white/15 sm:inline-block" aria-hidden="true" />
+            <div
+              className="flex items-center gap-1 text-[11px] sm:text-xs"
+              title={`${dict.dayShort} ${clock.dayNumber} · ${formattedClock}${
+                isNight ? ` · ${dict.nightShiftHint}` : ''
+              } (×${daySpeedMult.toFixed(1)})`}
+            >
+              {renderClockIcon()}
+              <span className="font-mono font-bold tabular-nums text-slate-100">
+                {dict.dayShort} {clock.dayNumber} · {formattedClock}
+              </span>
+              {daySpeedMult >= 1.1 && (
+                <span className="hidden font-mono text-[10px] font-bold tabular-nums text-sky-300/90 lg:inline">
+                  ×{daySpeedMult.toFixed(1)}
+                </span>
+              )}
+              {isNight && (
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-300 shadow-[0_0_6px_rgba(252,211,77,0.9)]"
+                  aria-label={dict.nightShiftHint}
+                />
+              )}
+            </div>
+          </>
+        )}
+
+        {/* Daily Market Surge Pill */}
+        {clock && hasMarketSurge && (
+          <span
+            className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-500/25 to-rose-500/25 px-2 py-0.5 font-mono text-[10px] font-extrabold tabular-nums text-amber-200 ring-1 ring-amber-400/40"
+            title={`${dict.marketSurgeBadge}: ${dict.groupShort[clock.dailySurgeGroup]} +${surgePct}%`}
+          >
+            <Flame className="h-3 w-3 shrink-0 text-amber-400" />
+            <span>
+              {lang === 'id' ? 'Grup' : 'Group'} {clock.dailySurgeGroup} +{surgePct}%
+            </span>
+          </span>
+        )}
 
         {/* Tiny Orange Truck Countdown Badge */}
         <span

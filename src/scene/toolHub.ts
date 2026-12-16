@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WORLD_ZONES, type GameState, type ToolRackId } from '../sim/types';
 import type { ProceduralTextureSet } from './textures';
 
@@ -6,11 +7,13 @@ const LOCKED_COLOR = new THREE.Color('#64748b');
 const _tmpCol = new THREE.Color();
 const _dummy = new THREE.Object3D();
 
+const ATLAS_SLOT_W = 256;
+const ATLAS_SLOT_H = 72;
+const ATLAS_SLOTS = 5; // 0..3 = 4 racks, 4 = book podium
+
 interface SignboardSlot {
   id: ToolRackId;
-  canvas: HTMLCanvasElement;
-  ctx: CanvasRenderingContext2D;
-  texture: THREE.CanvasTexture;
+  slotIndex: number;
   lastSignature: string;
 }
 
@@ -41,9 +44,10 @@ interface CylPropSlot {
 }
 
 /**
- * Tempat Singgah / Pos Alat — Physical Diegetic Upgrade Hub spanning
- * WORLD_ZONES.rack_bags, rack_ppe, rack_tools, rack_carts.
- * Total draw calls: ~10 (uses InstancedMeshes for posts/shelves & all gear displays).
+ * Tempat Singgah / Pos Alat — Physical Diegetic Upgrade Hub dynamically aligned to
+ * WORLD_ZONES.rack_bags, rack_ppe, rack_tools, rack_carts & book_podium.
+ * Total draw calls: 5 (1 batched shelter+lectern InstancedMesh, 1 corrugated roof,
+ * 2 gear display InstancedMeshes, 1 unified 5-signboard atlas mesh!).
  */
 export class ToolHubManager {
   public readonly group = new THREE.Group();
@@ -57,14 +61,19 @@ export class ToolHubManager {
   private readonly cylSlots: CylPropSlot[];
   private readonly signboards: SignboardSlot[] = [];
 
+  private readonly atlasCanvas: HTMLCanvasElement;
+  private readonly atlasCtx: CanvasRenderingContext2D | null;
+  private readonly atlasTexture: THREE.CanvasTexture;
+
   private lastGearSignature = '';
 
   constructor(textures: ProceduralTextureSet) {
     this.group.name = 'TempatSinggahPosAlat';
 
-    this.buildShelterStructure(textures);
+    // 1. Batched shelter structure + book podium lectern & journal (2 draw calls: boxes + corrugated roof)
+    this.buildShelterAndPodium(textures);
 
-    // Define physical display props across the 4 bays
+    // 2. Define physical display props dynamically aligned across the 4 bays
     const bX = WORLD_ZONES.rack_bags.x;
     const pX = WORLD_ZONES.rack_ppe.x;
     const tX = WORLD_ZONES.rack_tools.x;
@@ -262,8 +271,16 @@ export class ToolHubManager {
     this.propCylMesh.castShadow = true;
     this.group.add(this.propCylMesh);
 
-    this.buildSignboards();
-    this.buildBookPodium();
+    // 3. Unified 5-slot Signboard Atlas (4 racks + Buku Sampah podium = 1 draw call!)
+    this.atlasCanvas = document.createElement('canvas');
+    this.atlasCanvas.width = ATLAS_SLOT_W * ATLAS_SLOTS;
+    this.atlasCanvas.height = ATLAS_SLOT_H;
+    this.atlasCtx = this.atlasCanvas.getContext('2d');
+    this.atlasTexture = new THREE.CanvasTexture(this.atlasCanvas);
+    this.atlasTexture.colorSpace = THREE.SRGBColorSpace;
+    this.texturesToDispose.push(this.atlasTexture);
+
+    this.buildSignboardAtlasMesh();
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -276,162 +293,190 @@ export class ToolHubManager {
     return m;
   }
 
-  private buildShelterStructure(textures: ProceduralTextureSet): void {
-    const centerX = -0.25;
-    const baseZ = WORLD_ZONES.rack_bags.z; // 10.5
+  private buildShelterAndPodium(textures: ProceduralTextureSet): void {
+    const minRackX = WORLD_ZONES.rack_bags.x;
+    const maxRackX = WORLD_ZONES.rack_carts.x;
+    const centerX = (minRackX + maxRackX) * 0.5;
+    const shelterWidth = maxRackX - minRackX + 3.8;
+    const baseZ = WORLD_ZONES.rack_bags.z;
+    const leftEdgeX = minRackX - 1.75;
+    const rightEdgeX = maxRackX + 1.85;
+    const postSpan = rightEdgeX - leftEdgeX;
 
-    // Wooden/concrete tropical deck
-    const deckGeo = this.trackGeo(new THREE.BoxGeometry(14.6, 0.22, 3.7));
-    const deckMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#a8a29e', roughness: 0.88 }),
-    );
-    const deck = new THREE.Mesh(deckGeo, deckMat);
-    deck.position.set(centerX, 0.11, baseZ + 0.55);
-    deck.receiveShadow = true;
-    deck.castShadow = true;
-    this.group.add(deck);
-
-    // Back bamboo/wood pegboard wall (open-front toward -Z so player approaches cleanly)
-    const wallGeo = this.trackGeo(new THREE.BoxGeometry(14.0, 2.35, 0.18));
-    const wallMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#b08968', roughness: 0.85 }),
-    );
-    const wall = new THREE.Mesh(wallGeo, wallMat);
-    wall.position.set(centerX, 1.38, baseZ + 1.85);
-    wall.receiveShadow = true;
-    wall.castShadow = true;
-    this.group.add(wall);
-
-    // Pitched corrugated-tin tropical roof
-    const roofGeo = this.trackGeo(new THREE.BoxGeometry(15.2, 0.14, 4.4));
+    // Pitched corrugated-tin tropical roof (1 draw call)
+    const roofGeo = this.trackGeo(new THREE.BoxGeometry(shelterWidth + 0.6, 0.14, 4.4));
     const roofMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         map: textures.corrugatedAlbedo,
         bumpMap: textures.corrugatedBump,
         bumpScale: 0.14,
-        color: '#d97706', // Warm tropical painted tin roof accent
+        color: '#d97706',
         roughness: 0.58,
         metalness: 0.35,
       }),
     );
     const roof = new THREE.Mesh(roofGeo, roofMat);
     roof.position.set(centerX, 2.92, baseZ + 0.55);
-    roof.rotation.x = -0.14; // Slopes gently down toward the back
+    roof.rotation.x = -0.14;
     roof.castShadow = true;
     this.group.add(roof);
 
-    // Bamboo/wood support posts + rack beams + workbench table (1 InstancedMesh = 1 draw call!)
-    const beamGeo = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
-    const beamMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.85 }),
-    );
-    const pieces: Array<[number, number, number, number, number, number]> = [
-      // 5 front bamboo/wood posts
-      [-7.1, 1.5, baseZ - 1.0, 0.16, 2.85, 0.16],
-      [-3.75, 1.5, baseZ - 1.0, 0.16, 2.85, 0.16],
-      [-0.25, 1.5, baseZ - 1.0, 0.16, 2.85, 0.16],
-      [3.25, 1.5, baseZ - 1.0, 0.16, 2.85, 0.16],
-      [6.6, 1.5, baseZ - 1.0, 0.16, 2.85, 0.16],
-      // 5 back posts
-      [-7.1, 1.38, baseZ + 1.85, 0.16, 2.55, 0.16],
-      [-3.75, 1.38, baseZ + 1.85, 0.16, 2.55, 0.16],
-      [-0.25, 1.38, baseZ + 1.85, 0.16, 2.55, 0.16],
-      [3.25, 1.38, baseZ + 1.85, 0.16, 2.55, 0.16],
-      [6.6, 1.38, baseZ + 1.85, 0.16, 2.55, 0.16],
+    // Batch deck + back wall + 10 posts + 4 shelves/fascia + book podium lectern + open journal
+    // into 1 single InstancedMesh with instanceColor (1 draw call!)
+    const bookX = WORLD_ZONES.book_podium.x;
+    const bookZ = WORLD_ZONES.book_podium.z;
+
+    // [px, py, pz, sx, sy, sz, rx, rz, colorHex]
+    const pieces: Array<[number, number, number, number, number, number, number, number, string]> = [
+      // Concrete/timber deck
+      [centerX, 0.11, baseZ + 0.55, shelterWidth, 0.22, 3.7, 0, 0, '#a8a29e'],
+      // Back bamboo/wood pegboard wall
+      [centerX, 1.38, baseZ + 1.85, shelterWidth - 0.5, 2.35, 0.18, 0, 0, '#b08968'],
       // Hanging rail for rack_bags
-      [WORLD_ZONES.rack_bags.x, 1.78, baseZ + 0.9, 2.8, 0.1, 0.12],
+      [WORLD_ZONES.rack_bags.x, 1.78, baseZ + 0.9, 2.7, 0.1, 0.12, 0, 0, '#78350f'],
       // Pegboard shelf for rack_ppe
-      [WORLD_ZONES.rack_ppe.x, 0.95, baseZ + 1.0, 2.7, 0.12, 0.55],
+      [WORLD_ZONES.rack_ppe.x, 0.95, baseZ + 1.0, 2.6, 0.12, 0.55, 0, 0, '#78350f'],
       // Workbench top for rack_tools
-      [WORLD_ZONES.rack_tools.x, 0.96, baseZ + 0.72, 2.7, 0.14, 0.95],
+      [WORLD_ZONES.rack_tools.x, 0.96, baseZ + 0.72, 2.6, 0.14, 0.95, 0, 0, '#78350f'],
       // Front fascia trim beam
-      [centerX, 2.74, baseZ - 1.0, 14.2, 0.16, 0.18],
+      [centerX, 2.74, baseZ - 1.0, shelterWidth - 0.3, 0.16, 0.18, 0, 0, '#78350f'],
+
+      // Book Podium Lectern (WORLD_ZONES.book_podium)
+      [bookX, 0.08, bookZ, 0.95, 0.16, 0.82, 0, 0, '#92400e'],
+      [bookX, 0.62, bookZ + 0.05, 0.24, 1.02, 0.24, 0, 0, '#92400e'],
+      [bookX, 1.15, bookZ, 0.98, 0.08, 0.68, -0.34, 0, '#92400e'],
+      [bookX, 1.07, bookZ - 0.3, 0.98, 0.08, 0.06, -0.34, 0, '#92400e'],
+      // Open Buku Catatan Lapangan + 5 colored Waste Group tabs
+      [bookX, 1.2, bookZ + 0.02, 0.78, 0.04, 0.52, -0.34, 0, '#7c2d12'],
+      [bookX - 0.17, 1.24, bookZ + 0.01, 0.34, 0.035, 0.46, -0.34, 0.08, '#fef3c7'],
+      [bookX + 0.17, 1.24, bookZ + 0.01, 0.34, 0.035, 0.46, -0.34, -0.08, '#fffbeb'],
+      [bookX + 0.37, 1.29, bookZ + 0.16, 0.07, 0.02, 0.06, -0.34, -0.08, '#52b788'],
+      [bookX + 0.37, 1.26, bookZ + 0.08, 0.07, 0.02, 0.06, -0.34, -0.08, '#d4a373'],
+      [bookX + 0.37, 1.24, bookZ, 0.07, 0.02, 0.06, -0.34, -0.08, '#38bdf8'],
+      [bookX + 0.37, 1.21, bookZ - 0.08, 0.07, 0.02, 0.06, -0.34, -0.08, '#e63946'],
+      [bookX + 0.37, 1.18, bookZ - 0.16, 0.07, 0.02, 0.06, -0.34, -0.08, '#a855f7'],
     ];
 
-    const inst = new THREE.InstancedMesh(beamGeo, beamMat, pieces.length);
+    // 5 front posts + 5 back posts evenly aligned across the 4 bays
+    for (let i = 0; i < 5; i++) {
+      const px = leftEdgeX + (i / 4) * postSpan;
+      pieces.push([px, 1.5, baseZ - 1.0, 0.16, 2.85, 0.16, 0, 0, '#78350f']);
+      pieces.push([px, 1.38, baseZ + 1.85, 0.16, 2.55, 0.16, 0, 0, '#78350f']);
+    }
+
+    const boxGeo = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
+    const boxMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.85 }),
+    );
+    const inst = new THREE.InstancedMesh(boxGeo, boxMat, pieces.length);
     for (let i = 0; i < pieces.length; i++) {
-      const [px, py, pz, sx, sy, sz] = pieces[i];
+      const [px, py, pz, sx, sy, sz, rx, rz, hex] = pieces[i];
       _dummy.position.set(px, py, pz);
-      _dummy.rotation.set(0, 0, 0);
+      _dummy.rotation.set(rx, 0, rz);
       _dummy.scale.set(sx, sy, sz);
       _dummy.updateMatrix();
       inst.setMatrixAt(i, _dummy.matrix);
+      _tmpCol.set(hex);
+      inst.setColorAt(i, _tmpCol);
     }
     inst.castShadow = true;
+    inst.receiveShadow = true;
     inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
     this.group.add(inst);
   }
 
-  private buildSignboards(): void {
+  private buildSignboardAtlasMesh(): void {
     const rackIds: ToolRackId[] = ['rack_bags', 'rack_ppe', 'rack_tools', 'rack_carts'];
-    const signGeo = this.trackGeo(new THREE.PlaneGeometry(2.55, 0.68));
     const baseZ = WORLD_ZONES.rack_bags.z;
+    const quads: THREE.BufferGeometry[] = [];
 
-    for (const id of rackIds) {
+    const makeAtlasQuad = (
+      slotIdx: number,
+      width: number,
+      height: number,
+      px: number,
+      py: number,
+      pz: number,
+    ): THREE.BufferGeometry => {
+      const g = new THREE.PlaneGeometry(width, height).toNonIndexed();
+      const uvAttr = g.getAttribute('uv');
+      const uMin = slotIdx / ATLAS_SLOTS;
+      const uMax = (slotIdx + 1) / ATLAS_SLOTS;
+      for (let i = 0; i < uvAttr.count; i++) {
+        const u = uvAttr.getX(i);
+        uvAttr.setX(i, uMin + u * (uMax - uMin));
+      }
+      g.rotateY(Math.PI); // Face -Z toward approaching player
+      g.translate(px, py, pz);
+      return g;
+    };
+
+    for (let i = 0; i < rackIds.length; i++) {
+      const id = rackIds[i];
       const zone = WORLD_ZONES[id];
-      const canvas = document.createElement('canvas');
-      canvas.width = 256;
-      canvas.height = 72;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) continue;
-
-      const texture = new THREE.CanvasTexture(canvas);
-      texture.colorSpace = THREE.SRGBColorSpace;
-      this.texturesToDispose.push(texture);
-
-      const mat = this.trackMat(
-        new THREE.MeshBasicMaterial({ map: texture, side: THREE.FrontSide }),
-      );
-      const mesh = new THREE.Mesh(signGeo, mat);
-      // Face -Z toward the approaching player
-      mesh.position.set(zone.x, 2.32, baseZ + 1.73);
-      mesh.rotation.y = Math.PI;
-      this.group.add(mesh);
-
-      this.signboards.push({
-        id,
-        canvas,
-        ctx,
-        texture,
-        lastSignature: '',
-      });
+      quads.push(makeAtlasQuad(i, 2.55, 0.68, zone.x, 2.32, baseZ + 1.73));
+      this.signboards.push({ id, slotIndex: i, lastSignature: '' });
     }
+
+    // Slot 4: Buku Sampah podium signboard
+    const bookZone = WORLD_ZONES.book_podium;
+    quads.push(makeAtlasQuad(4, 1.65, 0.48, bookZone.x, 1.72, bookZone.z + 0.32));
+    this.drawAtlasSlot(4, 'BUKU SAMPAH [F]', 'CATATAN 11 TAG & 23 ITEM', '#f59e0b');
+
+    const merged = mergeGeometries(quads, false);
+    for (let i = 0; i < quads.length; i++) {
+      quads[i].dispose();
+    }
+    if (!merged) {
+      throw new Error('Failed to merge ToolHub signboard atlas geometry');
+    }
+    this.trackGeo(merged);
+
+    const mat = this.trackMat(
+      new THREE.MeshBasicMaterial({ map: this.atlasTexture, side: THREE.DoubleSide }),
+    );
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.name = 'ToolHubSignboardAtlas';
+    this.group.add(mesh);
   }
 
-  private redrawSignboard(
-    slot: SignboardSlot,
+  private drawAtlasSlot(
+    slotIdx: number,
     title: string,
     subtitle: string,
     accentHex: string,
   ): void {
-    const { ctx, canvas, texture } = slot;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const ctx = this.atlasCtx;
+    if (!ctx) return;
 
-    // Dark slate signboard with vibrant accent top bar
+    const ox = slotIdx * ATLAS_SLOT_W;
+    ctx.clearRect(ox, 0, ATLAS_SLOT_W, ATLAS_SLOT_H);
+
     ctx.fillStyle = '#0f172a';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(ox, 0, ATLAS_SLOT_W, ATLAS_SLOT_H);
     ctx.fillStyle = accentHex;
-    ctx.fillRect(0, 0, canvas.width, 10);
+    ctx.fillRect(ox, 0, ATLAS_SLOT_W, 10);
     ctx.strokeStyle = accentHex;
     ctx.lineWidth = 4;
-    ctx.strokeRect(2, 2, canvas.width - 4, canvas.height - 4);
+    ctx.strokeRect(ox + 2, 2, ATLAS_SLOT_W - 4, ATLAS_SLOT_H - 4);
 
     ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 24px system-ui, sans-serif';
+    ctx.font = 'bold 23px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(title, canvas.width / 2, 32);
+    ctx.fillText(title, ox + ATLAS_SLOT_W / 2, 32);
 
     ctx.fillStyle = '#cbd5e1';
-    ctx.font = 'bold 17px system-ui, sans-serif';
-    ctx.fillText(subtitle, canvas.width / 2, 56);
+    ctx.font = 'bold 16px system-ui, sans-serif';
+    ctx.fillText(subtitle, ox + ATLAS_SLOT_W / 2, 56);
 
-    texture.needsUpdate = true;
+    this.atlasTexture.needsUpdate = true;
   }
 
   /**
    * Synchronizes locked/unlocked display props and diegetic signboards.
-   * Only mutates GPU buffers or CanvasTextures when bag/tool levels actually change!
+   * Only mutates GPU buffers or CanvasTexture when bag/tool levels actually change!
    */
   public sync(state: GameState): void {
     const sig = `${state.bags.bag_plastic},${state.bags.bag_paper_textile},${state.bags.bag_organic},${state.bags.bag_metal_glass}|${state.tools.rubber_gloves},${state.tools.cutproof_gloves},${state.tools.safety_boots},${state.tools.apd_full},${state.tools.sorting_hook},${state.tools.hand_magnet},${state.tools.handcart},${state.tools.motor_cart}`;
@@ -440,7 +485,6 @@ export class ToolHubManager {
     }
     this.lastGearSignature = sig;
 
-    // Update box display props (bags, PPE, carts)
     for (let i = 0; i < this.boxSlots.length; i++) {
       const slot = this.boxSlots[i];
       const lvl = slot.getLevel(state);
@@ -461,7 +505,6 @@ export class ToolHubManager {
       this.propBoxMesh.instanceColor.needsUpdate = true;
     }
 
-    // Update cylinder display props (tools, cart wheels)
     for (let i = 0; i < this.cylSlots.length; i++) {
       const slot = this.cylSlots[i];
       const lvl = slot.getLevel(state);
@@ -482,7 +525,6 @@ export class ToolHubManager {
       this.propCylMesh.instanceColor.needsUpdate = true;
     }
 
-    // Update the 4 diegetic signboards
     for (let i = 0; i < this.signboards.length; i++) {
       const sb = this.signboards[i];
       if (sb.id === 'rack_bags') {
@@ -499,7 +541,7 @@ export class ToolHubManager {
         const sub = `${unlockedBags}/4 AKTIF · TOTAL LV.${totalLvl}`;
         if (sub !== sb.lastSignature) {
           sb.lastSignature = sub;
-          this.redrawSignboard(sb, 'RAK 5 TAS', sub, '#38bdf8');
+          this.drawAtlasSlot(sb.slotIndex, 'RAK 5 TAS', sub, '#38bdf8');
         }
       } else if (sb.id === 'rack_ppe') {
         const count =
@@ -510,13 +552,13 @@ export class ToolHubManager {
         const sub = `${count}/4 APD TERPASANG`;
         if (sub !== sb.lastSignature) {
           sb.lastSignature = sub;
-          this.redrawSignboard(sb, 'RAK APD', sub, '#22c55e');
+          this.drawAtlasSlot(sb.slotIndex, 'RAK APD', sub, '#22c55e');
         }
       } else if (sb.id === 'rack_tools') {
         const sub = `KAIT LV.${state.tools.sorting_hook} · MAGNET LV.${state.tools.hand_magnet}`;
         if (sub !== sb.lastSignature) {
           sb.lastSignature = sub;
-          this.redrawSignboard(sb, 'ALAT SORTIR', sub, '#facc15');
+          this.drawAtlasSlot(sb.slotIndex, 'ALAT SORTIR', sub, '#facc15');
         }
       } else {
         const sub =
@@ -527,117 +569,10 @@ export class ToolHubManager {
               : 'BELUM ADA GEROBAK';
         if (sub !== sb.lastSignature) {
           sb.lastSignature = sub;
-          this.redrawSignboard(sb, 'PARKIR GEROBAK', sub, '#f97316');
+          this.drawAtlasSlot(sb.slotIndex, 'PARKIR GEROBAK', sub, '#f97316');
         }
       }
     }
-  }
-
-  private buildBookPodium(): void {
-    const zone = WORLD_ZONES.book_podium;
-    const root = new THREE.Group();
-    root.position.set(zone.x, 0, zone.z);
-    root.name = 'pad_book_podium';
-
-    // Wooden reading lectern (base + column + slanted reading deck batched into 1 InstancedMesh)
-    const unitBox = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
-    const woodMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#92400e', roughness: 0.82 }),
-    );
-    const lecternParts: Array<[number, number, number, number, number, number, number]> = [
-      // [px, py, pz, sx, sy, sz, rotX]
-      [0, 0.08, 0, 0.95, 0.16, 0.82, 0], // base plinth
-      [0, 0.62, 0.05, 0.24, 1.02, 0.24, 0], // pedestal post
-      [0, 1.15, 0.0, 0.98, 0.08, 0.68, -0.34], // slanted lectern top
-      [0, 1.07, -0.3, 0.98, 0.08, 0.06, -0.34], // front lip stopper
-    ];
-    const lecternInst = new THREE.InstancedMesh(unitBox, woodMat, lecternParts.length);
-    for (let i = 0; i < lecternParts.length; i++) {
-      const [px, py, pz, sx, sy, sz, rx] = lecternParts[i];
-      _dummy.position.set(px, py, pz);
-      _dummy.rotation.set(rx, 0, 0);
-      _dummy.scale.set(sx, sy, sz);
-      _dummy.updateMatrix();
-      lecternInst.setMatrixAt(i, _dummy.matrix);
-    }
-    lecternInst.castShadow = true;
-    lecternInst.receiveShadow = true;
-    lecternInst.instanceMatrix.needsUpdate = true;
-    root.add(lecternInst);
-
-    // Open paper-colored Buku Catatan Lapangan + 5 colored group page tabs (1 InstancedMesh!)
-    const bookMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.88 }),
-    );
-    const bookPieces: Array<[number, number, number, number, number, number, number, number, string]> = [
-      // [px, py, pz, sx, sy, sz, rx, rz, colorHex]
-      [0, 1.2, 0.02, 0.78, 0.04, 0.52, -0.34, 0, '#7c2d12'], // Leather field journal cover
-      [-0.17, 1.24, 0.01, 0.34, 0.035, 0.46, -0.34, 0.08, '#fef3c7'], // Left cream page
-      [0.17, 1.24, 0.01, 0.34, 0.035, 0.46, -0.34, -0.08, '#fffbeb'], // Right cream page
-      // 5 colored Waste Group tabs along right edge (A Organic, B Paper, C Plastic, D Metal, E B3)
-      [0.37, 1.29, 0.16, 0.07, 0.02, 0.06, -0.34, -0.08, '#52b788'],
-      [0.37, 1.26, 0.08, 0.07, 0.02, 0.06, -0.34, -0.08, '#d4a373'],
-      [0.37, 1.24, 0.0, 0.07, 0.02, 0.06, -0.34, -0.08, '#38bdf8'],
-      [0.37, 1.21, -0.08, 0.07, 0.02, 0.06, -0.34, -0.08, '#e63946'],
-      [0.37, 1.18, -0.16, 0.07, 0.02, 0.06, -0.34, -0.08, '#a855f7'],
-    ];
-    const bookInst = new THREE.InstancedMesh(unitBox, bookMat, bookPieces.length);
-    for (let i = 0; i < bookPieces.length; i++) {
-      const [px, py, pz, sx, sy, sz, rx, rz, hex] = bookPieces[i];
-      _dummy.position.set(px, py, pz);
-      _dummy.rotation.set(rx, 0, rz);
-      _dummy.scale.set(sx, sy, sz);
-      _dummy.updateMatrix();
-      bookInst.setMatrixAt(i, _dummy.matrix);
-      _tmpCol.set(hex);
-      bookInst.setColorAt(i, _tmpCol);
-    }
-    bookInst.castShadow = true;
-    bookInst.instanceMatrix.needsUpdate = true;
-    if (bookInst.instanceColor) {
-      bookInst.instanceColor.needsUpdate = true;
-    }
-    root.add(bookInst);
-
-    // Diegetic CanvasTexture signboard ("BUKU SAMPAH [F]") facing -Z toward approaching player
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 72;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = '#f59e0b';
-      ctx.fillRect(0, 0, canvas.width, 10);
-      ctx.strokeStyle = '#f59e0b';
-      ctx.lineWidth = 4;
-      ctx.strokeRect(2, 2, canvas.width - 4, canvas.height - 4);
-
-      ctx.fillStyle = '#fef3c7';
-      ctx.font = 'bold 24px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('BUKU SAMPAH [F]', canvas.width / 2, 33);
-
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = 'bold 16px system-ui, sans-serif';
-      ctx.fillText('CATATAN 11 TAG & 23 ITEM', canvas.width / 2, 56);
-
-      const texture = new THREE.CanvasTexture(canvas);
-      texture.colorSpace = THREE.SRGBColorSpace;
-      this.texturesToDispose.push(texture);
-
-      const signGeo = this.trackGeo(new THREE.PlaneGeometry(1.65, 0.48));
-      const signMat = this.trackMat(
-        new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide }),
-      );
-      const signMesh = new THREE.Mesh(signGeo, signMat);
-      signMesh.position.set(0, 1.72, 0.32);
-      signMesh.rotation.y = Math.PI;
-      root.add(signMesh);
-    }
-
-    this.group.add(root);
   }
 
   public dispose(): void {

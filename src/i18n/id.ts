@@ -47,6 +47,9 @@ export interface Translations {
   // Compact HUD & Spatial / Diegetic / Meta UI
   compactClearedShort: string;
   compactMountainShort: string;
+  dayShort: string;
+  marketSurgeBadge: string;
+  nightShiftHint: string;
   pickupScrollHint: string;
   nearFullBagBadge: string;
   rackHubBadge: string;
@@ -157,6 +160,9 @@ export interface Translations {
   encyclopediaSubtitle: string;
   encyclopediaBtnTitle: string;
   encyclopediaTabTags: string;
+  encyclopediaTabInfographic: string;
+  infographicTitle: string;
+  infographicSubtitle: string;
   encyclopediaPickedStamp: string;
   encyclopediaNotPickedStamp: string;
   encyclopediaBuriedStamp: string;
@@ -218,6 +224,9 @@ export const id: Translations = {
 
   compactClearedShort: 'Olah',
   compactMountainShort: 'Gunung',
+  dayShort: 'Hari',
+  marketSurgeBadge: 'Harga Naik',
+  nightShiftHint: 'Lampu Kepala Aktif',
   pickupScrollHint: 'Scroll / ↑↓ pilih · [F] pungut',
   nearFullBagBadge: 'Tas Hampir Penuh!',
   rackHubBadge: 'Tempat Singgah · Pos Alat',
@@ -346,6 +355,9 @@ export const id: Translations = {
   encyclopediaSubtitle: 'Catatan Lapangan 11 Tag & Katalog 23 Material Bantar Gebang',
   encyclopediaBtnTitle: 'Buku Panduan Sampah [B]',
   encyclopediaTabTags: '11 Tag',
+  encyclopediaTabInfographic: 'Komposisi TPA',
+  infographicTitle: 'Sisa-sisa Warga Jakarta — TPST Bantargebang',
+  infographicSubtitle: 'Data UPST DLH DKI Jakarta (Maret 2025) · Tinggi 50 m · >55 Juta Ton',
   encyclopediaPickedStamp: 'Dipungut: {kg}',
   encyclopediaNotPickedStamp: 'Belum Dipungut',
   encyclopediaBuriedStamp: 'TERKUBUR LEBIH DALAM · FASE 1.5',

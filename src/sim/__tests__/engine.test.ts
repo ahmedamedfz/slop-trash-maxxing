@@ -3,13 +3,18 @@ import { DEFAULT_GAME_CONFIG, DEFAULT_WORLD_TUNING } from '../config/gameConfig'
 import { getMachineHopperCapacity } from '../config/machines';
 import { WASTE_BY_ID } from '../config/wasteCatalog';
 import {
+  applyOfflineClockCatchup,
   createInitialState,
   dispatchAction,
   getNetRateStats,
   stepSimulation,
 } from '../engine';
 import { calculateOfflineProgress } from '../offline';
-import { getEffectiveMaxStamina, getPlayerMoveSpeed } from '../tagEngine';
+import {
+  computeCurrentDayDurationSec,
+  getEffectiveMaxStamina,
+  getPlayerMoveSpeed,
+} from '../tagEngine';
 import type { GameState } from '../types';
 
 function withTrashNode(state: GameState, uid: string, itemId: string): GameState {
@@ -36,7 +41,15 @@ describe('engine', () => {
     expect(state.player.sinkCooldownSec).toBe(0);
     expect(state.player.dirtyFeedbackTimerSec).toBe(0);
     expect(state.pickedKgByItem).toEqual({});
-    expect(state.truck.countdownSec).toBe(90);
+    expect(state.clock).toMatchObject({
+      dayNumber: 1,
+      timeOfDayHours: 8.5,
+      currentDayDurationSec: 480,
+      dailySurgeGroup: 'C',
+      dailySurgeMultiplier: 1.55,
+    });
+    // Synced to remaining real seconds until next 06:00 morning truck: (21.5 / 24) * 480 = 430s
+    expect(state.truck.countdownSec).toBeCloseTo(430, 5);
     expect(state.truck.dumpTonPerArrival).toBe(DEFAULT_WORLD_TUNING.truckDumpTons);
     expect(state.worldTrash).toHaveLength(DEFAULT_WORLD_TUNING.activePileTargetCount);
     expect(state.machines.composter.mode).toBe('compost');
@@ -71,14 +84,14 @@ describe('engine', () => {
     };
 
     const res = dispatchAction(state, { type: 'SELL_AT_LOAK', mode: 'clean_only' });
-    // 2 * 0.15kg * 5200 Rp/kg = 1560 Rp
-    expect(res.state.rupiah).toBe(1560);
+    // Day 1 has Group C Daily Market Surge (1.55x): round(2 * 0.15kg * 5200 * 1.55) = 2418 Rp
+    expect(res.state.rupiah).toBe(2418);
     expect(res.state.inventory.plastic_pet_clear).toBeUndefined();
     expect(res.state.inventory.plastic_pet_dirty?.count).toBe(2);
     expect(res.events).toContainEqual(
       expect.objectContaining({
         type: 'SOLD_AT_LOAK',
-        rp: 1560,
+        rp: 2418,
         dirtyPenaltyApplied: false,
       }),
     );
@@ -342,21 +355,32 @@ describe('engine', () => {
     expect(r5.state.machines.composter.level).toBe(1);
     expect(r5.state.machines.composter.mode).toBe('maggot');
 
-    // Trigger truck inflow via countdown reaching 0
+    // Trigger routine morning 06:00 truck inflow + NEW_DAY_SURGE by advancing past next 06:00
     const beforeMountain = r5.state.mountainRemainingKg;
-    const afterTruck = stepSimulation(r5.state, 90);
+    const currentDayDur = computeCurrentDayDurationSec(r5.state);
+    const secUntilMorning = ((24 - r5.state.clock!.timeOfDayHours + 6) / 24) * currentDayDur;
+    const afterTruck = stepSimulation(r5.state, secUntilMorning + 0.5);
     expect(afterTruck.state.truck.arrivalCount).toBe(1);
     expect(afterTruck.state.truck.activeAnimationSec).toBe(10);
     expect(afterTruck.state.mountainRemainingKg).toBe(beforeMountain + 7_000);
+    expect(afterTruck.state.clock?.dayNumber).toBe(2);
     expect(afterTruck.events).toContainEqual({
       type: 'TRUCK_ARRIVED',
       arrivalCount: 1,
       tonsAdded: 7,
     });
+    expect(afterTruck.events).toContainEqual(
+      expect.objectContaining({
+        type: 'NEW_DAY_SURGE',
+        dayNumber: 2,
+        group: afterTruck.state.clock?.dailySurgeGroup,
+        multiplier: afterTruck.state.clock?.dailySurgeMultiplier,
+      }),
+    );
 
     // Net rate stats stay intentionally net-negative
     const stats = getNetRateStats(afterTruck.state);
-    expect(stats.inflowKgPerMin).toBeCloseTo((7000 / 90) * 60, 2);
+    expect(stats.inflowKgPerMin).toBeCloseTo((7000 / afterTruck.state.truck.intervalSec) * 60, 2);
     expect(stats.netKgPerMin).toBeLessThan(0);
 
     // Milestone check at 50 kg
@@ -621,5 +645,51 @@ describe('engine', () => {
     const apdTick = stepSimulation(apdTrap.state, 3.0);
     expect(apdTick.state.player.injuryPenalty).toBe(0);
     expect(apdTick.state.player.sinkTrap?.accumulatedInjury).toBe(0);
+  });
+
+  it('advances persistent 24h clock across app closure via applyOfflineClockCatchup, rotates Daily Market Surge, and caps missed truck dumps at 5', () => {
+    const startMs = 1_700_000_000_000;
+    const base = createInitialState();
+    const savedState: GameState = {
+      ...base,
+      clock: {
+        ...base.clock!,
+        dayNumber: 1,
+        timeOfDayHours: 8.5,
+        currentDayDurationSec: 480,
+        lastWallClockMs: startMs,
+        dailySurgeGroup: 'C',
+        dailySurgeMultiplier: 1.55,
+      },
+    };
+
+    // 1. Short absence (200s = 10 in-game hours -> 18:30 same day, 0 morning crossings)
+    const shortRes = applyOfflineClockCatchup(savedState, startMs + 200_000);
+    expect(shortRes.missedTruckDumps).toBe(0);
+    expect(shortRes.state.clock?.dayNumber).toBe(1);
+    expect(shortRes.state.clock?.timeOfDayHours).toBeCloseTo(18.5, 4);
+    expect(shortRes.state.clock?.lastWallClockMs).toBe(startMs + 200_000);
+    expect(shortRes.state.clock?.dailySurgeGroup).toBe('C');
+    expect(shortRes.events).toHaveLength(0);
+
+    // 2. Multi-day absence (1000s = 50 in-game hours -> crosses 06:00 twice!)
+    const multiRes = applyOfflineClockCatchup(savedState, startMs + 1_000_000);
+    expect(multiRes.missedTruckDumps).toBe(2);
+    expect(multiRes.state.clock?.dayNumber).toBe(3);
+    expect(multiRes.state.clock?.timeOfDayHours).toBeCloseTo(10.5, 4);
+    expect(multiRes.state.clock?.dailySurgeGroup).not.toBe('C');
+    expect(multiRes.state.clock?.dailySurgeMultiplier).toBeGreaterThanOrEqual(1.5);
+    expect(multiRes.state.clock?.dailySurgeMultiplier).toBeLessThanOrEqual(1.8);
+    expect(multiRes.state.truck.arrivalCount).toBe(2);
+    expect(multiRes.events.some((e) => e.type === 'NEW_DAY_SURGE')).toBe(true);
+    expect(multiRes.events.filter((e) => e.type === 'TRUCK_ARRIVED')).toHaveLength(2);
+
+    // 3. Weeks offline (e.g. 14 days real time) caps missedTruckDumps at 5 to avoid browser freeze
+    const twoWeeksMs = 14 * 24 * 3600 * 1000;
+    const hugeRes = applyOfflineClockCatchup(savedState, startMs + twoWeeksMs);
+    expect(hugeRes.missedTruckDumps).toBe(5);
+    expect(hugeRes.state.clock?.dayNumber).toBeGreaterThan(100);
+    expect(hugeRes.state.truck.arrivalCount).toBe(5);
+    expect(hugeRes.state.clock?.lastWallClockMs).toBe(startMs + twoWeeksMs);
   });
 });

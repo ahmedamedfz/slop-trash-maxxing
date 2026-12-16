@@ -16,6 +16,7 @@ import {
   MILESTONES,
   PHASE1_ACTIVE_WASTE,
   WASTE_BY_ID,
+  applyOfflineClockCatchup,
   createInitialState,
   dispatchAction,
   evaluateLapakSell,
@@ -108,10 +109,15 @@ export default function App() {
     persistenceRef.current = new LocalStoragePersistenceAdapter();
   }
 
+  const missedOfflineDumpsRef = useRef<number>(0);
+
   const [gameConfig, setGameConfig] = useState<GameConfig>(DEFAULT_GAME_CONFIG);
   const [gameState, setGameState] = useState<GameState>(() => {
     const saved = persistenceRef.current?.load();
-    return saved ?? createInitialState(DEFAULT_GAME_CONFIG);
+    if (!saved) return createInitialState(DEFAULT_GAME_CONFIG);
+    const catchup = applyOfflineClockCatchup(saved, Date.now(), DEFAULT_GAME_CONFIG);
+    missedOfflineDumpsRef.current = catchup.missedTruckDumps;
+    return catchup.state;
   });
 
   const [lang, setLang] = useState<Language>('id');
@@ -327,6 +333,16 @@ export default function App() {
             pushToast(formatTruckToast(currentLang, ev.arrivalCount, ev.tonsAdded), 'truck');
             break;
           }
+          case 'NEW_DAY_SURGE': {
+            const pct = Math.round((ev.multiplier - 1) * 100);
+            pushToast(
+              currentLang === 'id'
+                ? `Hari ${ev.dayNumber} · Harga Pasar Grup ${ev.group} NAIK +${pct}% hari ini!`
+                : `Day ${ev.dayNumber} · Group ${ev.group} Market Surge +${pct}% today!`,
+              'success',
+            );
+            break;
+          }
           case 'MILESTONE_REACHED': {
             playMilestone();
             const milestone = MILESTONES.find((m) => m.kg === ev.kg) ?? null;
@@ -423,6 +439,18 @@ export default function App() {
     scene.syncState(stateRef.current);
     sceneRef.current = scene;
     const initialPile = scene.getPileStore();
+    if (missedOfflineDumpsRef.current > 0) {
+      const missed = missedOfflineDumpsRef.current;
+      missedOfflineDumpsRef.current = 0;
+      const dumpTons = configRef.current.worldTuning.truckDumpTons;
+      initialPile.queueTruckDump(missed * dumpTons * 1000, -10.0, -4.5);
+      pushToast(
+        langRef.current === 'id'
+          ? `Saat kamu offline, ${missed} truk oranye (+${missed * dumpTons} ton) masuk TPST!`
+          : `While offline, ${missed} orange truck(s) (+${missed * dumpTons}t) arrived!`,
+        'truck',
+      );
+    }
     setPileObjectCount(initialPile.aliveCount);
     setGameState((prev) => ({
       ...prev,

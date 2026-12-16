@@ -94,6 +94,20 @@ export interface WorldTuningConfig {
   truckIntervalSec: number;
   truckDumpTons: number;
   initialMountainKg: number;
+  /** Base real seconds per 24 in-game hours at start (shrinks with progression toward minDayDurationSec). */
+  baseDayDurationSec?: number;
+  /** Minimum real seconds per 24 in-game hours at high progression. */
+  minDayDurationSec?: number;
+  /** Progression speed factor controlling how quickly 24h cycle accelerates. */
+  daySpeedProgressionScale?: number;
+  /** Gravity acceleration in m/s^2 (negative, e.g. -38). */
+  gravity?: number;
+  /** Number of procedural shape variants per waste type (default 4). */
+  variantCount?: number;
+  /** Minimum random visual/physics size multiplier (default 1.0). */
+  sizeScaleMin?: number;
+  /** Maximum random visual/physics size multiplier (default 4.0). */
+  sizeScaleMax?: number;
   fatiguePerPickup: number;
   fatiguePerMoveMeter: number;
   fatigueMaxCapPenalty: number;
@@ -112,6 +126,20 @@ export interface WorldTuningConfig {
   particleRadius: number;
   sleepVelocityThreshold: number;
   activePileTargetCount: number;
+}
+
+export interface WorldClockState {
+  dayNumber: number;
+  /** 0..24 in-game hours (6.0 = 06:00 sunrise, 12.0 = noon, 18.0 = sunset). */
+  timeOfDayHours: number;
+  /** Current real seconds required for 1 full 24h in-game cycle (shrinks with progression). */
+  currentDayDurationSec: number;
+  /** Last real wall-clock timestamp (Date.now()) so 24h cycle keeps running when app is closed. */
+  lastWallClockMs: number;
+  /** Tier 2 Surprise: Daily Market Surge group receiving bonus Rp/kg at Lapak Loak today. */
+  dailySurgeGroup: WasteGroup;
+  /** Multiplier (e.g. 1.55 = +55% bonus Rp/kg today). */
+  dailySurgeMultiplier: number;
 }
 
 export interface AssetOverrideConfig {
@@ -291,6 +319,8 @@ export interface GameState {
   machines: Record<MachineId, MachineState>;
   worldTrash: WorldTrashNode[];
   truck: TruckState;
+  /** Persistent 24-hour day-night cycle & Daily Market Surge state. */
+  clock?: WorldClockState;
   claimedMilestonesKg: number[];
   /** Cumulative kg picked per waste itemId for Diegetic Waste Encyclopedia stamps. */
   pickedKgByItem?: Record<string, number>;
@@ -326,6 +356,7 @@ export type SimEvent =
   | { type: 'SINK_TRAPPED'; hasSharpInCell: boolean; pressesNeeded: number }
   | { type: 'SINK_ESCAPED'; totalInjuryAdded: number }
   | { type: 'TRUCK_ARRIVED'; arrivalCount: number; tonsAdded: number }
+  | { type: 'NEW_DAY_SURGE'; dayNumber: number; group: WasteGroup; multiplier: number }
   | { type: 'MILESTONE_REACHED'; kg: number; factId: string };
 
 export type PickupRejectReason =
@@ -344,25 +375,33 @@ export interface ZoneLayout {
   radius: number;
 }
 
+/**
+ * Layout modeled after the real TPST Bantar Gebang Topographic Map (110.3 Ha):
+ * - West Main Entrance & Weighbridge (Jembatan Timbang) -> Lapak Loak "Bang Udin"
+ * - West-South UPST Admin & Shelter Strip -> Tempat Singgah (4 racks + Book Podium) & Warung Kopi/P3K
+ * - South-West Processing Strip (real Composting / PLTSa corridor) -> 5 Tier 2 Machines
+ * - North / Center -> ZONA 1 Real Physical Trash Mountain
+ * - South-East -> Iconic IPL Leachate Treatment Ponds (visual landmark) & Pos Bot Tier 2.5 Preview
+ */
 export const WORLD_ZONES: Record<PadId, ZoneLayout> = {
-  lapak_loak: { id: 'lapak_loak', x: -11.5, z: 8.5, radius: 3.3 },
-  // Warung Kopi & Pos P3K (Paid Fatigue/Injury Recovery)
-  warung_p3k: { id: 'warung_p3k', x: -11.5, z: 14.5, radius: 2.8 },
-  // Physical Diegetic Waste Encyclopedia Podium at Tempat Singgah
-  book_podium: { id: 'book_podium', x: -7.5, z: 10.5, radius: 1.9 },
-  // Tempat Singgah / Pos Alat (Diegetic Upgrade Hub — 4 physical racks/bays near Lapak Loak)
-  rack_bags: { id: 'rack_bags', x: -5.0, z: 10.5, radius: 2.1 },
-  rack_ppe: { id: 'rack_ppe', x: -1.7, z: 10.5, radius: 2.1 },
-  rack_tools: { id: 'rack_tools', x: 1.6, z: 10.5, radius: 2.1 },
-  rack_carts: { id: 'rack_carts', x: 5.0, z: 10.5, radius: 2.4 },
-  // Tier 2 Value-Add Machines (East)
-  washer: { id: 'washer', x: 10.5, z: 3.5, radius: 2.8 },
-  composter: { id: 'composter', x: 15.5, z: 3.5, radius: 2.8 },
-  crusher: { id: 'crusher', x: 10.5, z: 9.5, radius: 2.8 },
-  thrift: { id: 'thrift', x: 15.5, z: 9.5, radius: 2.8 },
-  press_rdf: { id: 'press_rdf', x: 13.0, z: 15.0, radius: 3.0 },
-  // Tier 2.5 Preview
-  pos_bot_preview: { id: 'pos_bot_preview', x: -4.0, z: 16.5, radius: 2.8 },
+  // Main Entrance & Weighbridge (West-South)
+  lapak_loak: { id: 'lapak_loak', x: -16.5, z: 5.5, radius: 3.3 },
+  // UPST Admin / Warung Kopi & Pos P3K (South-West Entrance)
+  warung_p3k: { id: 'warung_p3k', x: -16.5, z: 12.0, radius: 2.8 },
+  // Tempat Singgah / Pos Alat (South-West Corridor beside Entrance)
+  book_podium: { id: 'book_podium', x: -11.5, z: 10.5, radius: 1.9 },
+  rack_bags: { id: 'rack_bags', x: -8.8, z: 10.5, radius: 2.1 },
+  rack_ppe: { id: 'rack_ppe', x: -5.5, z: 10.5, radius: 2.1 },
+  rack_tools: { id: 'rack_tools', x: -2.2, z: 10.5, radius: 2.1 },
+  rack_carts: { id: 'rack_carts', x: 1.2, z: 10.5, radius: 2.4 },
+  // Composting & Processing Facility Strip (East-South along Haul Road)
+  washer: { id: 'washer', x: 9.5, z: 4.0, radius: 2.8 },
+  composter: { id: 'composter', x: 14.8, z: 4.0, radius: 2.8 },
+  crusher: { id: 'crusher', x: 9.5, z: 10.0, radius: 2.8 },
+  thrift: { id: 'thrift', x: 14.8, z: 10.0, radius: 2.8 },
+  press_rdf: { id: 'press_rdf', x: 12.2, z: 15.5, radius: 3.0 },
+  // Tier 2.5 Pos Bot Preview (near South Leachate Ponds / Landfill Mining Unit)
+  pos_bot_preview: { id: 'pos_bot_preview', x: -8.5, z: 16.5, radius: 2.8 },
 };
 
 export const INITIAL_MOUNTAIN_KG = 55_000_000_000; // 55,000,000 tons
