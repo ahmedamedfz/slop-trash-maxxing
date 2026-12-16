@@ -315,7 +315,8 @@ describe('PhysicalPileStore', () => {
         const dz = pile.z[i] - pile.z[j];
         const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
         const sumR = ir + pile.radius[j];
-        if (dist <= sumR + 0.05) {
+        // Require genuine underneath vertical support (ny = dy / dist >= 0.60), NOT sideways cantilever!
+        if (dist <= sumR + 0.05 && dy >= dist * 0.60) {
           supported = true;
           break;
         }

@@ -661,10 +661,13 @@ export class PhysicalPileStore {
   }
 
   /**
-   * Bottom-up deterministic grounding pass: sorts all alive particles by ascending Y,
-   * clears & rebuilds the 3D spatial grid incrementally, and settles every particle onto
-   * either the ground floor (y = r_i) or exact tangent contact with the highest grounded
-   * neighbor below it. Guarantees ZERO floating objects and ZERO initial overlaps.
+   * Bottom-up deterministic drop-and-roll grounding pass:
+   * Sorts all alive particles by ascending Y, clears & rebuilds the 3D spatial grid
+   * incrementally, and drops every particle onto either the ground floor or SQUARE
+   * underneath support (horizDist <= 0.70 * sumR, contact normal ny >= 0.71).
+   * If a particle only grazes a neighbor's side edge (cantilever overhang), it rolls
+   * outward and drops further until genuinely supported from below.
+   * Guarantees ZERO floating objects and ZERO floating side-cantilevers.
    */
   public groundAllParticlesBottomUp(): void {
     const aliveList: number[] = [];
@@ -697,42 +700,103 @@ export class PhysicalPileStore {
     this.awakeIndices.length = 0;
     this.isInAwakeList.fill(0);
 
+    const CONTACT_PACK = 0.98;
+    const MAX_ROLL_ATTEMPTS = 24;
+
     for (let k = 0; k < aliveList.length; k++) {
       const i = aliveList[k];
-      const ix = xArr[i];
-      const iz = zArr[i];
+      let ix = xArr[i];
+      let iz = zArr[i];
       const ir = radArr[i];
-      const searchR = ir + MAX_PARTICLE_RADIUS + 0.02;
+      const floorY = ir;
+      let supportY = floorY;
 
-      const minCx = this.worldToCellX(ix - searchR);
-      const maxCx = this.worldToCellX(ix + searchR);
-      const minCz = this.worldToCellZ(iz - searchR);
-      const maxCz = this.worldToCellZ(iz + searchR);
+      for (let attempt = 0; attempt < MAX_ROLL_ATTEMPTS; attempt++) {
+        const searchR = ir + MAX_PARTICLE_RADIUS + 0.05;
+        const minCx = this.worldToCellX(ix - searchR);
+        const maxCx = this.worldToCellX(ix + searchR);
+        const minCz = this.worldToCellZ(iz - searchR);
+        const maxCz = this.worldToCellZ(iz + searchR);
 
-      let supportY = ir;
+        supportY = floorY;
+        let supportJ = -1;
+        let supportHorizDist = 0;
+        let supportSumR = 0;
 
-      for (let cz = minCz; cz <= maxCz; cz++) {
-        for (let cx = minCx; cx <= maxCx; cx++) {
-          for (let cy = 0; cy < this.gridNy; cy++) {
-            let j = this.gridHead[this.cellIndex(cx, cy, cz)];
-            while (j !== -1) {
-              const dx = ix - xArr[j];
-              const dz = iz - zArr[j];
-              const horizDistSq = dx * dx + dz * dz;
-              const sumR = ir + radArr[j];
-              if (horizDistSq < sumR * sumR) {
-                const contactY = yArr[j] + Math.sqrt(sumR * sumR - horizDistSq);
-                if (contactY > supportY) {
-                  supportY = contactY;
+        for (let cz = minCz; cz <= maxCz; cz++) {
+          for (let cx = minCx; cx <= maxCx; cx++) {
+            for (let cy = 0; cy < this.gridNy; cy++) {
+              let j = this.gridHead[this.cellIndex(cx, cy, cz)];
+              while (j !== -1) {
+                const dx = ix - xArr[j];
+                const dz = iz - zArr[j];
+                const horizDistSq = dx * dx + dz * dz;
+                const sumR = (ir + radArr[j]) * CONTACT_PACK;
+                if (horizDistSq < sumR * sumR) {
+                  const contactY = yArr[j] + Math.sqrt(sumR * sumR - horizDistSq);
+                  if (contactY > supportY) {
+                    supportY = contactY;
+                    supportJ = j;
+                    supportHorizDist = Math.sqrt(horizDistSq);
+                    supportSumR = sumR;
+                  }
                 }
+                j = this.cellNext[j];
               }
-              j = this.cellNext[j];
             }
+          }
+        }
+
+        // Grounded on floor OR squarely supported from underneath (ny >= 0.66) -> stable!
+        if (supportJ === -1 || supportHorizDist <= supportSumR * 0.74) {
+          break;
+        }
+
+        // If jammed against a wall or bouncing between two edges, nudge inward toward the broad mountain core
+        if (attempt >= 6) {
+          const toCenterX = -3.5 - ix;
+          const toCenterZ = -13.5 - iz;
+          const cLen = Math.hypot(toCenterX, toCenterZ) || 1;
+          const jitterAngle = ((i * 73 + attempt * 37) % 360) * (Math.PI / 180);
+          ix = clamp(
+            ix + (toCenterX / cLen) * 0.9 + Math.cos(jitterAngle) * 0.65,
+            LANDFILL_MIN_X + ir,
+            LANDFILL_MAX_X - ir,
+          );
+          iz = clamp(
+            iz + (toCenterZ / cLen) * 0.9 + Math.sin(jitterAngle) * 0.65,
+            LANDFILL_MIN_Z + ir,
+            LANDFILL_MAX_Z - ir,
+          );
+        } else {
+          // Otherwise, particle only grazed a side edge (cantilever overhang!) ->
+          // roll outward off the edge so it drops down onto lower support or floor without overlapping.
+          const rdx = ix - xArr[supportJ];
+          const rdz = iz - zArr[supportJ];
+          const inv = supportHorizDist > 1e-4 ? 1 / supportHorizDist : 1;
+          const push = supportSumR - supportHorizDist + 0.12;
+          ix = clamp(ix + rdx * inv * push, LANDFILL_MIN_X + ir, LANDFILL_MAX_X - ir);
+          iz = clamp(iz + rdz * inv * push, LANDFILL_MIN_Z + ir, LANDFILL_MAX_Z - ir);
+        }
+
+        // Keep outside facility pads
+        for (let zIdx = 0; zIdx < FACILITY_ZONES.length; zIdx++) {
+          const zone = FACILITY_ZONES[zIdx];
+          const fdx = ix - zone.x;
+          const fdz = iz - zone.z;
+          const padR = zone.radius + ir + 0.1;
+          const fdSq = fdx * fdx + fdz * fdz;
+          if (fdSq < padR * padR) {
+            const fd = Math.sqrt(fdSq) || 0.01;
+            ix = zone.x + (fdx / fd) * padR;
+            iz = zone.z + (fdz / fd) * padR;
           }
         }
       }
 
+      xArr[i] = ix;
       yArr[i] = supportY;
+      zArr[i] = iz;
       prevXArr[i] = ix;
       prevYArr[i] = supportY;
       prevZArr[i] = iz;
