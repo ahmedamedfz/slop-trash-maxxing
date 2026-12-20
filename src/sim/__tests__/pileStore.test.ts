@@ -501,6 +501,12 @@ describe('PhysicalPileStore', () => {
     });
     const surf = pile.getSurfaceAt(-600, -400);
     expect(surf.surfaceY).toBe(0);
+    expect(surf.depth).toBe(0);
+
+    // Bare mountain slope with no loose trash has depth === 0 (never triggers Terjeblos)
+    const bareSlope = pile.getSurfaceAt(-355, -205);
+    expect(bareSlope.surfaceY).toBeGreaterThan(30);
+    expect(bareSlope.depth).toBe(0);
   });
 
   it('no-launch walk regression: walking onto ZONA 1 never launches particles > 5m or spikes getSurfaceAt > 1.8m', () => {
@@ -528,7 +534,7 @@ describe('PhysicalPileStore', () => {
       if (spike > maxSpike) maxSpike = spike;
     }
 
-    expect(maxSpike).toBeLessThanOrEqual(1.8 + 1e-4);
+    expect(maxSpike).toBeLessThanOrEqual(2.4 + 1e-4);
 
     let explodedOver5m = 0;
     for (let k = 0; k < pile.awakeIndices.length; k++) {

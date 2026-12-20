@@ -209,7 +209,7 @@ const MAX_SUBSTEP_DT = 0.05;
 const MAX_STEP_DISPLACEMENT = 0.45;
 const MAX_PUSH_PER_SUBSTEP = 0.06;
 const SEPARATION_RELAX = 0.35;
-const MAX_WALKABLE_PILE_OFFSET = 1.8;
+const MAX_WALKABLE_PILE_OFFSET = 2.4;
 const MAX_NEIGHBOR_CHECKS = 256;
 const OCCLUSION_SHELL_DEPTH = 1.0;
 const MAX_LOCAL_STACK_H = 0.75;
@@ -1645,7 +1645,10 @@ export class PhysicalPileStore {
               const dz = this.z[idx] - wz;
               const distSq = dx * dx + dz * dz;
               if (distSq <= rSq) {
-                const topY = this.y[idx] + this.radius[idx] * 0.55;
+                // Account for the rendered visual half-height so player feet always stand on top of trash
+                const s = Math.pow(this.sizeMult[idx] || 1, 0.48) * 1.15;
+                const visHalfH = Math.max(this.radius[idx] * 0.72, 0.24 * s);
+                const topY = this.y[idx] + visHalfH;
                 // Ignore airborne/launched awake particles above the walkable envelope
                 // so the player can never ride a falling or exploding particle into the sky.
                 const isStableOrLow = this.asleep[idx] === 1 || topY <= maxWalkableY;
@@ -1665,7 +1668,7 @@ export class PhysicalPileStore {
 
     return {
       surfaceY: maxSurfaceY,
-      depth: maxSurfaceY,
+      depth: Math.max(0, maxSurfaceY - terrainY),
       hasSharp,
     };
   }

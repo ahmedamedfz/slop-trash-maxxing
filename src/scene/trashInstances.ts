@@ -995,7 +995,7 @@ export class TrashInstanceManager {
         culling.enableHlod && nearStride === 1
           ? 1.0
           : nearStride > 1
-            ? Math.min(1.65, Math.sqrt(nearStride) * 0.88)
+            ? Math.min(1.18, Math.sqrt(nearStride) * 0.65)
             : 1.0;
 
       // Pass 1: Detailed near chunks (0..hlodDetailRadius) get highest pool priority at 1.0x scale

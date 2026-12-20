@@ -920,10 +920,10 @@ export class GameScene {
     const maxClimbStep = 6.0 * dt;
     this.playerY += Math.min(maxClimbStep, deltaY);
 
-    // Wake only top-surface trash cells under player footsteps so the sleeping foundation stays solid
+    // Wake only top-surface trash cells when actually walking (ignores tiny jitter so [F] list stays stable)
     const movedDist = Math.hypot(this.playerX - prevX, this.playerZ - prevZ);
-    if (movedDist > 0.008) {
-      const minY = Math.max(0.2, surface.surfaceY - 0.75);
+    if (movedDist > 0.04) {
+      const minY = Math.max(0.2, surface.surfaceY - 0.65);
       (
         this.pileStore.wakeRadius as (
           wx: number,
@@ -931,7 +931,7 @@ export class GameScene {
           searchRadius: number,
           minY?: number,
         ) => void
-      ).call(this.pileStore, this.playerX, this.playerZ, 1.15, minY);
+      ).call(this.pileStore, this.playerX, this.playerZ, 0.95, minY);
     }
 
     // Roll Terjeblos sink-trap chance when moving over deep loose trash
