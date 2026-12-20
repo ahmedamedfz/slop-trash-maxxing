@@ -739,6 +739,8 @@ describe('engine', () => {
         hand_magnet: 1,
         handcart: 1,
         motor_cart: 1,
+        respirator_mask: 1,
+        hazmat_suit: 1,
         apd_full: 1,
       },
       machines: {

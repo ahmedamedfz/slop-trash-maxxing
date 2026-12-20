@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { MATERIAL_BY_ID } from '../sim/config/materialCatalog';
 import { getBagCapacity, getBagUsedCount } from '../sim/tagEngine';
 import type { BagId, GameState } from '../sim/types';
 
@@ -48,6 +49,8 @@ export class PlayerCharacterMesh {
   private readonly handMagnet: THREE.Group;
   private readonly sacksInstanced: THREE.InstancedMesh;
   private readonly starterBottle: THREE.Mesh;
+  private readonly carriedCargoMesh: THREE.Mesh;
+  private readonly carriedCargoMat: THREE.MeshStandardMaterial;
   private readonly handcartGroup: THREE.Group;
   private readonly handcartCargo: THREE.Group;
   private readonly motorCartGroup: THREE.Group;
@@ -314,6 +317,18 @@ export class PlayerCharacterMesh {
     this.starterBottle.rotation.x = 0.35;
     this.starterBottle.visible = false;
     this.rightArmPivot.add(this.starterBottle);
+
+    // Physical bulky carried cargo (25 kg bale / drum / sack on shoulder or inside cart bed!)
+    this.carriedCargoMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.72 }),
+    );
+    this.carriedCargoMesh = new THREE.Mesh(
+      this.trackGeo(new THREE.BoxGeometry(0.72, 0.52, 0.56)),
+      this.carriedCargoMat,
+    );
+    this.carriedCargoMesh.visible = false;
+    this.carriedCargoMesh.castShadow = true;
+    this.group.add(this.carriedCargoMesh);
 
     // Equipped Vehicle 1: Push Handcart (Gerobak Dorong) with diegetic rising trash pile
     this.handcartGroup = new THREE.Group();
@@ -631,6 +646,32 @@ export class PlayerCharacterMesh {
         this.motorCartCargo.scale.set(scXZ, scY, scXZ);
         this.motorCartCargo.position.y = 0.54 + totalFillRatio * 0.28;
       }
+    }
+
+    // Physical carriedCargo mesh (bale/drum/sack visibly hoisted on shoulder or inside cart bed!)
+    const cargo = state.player.carriedCargo;
+    if (cargo && cargo.kg > 0.01) {
+      const matDef = MATERIAL_BY_ID[cargo.materialId];
+      if (matDef) {
+        this.carriedCargoMat.color.set(matDef.colorHex);
+      }
+      const scaleMult = Math.min(1.45, Math.max(0.75, 0.75 + cargo.kg / 60));
+      this.carriedCargoMesh.scale.set(scaleMult, scaleMult, scaleMult);
+      if (hasMotorCart) {
+        this.carriedCargoMesh.position.set(0, 0.85, 1.05);
+        this.carriedCargoMesh.rotation.set(0, 0, 0);
+      } else if (hasHandcart) {
+        this.carriedCargoMesh.position.set(0, 0.76, 0.92);
+        this.carriedCargoMesh.rotation.set(0, 0, 0);
+      } else {
+        // Bare-handed "nguli": hoisted high on right shoulder with slight wobble
+        const wobble = Math.sin(this.walkPhase * 1.4) * 0.05;
+        this.carriedCargoMesh.position.set(0.28, 1.52, -0.05);
+        this.carriedCargoMesh.rotation.set(wobble, 0.15, wobble * 1.4);
+      }
+      this.carriedCargoMesh.visible = true;
+    } else {
+      this.carriedCargoMesh.visible = false;
     }
   }
 

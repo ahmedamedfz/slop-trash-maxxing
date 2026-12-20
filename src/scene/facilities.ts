@@ -5,6 +5,7 @@ import {
   MACHINE_DEFS,
   MACHINE_IDS,
 } from '../sim/config/machines';
+import type { FacilityEcsWorld } from '../sim/ecs/types';
 import { WORLD_ZONES, type GameState, type MachineId, type PadId } from '../sim/types';
 import { StationCompoundsManager } from './stationCompounds';
 import type { ProceduralTextureSet } from './textures';
@@ -134,16 +135,11 @@ export class FacilitiesManager {
     this.toolHub = new ToolHubManager(textures);
     this.group.add(this.toolHub.group);
 
-    // Shared InstancedMesh for all locked machine holo-signs (1 draw call for all 5!)
+    // Legacy 5 machine buildings are retired in favor of StationCompoundsManager (22 stations, zero 3D overlap).
     this.lockedMachinesInst = this.buildLockedMachinesInstanced();
-
-    // Shared InstancedMesh for all 5 active machine beacons (1 draw call!)
+    this.lockedMachinesInst.visible = false;
     this.beaconsInst = this.buildMachineBeaconsInstanced();
-
-    // 5 Tier 2 Value-Add Machines with floating world-space gauges
-    for (let i = 0; i < MACHINE_IDS.length; i++) {
-      this.buildMachinePad(MACHINE_IDS[i], i, textures);
-    }
+    this.beaconsInst.visible = false;
 
     // Tier 2.5 Pos Pekerja / Bot preview pad (Netralisasi B3)
     this.buildPosBotPreview(textures);
@@ -181,9 +177,12 @@ export class FacilitiesManager {
       }),
     );
 
-    const ringInst = new THREE.InstancedMesh(unitRingGeo, ringMat, ALL_PAD_IDS.length);
-    for (let i = 0; i < ALL_PAD_IDS.length; i++) {
-      const id = ALL_PAD_IDS[i];
+    const visiblePadIds = ALL_PAD_IDS.filter(
+      (id) => !MACHINE_IDS.includes(id as MachineId),
+    );
+    const ringInst = new THREE.InstancedMesh(unitRingGeo, ringMat, visiblePadIds.length);
+    for (let i = 0; i < visiblePadIds.length; i++) {
+      const id = visiblePadIds[i];
       const zone = WORLD_ZONES[id];
       _dummy.position.set(zone.x, 0.03, zone.z);
       _dummy.rotation.set(0, 0, 0);
@@ -497,39 +496,9 @@ export class FacilitiesManager {
         accent: '#ef4444',
       },
       {
-        id: 'composter',
-        title: 'PLANT KOMPOSTING',
-        subtitle: 'KOMPOS & MAGGOT BSF [F]',
-        accent: MACHINE_DEFS.composter.accentHex,
-      },
-      {
-        id: 'washer',
-        title: 'PUSAT CUCI LIMBAH',
-        subtitle: 'BERSIHKAN SAMPAH KOTOR [F]',
-        accent: MACHINE_DEFS.washer.accentHex,
-      },
-      {
-        id: 'thrift',
-        title: 'PUSAT GARMEN THRIFT',
-        subtitle: 'OLAH TEKSTIL & KAIN [F]',
-        accent: MACHINE_DEFS.thrift.accentHex,
-      },
-      {
-        id: 'crusher',
-        title: 'SMELTER LOGAM BEKAS',
-        subtitle: 'PRES LOGAM & KACA [F]',
-        accent: MACHINE_DEFS.crusher.accentHex,
-      },
-      {
-        id: 'press_rdf',
-        title: 'PLANT BIJIH PLASTIK',
-        subtitle: 'PRESS RDF & PELLET [F]',
-        accent: MACHINE_DEFS.press_rdf.accentHex,
-      },
-      {
         id: 'pos_bot_preview',
-        title: 'NETRALISASI ZAT B3',
-        subtitle: 'TIER 2.5 · POS PEKERJA & BOT',
+        title: 'POS PEKERJA & LOGISTIK',
+        subtitle: 'TIER 2.5 · ARMADA & RUTE [F]',
         accent: '#facc15',
       },
     ];
@@ -789,7 +758,7 @@ export class FacilitiesManager {
     texture.needsUpdate = true;
   }
 
-  private buildMachinePad(id: MachineId, index: number, _textures: ProceduralTextureSet): void {
+  protected buildMachinePad(id: MachineId, index: number, _textures: ProceduralTextureSet): void {
     const zone = WORLD_ZONES[id];
     const def = MACHINE_DEFS[id];
     const root = new THREE.Group();
@@ -1045,6 +1014,7 @@ export class FacilitiesManager {
     camX?: number,
     camZ?: number,
     isAerial = false,
+    liveFacilityWorld?: FacilityEcsWorld | null,
   ): void {
     this.elapsed += dt;
 
@@ -1075,8 +1045,8 @@ export class FacilitiesManager {
     // Sync Tempat Singgah / Pos Alat physical racks & signboards
     this.toolHub.sync(state);
 
-    // Sync 22-station compound shells & roof status beacons (falls back to serialized facilityWorld)
-    this.stationCompounds.sync(dt, null, state.facilityWorld ?? null);
+    // Sync 22-station compound shells & roof status beacons (real-time liveFacilityWorld preferred!)
+    this.stationCompounds.sync(dt, liveFacilityWorld ?? null, state.facilityWorld ?? null);
 
     let lockedMask = 0;
     let activeBeaconCount = 0;

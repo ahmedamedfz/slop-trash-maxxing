@@ -131,8 +131,8 @@ function createClusterSignboardAtlas(): {
   const mesh = new THREE.InstancedMesh(geo, mat, CLUSTER_IDS.length);
   for (let i = 0; i < CLUSTER_IDS.length; i++) {
     const def = STATION_CLUSTERS[CLUSTER_IDS[i]];
-    // Place cluster gate sign on the East roadside facing the service road
-    _dummy.position.set(def.centerX + 13.5, 5.1, def.centerZ);
+    // Place cluster gate sign overhead at the East roadside edge clear of individual bays
+    _dummy.position.set(def.centerX + 15.5, 5.8, def.centerZ);
     _dummy.rotation.set(0, Math.PI / 2, 0);
     _dummy.scale.set(1, 1, 1);
     _dummy.updateMatrix();

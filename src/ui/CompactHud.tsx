@@ -35,12 +35,21 @@ function formatTruckCountdown(sec: number): string {
   return formatCountdown(clamped);
 }
 
+export interface CompassTarget {
+  label: string;
+  x: number;
+  z: number;
+  colorClass: string;
+  urgent?: boolean;
+}
+
 export interface CompactHudProps {
   state: GameState;
   lang: Language;
   quality: QualityPreset;
   muted: boolean;
   pileObjectCount?: number;
+  compassTargets?: readonly CompassTarget[];
   onToggleLang: () => void;
   onCycleQuality: () => void;
   onToggleMute: () => void;
@@ -55,6 +64,7 @@ export function CompactHud({
   quality,
   muted,
   pileObjectCount,
+  compassTargets,
   onToggleLang,
   onCycleQuality,
   onToggleMute,
@@ -277,6 +287,39 @@ export function CompactHud({
           {confirmingReset && <span className="pr-0.5 text-[10px]">{dict.resetSave}?</span>}
         </button>
       </div>
+
+      {/* Compact Compass / Landmark Radar Strip (F0e) */}
+      {compassTargets && compassTargets.length > 0 && (
+        <div
+          className={`pointer-events-none fixed top-14 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full px-3 py-1 text-[10px] font-bold sm:top-12 ${UI_THEME.pillSurface}`}
+        >
+          {compassTargets.map((t) => {
+            const dx = t.x - state.player.x;
+            const dz = t.z - state.player.z;
+            const dist = Math.round(Math.hypot(dx, dz));
+            const arrow =
+              Math.abs(dx) > Math.abs(dz)
+                ? dx > 0
+                  ? '→'
+                  : '←'
+                : dz > 0
+                  ? '↓'
+                  : '↑';
+            return (
+              <span
+                key={t.label}
+                className={`inline-flex items-center gap-1 whitespace-nowrap ${t.colorClass} ${
+                  t.urgent ? 'animate-pulse font-black' : ''
+                }`}
+              >
+                <span className="font-mono text-[11px]">{arrow}</span>
+                <span>{t.label}</span>
+                <span className="font-mono opacity-80">{dist}m</span>
+              </span>
+            );
+          })}
+        </div>
+      )}
     </header>
   );
 }

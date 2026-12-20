@@ -24,7 +24,19 @@ import type { Language } from '../sim/types';
 import { formatRupiah } from '../i18n';
 import { UI_THEME } from './theme';
 
-export const WORKER_HIRE_COST_RP = 12_000;
+export const WORKER_HIRE_COST_RP = 75_000;
+export const TIER_25_MIN_STATIONS = 3;
+export const TIER_25_MIN_CLEARED_KG = 1_000;
+
+export function isTier25Unlocked(world: FacilityEcsWorld | null | undefined, totalClearedKg: number): boolean {
+  if (totalClearedKg >= TIER_25_MIN_CLEARED_KG) return true;
+  if (!world) return false;
+  let unlocked = 0;
+  for (let i = 0; i < STATION_CATALOG.length; i++) {
+    if (world.machines[STATION_CATALOG[i].id].level > 0) unlocked++;
+  }
+  return unlocked >= TIER_25_MIN_STATIONS;
+}
 export const VEHICLE_UPGRADE_COSTS: Readonly<Record<WorkerVehicleTier, number>> = {
   [WorkerVehicleTier.FOOT]: 0,
   [WorkerVehicleTier.HANDCART]: 15_000,

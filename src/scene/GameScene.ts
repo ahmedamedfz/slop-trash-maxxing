@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { DEFAULT_WORLD_TUNING } from '../sim/config/gameConfig';
+import {
+  STATION_CATALOG,
+  getStationPortWorldPos,
+  type StationId,
+} from '../sim/config/stationCatalog';
 import type { FacilityEcsWorld, LogisticsRoute, WorkerSoAStore } from '../sim/ecs/types';
+import { computeNguliEncumbrance } from '../sim/nguliCargo';
 import { PhysicalPileStore } from '../sim/pileStore';
 import {
   WORLD_ZONES,
@@ -19,11 +25,16 @@ import { TrashInstanceManager, type CullingSettings } from './trashInstances';
 import { OrangeGarbageTruck } from './truck';
 import { WorkerInstancedManager } from './workerInstanced';
 
+export type ActiveStationPort =
+  | { kind: 'station'; stationId: StationId; direction: 'in' | 'out'; portId: string }
+  | { kind: 'staging'; pileId: 'staging_yard_central'; portId: string };
+
 export interface GameSceneCallbacks {
   /** Kept optional for backwards compatibility; walk-over auto-pickup is strictly disabled. */
   onRequestPickTrash?: (uid: string) => void;
   onPlayerMove: (x: number, z: number) => void;
   onActivePadChange: (padId: PadId | null) => void;
+  onActiveStationPortChange?: (port: ActiveStationPort | null) => void;
   onInspectDepthTeaser: () => void;
   onTriggerSinkTrap?: (hasSharpInCell: boolean, depthMeters: number) => void;
 }
@@ -42,6 +53,41 @@ export interface PlayerScreenAnchor {
 }
 
 const PAD_IDS = Object.keys(WORLD_ZONES) as PadId[];
+
+interface StaticPortProximityEntry {
+  port: ActiveStationPort;
+  x: number;
+  z: number;
+  radiusSq: number;
+}
+
+const ALL_IO_PORTS: readonly StaticPortProximityEntry[] = (() => {
+  const list: StaticPortProximityEntry[] = [];
+  for (let i = 0; i < STATION_CATALOG.length; i++) {
+    const st = STATION_CATALOG[i];
+    const inPos = getStationPortWorldPos(st.id, 'in');
+    const outPos = getStationPortWorldPos(st.id, 'out');
+    list.push({
+      port: { kind: 'station', stationId: st.id, direction: 'in', portId: `${st.id}:in` },
+      x: inPos.x,
+      z: inPos.z,
+      radiusSq: 2.9 * 2.9,
+    });
+    list.push({
+      port: { kind: 'station', stationId: st.id, direction: 'out', portId: `${st.id}:out` },
+      x: outPos.x,
+      z: outPos.z,
+      radiusSq: 2.9 * 2.9,
+    });
+  }
+  list.push({
+    port: { kind: 'staging', pileId: 'staging_yard_central', portId: 'staging_yard_central:both' },
+    x: -414,
+    z: 314,
+    radiusSq: 4.5 * 4.5,
+  });
+  return list;
+})();
 
 // Playable true 1:1 1.6 km × 1.1 km TPST Bantar Gebang walk bounds (player can explore all 5 zones & facilities)
 const MIN_X = -650.0;
@@ -275,6 +321,7 @@ export class GameScene {
   private lastReportedZ = -20;
   private moveReportAccum = 0;
   private activePadId: PadId | null = null;
+  private activeStationPortId: string | null = null;
 
   // Input state
   private readonly keysDown = new Set<string>();
@@ -299,6 +346,7 @@ export class GameScene {
   };
   private enablePhysicsCulling = Boolean(DEFAULT_WORLD_TUNING.enablePhysicsCulling);
   private physicsCullRadius = DEFAULT_WORLD_TUNING.physicsCullRadius ?? 52;
+  private debugSpeedMult = 1;
 
   // Animation loop state
   private rafId = 0;
@@ -951,6 +999,7 @@ export class GameScene {
           this.camera.position.x,
           this.camera.position.z,
           isAerial || !this.cullingSettings.enableDistanceCulling,
+          this.liveFacilityWorld,
         );
       }
       if (this.liveFacilityWorld) {
@@ -1001,6 +1050,9 @@ export class GameScene {
         } else if ((state.player.dirtyFeedbackTimerSec ?? 0) > 0) {
           speed *= 0.72;
         }
+        // Physical "nguli" encumbrance penalty (-45% speed when hauling >= 15 kg without cart)
+        speed *= computeNguliEncumbrance(state.player.carriedCargo, state.tools).speedMultiplier;
+        speed *= this.debugSpeedMult;
       }
 
       // Keyboard WASD (plus Arrow keys when not scrolling the [F] UI list) relative to chase camera yaw
@@ -1143,6 +1195,27 @@ export class GameScene {
     if (foundPad !== this.activePadId) {
       this.activePadId = foundPad;
       this.callbacks.onActivePadChange(foundPad);
+    }
+
+    // Check proximity across all 45 I/O pads (22 Green In + 22 Orange Out + staging_yard_central)
+    if (this.callbacks.onActiveStationPortChange) {
+      let foundPort: ActiveStationPort | null = null;
+      let bestPortDistSq = Infinity;
+      for (let i = 0; i < ALL_IO_PORTS.length; i++) {
+        const entry = ALL_IO_PORTS[i];
+        const dx = this.playerX - entry.x;
+        const dz = this.playerZ - entry.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq <= entry.radiusSq && dSq < bestPortDistSq) {
+          bestPortDistSq = dSq;
+          foundPort = entry.port;
+        }
+      }
+      const nextPortId = foundPort ? foundPort.portId : null;
+      if (nextPortId !== this.activeStationPortId) {
+        this.activeStationPortId = nextPortId;
+        this.callbacks.onActiveStationPortChange(foundPort);
+      }
     }
   }
 
@@ -1401,6 +1474,25 @@ export class GameScene {
 
   public setShowLogisticsRoutes(visible: boolean): void {
     this.workerInstanced.setShowLogisticsRoutes(visible);
+  }
+
+  public setDebugSpeedMultiplier(mult: number): void {
+    this.debugSpeedMult = Math.max(0.5, Math.min(12, Number.isFinite(mult) ? mult : 1));
+  }
+
+  public teleportPlayer(x: number, z: number): void {
+    const cx = Math.max(MIN_X, Math.min(MAX_X, x));
+    const cz = Math.max(MIN_Z, Math.min(MAX_Z, z));
+    this.playerX = cx;
+    this.playerZ = cz;
+    this.playerY = this.pileStore.getSurfaceAt(cx, cz).surfaceY;
+    this.targetX = null;
+    this.targetZ = null;
+    this.moveMarker.visible = false;
+    this.lastReportedX = cx;
+    this.lastReportedZ = cz;
+    this.camTarget.set(cx, this.playerY + 1.35, cz);
+    this.callbacks.onPlayerMove(cx, cz);
   }
 
   public dispose(): void {

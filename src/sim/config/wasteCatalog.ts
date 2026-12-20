@@ -82,7 +82,7 @@ export const WASTE_CATALOG: readonly WasteItemDef[] = [
     tags: ['Organic', 'Combustible'],
     unitWeightKg: 0.5,
     baseRawRpPerKg: 1200,
-    enabledInPhase1: false,
+    enabledInPhase1: true,
     colorHex: '#bc6c25',
     accentHex: '#dda15e',
     recipes: [
@@ -115,7 +115,7 @@ export const WASTE_CATALOG: readonly WasteItemDef[] = [
     tags: ['Organic', 'Combustible', 'Reusable', 'Hard'],
     unitWeightKg: 2.5,
     baseRawRpPerKg: 2000,
-    enabledInPhase1: false,
+    enabledInPhase1: true,
     colorHex: '#9c6644',
     accentHex: '#e6ccb2',
     recipes: [
@@ -182,7 +182,7 @@ export const WASTE_CATALOG: readonly WasteItemDef[] = [
     tags: ['Organic', 'Combustible', 'Dirty'],
     unitWeightKg: 0.3,
     baseRawRpPerKg: 900,
-    enabledInPhase1: false,
+    enabledInPhase1: true,
     colorHex: '#a98467',
     accentHex: '#6c584c',
     recipes: [
@@ -249,7 +249,7 @@ export const WASTE_CATALOG: readonly WasteItemDef[] = [
     tags: ['Synthetic', 'Combustible', 'Recyclable'],
     unitWeightKg: 0.8,
     baseRawRpPerKg: 1800,
-    enabledInPhase1: false,
+    enabledInPhase1: true,
     colorHex: '#6d597a',
     accentHex: '#b56576',
     recipes: [
@@ -333,7 +333,7 @@ export const WASTE_CATALOG: readonly WasteItemDef[] = [
     tags: ['Recyclable', 'Synthetic', 'Hard', 'Reusable'],
     unitWeightKg: 1.0,
     baseRawRpPerKg: 3600,
-    enabledInPhase1: false,
+    enabledInPhase1: true,
     colorHex: '#fb8500',
     accentHex: '#ffb703',
     recipes: [
@@ -399,7 +399,7 @@ export const WASTE_CATALOG: readonly WasteItemDef[] = [
     tags: ['Synthetic', 'Combustible', 'Toxic'],
     unitWeightKg: 0.2,
     baseRawRpPerKg: 2600,
-    enabledInPhase1: false,
+    enabledInPhase1: true,
     colorHex: '#f8fafc',
     accentHex: '#cbd5e1',
     recipes: [
@@ -423,7 +423,7 @@ export const WASTE_CATALOG: readonly WasteItemDef[] = [
     tags: ['Synthetic', 'Combustible', 'Reusable', 'Hard'],
     unitWeightKg: 3.5,
     baseRawRpPerKg: 2400,
-    enabledInPhase1: false,
+    enabledInPhase1: true,
     colorHex: '#334155',
     accentHex: '#64748b',
     recipes: [
@@ -505,7 +505,7 @@ export const WASTE_CATALOG: readonly WasteItemDef[] = [
     tags: ['Metallic', 'Toxic', 'Hard'],
     unitWeightKg: 0.7,
     baseRawRpPerKg: 5000,
-    enabledInPhase1: false,
+    enabledInPhase1: true,
     colorHex: '#eab308',
     accentHex: '#ef4444',
     recipes: [
@@ -529,7 +529,7 @@ export const WASTE_CATALOG: readonly WasteItemDef[] = [
     tags: ['Reusable', 'Recyclable', 'Hard'],
     unitWeightKg: 0.9,
     baseRawRpPerKg: 4000,
-    enabledInPhase1: false,
+    enabledInPhase1: true,
     colorHex: '#10b981',
     accentHex: '#a7f3d0',
     recipes: [
@@ -579,7 +579,7 @@ export const WASTE_CATALOG: readonly WasteItemDef[] = [
     tags: ['Toxic', 'Metallic', 'Precious'],
     unitWeightKg: 0.4,
     baseRawRpPerKg: 14000,
-    enabledInPhase1: false,
+    enabledInPhase1: true,
     colorHex: '#f59e0b',
     accentHex: '#1e293b',
     recipes: [],
@@ -594,7 +594,7 @@ export const WASTE_CATALOG: readonly WasteItemDef[] = [
     tags: ['Toxic', 'Sharp', 'Precious'],
     unitWeightKg: 0.45,
     baseRawRpPerKg: 12000,
-    enabledInPhase1: false,
+    enabledInPhase1: true,
     colorHex: '#fef08a',
     accentHex: '#94a3b8',
     recipes: [],
@@ -609,7 +609,7 @@ export const WASTE_CATALOG: readonly WasteItemDef[] = [
     tags: ['Precious', 'Toxic', 'Metallic', 'Reusable', 'Synthetic'],
     unitWeightKg: 0.6,
     baseRawRpPerKg: 28000,
-    enabledInPhase1: false,
+    enabledInPhase1: true,
     colorHex: '#6366f1',
     accentHex: '#facc15',
     recipes: [
@@ -633,7 +633,7 @@ export const WASTE_CATALOG: readonly WasteItemDef[] = [
     tags: ['Synthetic', 'Dirty', 'Toxic'],
     unitWeightKg: 0.7,
     baseRawRpPerKg: 1000,
-    enabledInPhase1: false,
+    enabledInPhase1: true,
     colorHex: '#ec4899',
     accentHex: '#fce7f3',
     recipes: [],

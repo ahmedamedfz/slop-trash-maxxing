@@ -34,38 +34,42 @@ Setiap Builder Agent **WAJIB** mengikuti 4 langkah berikut tanpa terkecuali:
    - Saat menaikkan `SAVE_VERSION` (`1 → 2`), `src/adapters/persistence.ts` **wajib** tetap menerima save v1 dan memigrasikannya via `migrateSaveV1ToV2()` agar progres pemain lama tidak hilang.
    - Tabel baru pada `src/adapters/configLoader.ts` wajib bersifat *best-effort* dengan fallback lokal di `validateGameConfig()`.
 
-### Langkah 3 — Setelah Selesai Coding (Submit Proof of Work)
+### Langkah 3 — Setelah Selesai Coding (Submit Proof of Work + WebGL Playtest Evidence)
 1. **JANGAN mencentang `[x]` sendiri!** Biarkan status task di `PROJECT_CHECKLIST.md` tetap `[/]` (*Awaiting PM Review*).
-2. Jalankan seluruh gerbang verifikasi:
+2. Jalankan seluruh gerbang verifikasi otomatis:
    ```bash
    pnpm lint
    pnpm test
    pnpm build
    ```
-3. Tambahkan baris baru pada **Bagian 4: Proof of Work (PoW) & PM Review Log** di `PROJECT_CHECKLIST.md` dengan status `AWAITING PM REVIEW` yang memuat **Proof of Work** berikut:
+3. **Wajib WebGL Gameplay Playtest & Bukti Visual (untuk setiap task yang menyentuh gameplay, `src/scene/`, `src/ui/`, atau `src/App.tsx`):**
+   - Jalankan build nyata di browser ber-WebGL (`pnpm build && pnpm preview` via Playwright/Chromium dengan WebGL aktif) dan uji alur gameplay utamanya secara langsung (bukan hanya unit test!).
+   - Simpan **screenshot** (`.png`/`.jpg` untuk momen kunci: spawn, interaksi 3D, UI/HUD, kondisi aktif) dan **rekaman video gameplay singkat** (`.webm`/`.mp4`) ke folder lokal `qa_artifacts/<phase_id>/` *(sudah masuk `.gitignore` agar tidak membebani git)*.
+   - Verifikasi live: `0` WebGL/console error, `0` HTTP 404, dan `renderer.info.render.calls < 80` pada kualitas `High`.
+4. Tambahkan baris baru pada **Bagian 4: Proof of Work (PoW) & PM Review Log** di `PROJECT_CHECKLIST.md` dengan status `AWAITING PM REVIEW` yang memuat **Proof of Work** berikut:
    - **Task ID & Commit Hash** (atau ringkasan diff jika belum di-commit).
    - **Daftar file** yang dibuat / diubah.
    - **Output aktual** dari `pnpm lint`, `pnpm test` (jumlah test lulus & durasi), dan `pnpm build`.
-   - **Bukti kepatuhan constraint:**
-     - Untuk task `src/sim/`: bukti 0 import forbidden, hasil uji konservasi massa / benchmark tick.
-     - Untuk task `src/scene/`: estimasi/pengukuran draw calls (`< 80`), konfirmasi `FACILITY_YAW` & 0 per-frame allocation.
-     - Untuk task `src/ui/`: konfirmasi bilingual (`ID` & `EN`) & konsistensi token `src/ui/theme.ts`.
+   - **Bukti WebGL Playtest & Path Artefak:** daftar path screenshot + rekaman di `qa_artifacts/<phase_id>/`, angka live `drawCalls` (`< 80`), FPS/console status, dan temuan jujur bila ada glitch visual.
+   - **Bukti kepatuhan constraint:** 0 forbidden imports di `src/sim/`, 0 conveyor belts, konservasi massa / benchmark tick, bilingual `ID`/`EN` & token `src/ui/theme.ts`.
 
 ---
 
-## 3. Protokol Wajib PM Review (Untuk PM & Game Researcher Agent)
+## 3. Protokol Wajib PM Review & Eskalasi Product Owner / Manual QA
 
 Setiap kali Builder Agent men-submit Proof of Work (atau Owner meminta review hasil kerjaan Builder Agent), PM/Researcher **WAJIB**:
 
-1. **Inspeksi Independen (Jangan Hanya Percaya Klaim Teks):**
+1. **Inspeksi Independen (Kode + Test + Visual WebGL):**
    - Baca langsung file yang diubah / dibuat menggunakan `client:view_file` atau `git diff`.
    - Verifikasi hasil `pnpm lint`, `pnpm test`, dan `pnpm build` (jalankan ulang jika perlu).
+   - **Tinjau langsung screenshot & rekaman gameplay WebGL** di `qa_artifacts/<phase_id>/` untuk memastikan 0 overlap 3D, 0 clipping/z-fighting, UI terbaca, dan *game feel* sesuai arah desain.
 2. **Audit Kesesuaian Spesifikasi & Kualitas:**
-   - Cocokkan dengan kontrak data & gameplay di `research/01..05` (23/23 sampah terkelola, batch threshold, `OUTPUT_BLOCKED`, anti-deadlock worker, no conveyor belts).
-   - Cek *edge cases*: migrasi save v1→v2, fallback offline Supabase, zero GC di hot-loop, dan draw-call budget `< 80`.
-3. **Keputusan & Update `PROJECT_CHECKLIST.md`:**
-   - Jika lolos semua kriteria → ubah status di **Bagian 4** menjadi `APPROVED`, tulis ringkasan review, dan ubah checkbox task terkait dari `[/]` menjadi `[x]`.
-   - Jika ada bug, kekurangan test, atau pelanggaran arsitektur → ubah status di **Bagian 4** menjadi `CHANGES REQUESTED`, ubah checkbox task menjadi `[!]`, dan tulis daftar perbaikan konkret yang harus diselesaikan Builder Agent sebelum submit ulang.
+   - Cocokkan dengan kontrak data & gameplay di `research/01..06` (23/23 sampah terkelola, batch threshold, `OUTPUT_BLOCKED`, anti-deadlock worker, no conveyor belts, *nguli* pacing).
+   - Cek *edge cases*: migrasi save berantai, fallback offline Supabase, zero GC di hot-loop, dan draw-call budget `< 80`.
+3. **Keputusan, Eskalasi & Update `PROJECT_CHECKLIST.md`:**
+   - **`APPROVED` (`[/]` → `[x]`):** Jika seluruh kriteria teknis, test, dan bukti WebGL lulus bersih tanpa ambiguitas.
+   - **`ESCALATED TO PO / MANUAL QA` (`[/]` tetap):** Jika implementasi lolos teknis tetapi menyangkut keputusan subjektif *game feel*, visual/layout, balancing ekonomi/satir, atau ada *trade-off* minor yang perlu diuji langsung oleh **Product Owner + Manual QA (Ahmad)**. PM wajib melampirkan ringkasan + link screenshot/rekaman untuk review Owner.
+   - **`CHANGES REQUESTED` (`[/]` → `[!]`):** Jika ditemukan bug, exploit, kekurangan test, glitch WebGL, atau pelanggaran arsitektur — sertakan daftar perbaikan konkret sebelum submit ulang.
 
 ---
 
@@ -76,5 +80,6 @@ Setiap kali Builder Agent men-submit Proof of Work (atau Owner meminta review ha
 - **Peralatan, Kontrak I/O & Denah Nano Banana:** `research/02-equipment-io-and-floorplans.md` (`research/diagrams/*.jpg`)
 - **Arsitektur Hybrid SoA-ECS & Optimasi:** `research/03-ecs-architecture-and-data-structures.md`
 - **Logistik Pekerja Tanpa Conveyor Belt:** `research/04-worker-logistics-no-conveyor-design.md`
-- **Roadmap Eksekusi Coding Agent:** `research/05-implementation-roadmap-for-coding-agent.md`
+- **Roadmap Eksekusi Coding Agent (Phase A–E):** `research/05-implementation-roadmap-for-coding-agent.md`
+- **Refleksi Celah Part 1 (Tier 2.5) & Ekspansi Phase F–K:** `research/06-part1-tier25-gap-reflection-and-expansion-plan.md`
 - **Desain Spec Awal (Phase 1–2):** `docs/superpowers/specs/2026-12-15-bantar-gebang-trash-tycoon-design.md`

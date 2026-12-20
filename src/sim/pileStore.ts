@@ -1,5 +1,6 @@
 import { DEFAULT_WORLD_TUNING } from './config/gameConfig';
 import { PHASE1_ACTIVE_WASTE } from './config/wasteCatalog';
+import type { LandfillPileAdapter } from './ecs/logisticsSystem';
 import { DepletableHeightfield, HF_CELL_COUNT, HF_CELL_SIZE, HF_NX, HF_NZ } from './heightfield';
 import { type WasteItemDef, type WorldTuningConfig } from './types';
 import {
@@ -143,14 +144,27 @@ const ITEM_ID_TO_TYPE_IDX: Readonly<Record<string, number>> = Object.fromEntries
 const ITEM_RADIUS_BY_ID: Readonly<Record<string, number>> = {
   organic_veg: 0.32,
   organic_bone: 0.29,
+  organic_leaves: 0.28,
+  organic_wood: 0.36,
   paper_cardboard: 0.34,
+  paper_dirty: 0.27,
   textile_clothes: 0.33,
+  textile_scrap: 0.29,
   plastic_pet_clear: 0.24,
   plastic_pet_dirty: 0.25,
+  plastic_hdpe: 0.31,
   plastic_sachet: 0.24,
+  plastic_styrofoam: 0.33,
+  plastic_tire: 0.42,
   metal_aluminum: 0.24,
   metal_iron: 0.35,
+  metal_aerosol: 0.25,
+  glass_bottle: 0.26,
   glass_shards: 0.31,
+  hazmat_battery: 0.24,
+  hazmat_neon: 0.32,
+  hazmat_ewaste: 0.31,
+  hazmat_medical: 0.28,
 };
 
 export const TYPE_RADIUS: readonly number[] = PHASE1_ACTIVE_WASTE.map(
@@ -163,18 +177,32 @@ const TYPE_IS_SHARP = Uint8Array.from(PHASE1_ACTIVE_WASTE, (item) =>
 );
 const PET_CLEAR_TYPE_IDX = ITEM_ID_TO_TYPE_IDX['plastic_pet_clear'] ?? 0;
 
-// Real UPST DLH 2025 Bantar Gebang composition weights
+// Real UPST DLH 2025 Bantar Gebang composition weights — FULL 23/23 items active (Phase F)
 const PILE_SPAWN_WEIGHTS: ReadonlyArray<{ typeIdx: number; weight: number }> = [
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['organic_veg'] ?? 0, weight: 3.5 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['organic_bone'] ?? 0, weight: 0.8 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['plastic_pet_dirty'] ?? 0, weight: 1.6 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['plastic_sachet'] ?? 0, weight: 1.2 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['textile_clothes'] ?? 0, weight: 0.8 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['paper_cardboard'] ?? 0, weight: 0.5 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['plastic_pet_clear'] ?? 0, weight: 0.45 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['organic_veg'] ?? 0, weight: 3.3 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['organic_bone'] ?? 0, weight: 0.7 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['organic_leaves'] ?? 0, weight: 0.65 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['organic_wood'] ?? 0, weight: 0.55 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['paper_cardboard'] ?? 0, weight: 0.55 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['paper_dirty'] ?? 0, weight: 0.4 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['textile_clothes'] ?? 0, weight: 0.65 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['textile_scrap'] ?? 0, weight: 0.35 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['plastic_pet_clear'] ?? 0, weight: 0.5 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['plastic_pet_dirty'] ?? 0, weight: 1.5 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['plastic_hdpe'] ?? 0, weight: 0.6 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['plastic_sachet'] ?? 0, weight: 1.0 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['plastic_styrofoam'] ?? 0, weight: 0.35 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['plastic_tire'] ?? 0, weight: 0.35 },
   { typeIdx: ITEM_ID_TO_TYPE_IDX['metal_aluminum'] ?? 0, weight: 0.25 },
-  { typeIdx: ITEM_ID_TO_TYPE_IDX['metal_iron'] ?? 0, weight: 0.25 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['metal_iron'] ?? 0, weight: 0.4 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['metal_aerosol'] ?? 0, weight: 0.2 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['glass_bottle'] ?? 0, weight: 0.25 },
   { typeIdx: ITEM_ID_TO_TYPE_IDX['glass_shards'] ?? 0, weight: 0.25 },
+  // Group E: B3 & E-Waste (rarer surface, higher value / risk)
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['hazmat_battery'] ?? 0, weight: 0.16 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['hazmat_neon'] ?? 0, weight: 0.14 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['hazmat_ewaste'] ?? 0, weight: 0.18 },
+  { typeIdx: ITEM_ID_TO_TYPE_IDX['hazmat_medical'] ?? 0, weight: 0.18 },
 ];
 
 const TOTAL_PILE_SPAWN_WEIGHT = PILE_SPAWN_WEIGHTS.reduce((sum, entry) => sum + entry.weight, 0);
@@ -1942,4 +1970,30 @@ export class PhysicalPileStore {
     this.gridRemove(idx);
     this.gridInsert(idx);
   }
+}
+
+/**
+ * Live LandfillPileAdapter bridging WorkerSoAStore (`landfill_zone`) directly to
+ * PhysicalPileStore so assigned workers excavate real 3D items & deplete the heightfield.
+ */
+export function createPileStoreLandfillAdapter(pile: PhysicalPileStore): LandfillPileAdapter {
+  return {
+    queryNearbyIndices: (x, z, radius, outIndices) => {
+      outIndices.length = 0;
+      const found = pile.queryNearbyIndices(x, z, radius, 48);
+      for (let i = 0; i < found.length; i++) {
+        outIndices.push(found[i]);
+      }
+      return outIndices.length;
+    },
+    getItemId: (idx) => {
+      if (!pile.alive[idx]) return '';
+      return PHASE1_ACTIVE_WASTE[pile.typeIdx[idx]]?.id ?? '';
+    },
+    removeItem: (idx) => {
+      const removed = pile.removeItem(idx);
+      if (!removed) return null;
+      return { itemId: removed.itemId, kg: removed.weightKg };
+    },
+  };
 }

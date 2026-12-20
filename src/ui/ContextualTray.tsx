@@ -13,8 +13,15 @@ import {
   Wrench,
 } from 'lucide-react';
 import { MACHINE_DEFS, getMachineHopperCapacity } from '../sim/config/machines';
-import { LEGACY_MACHINE_TO_STATION } from '../sim/config/stationCatalog';
+import { MATERIAL_BY_ID } from '../sim/config/materialCatalog';
+import { RECIPES_BY_STATION_ID } from '../sim/config/recipeCatalog';
+import {
+  LEGACY_MACHINE_TO_STATION,
+  STATION_BY_ID,
+  type StationId,
+} from '../sim/config/stationCatalog';
 import { WASTE_BY_ID } from '../sim/config/wasteCatalog';
+import type { ActiveStationPort } from '../scene/GameScene';
 import type { FacilityEcsWorld } from '../sim/ecs/types';
 import type {
   ComposterMode,
@@ -32,11 +39,17 @@ export interface ContextualTrayProps {
   state: GameState;
   lang: Language;
   activePad: PadId | null;
+  activeStationPort?: ActiveStationPort | null;
   onDispatch: (action: SimAction) => void;
   onOpenEncyclopedia?: () => void;
   onOpenWorkers?: () => void;
   liveFacilityWorld?: FacilityEcsWorld | null;
   onPickupPort?: (portId: string, materialId: string, kg: number) => void;
+  onUnlockOrUpgradeStation?: (stationId: StationId) => void;
+  onDepositCargoToPort?: (portId: string) => void;
+  onDepositInventoryToStation?: (stationId: StationId) => void;
+  onSetStationMode?: (stationId: StationId, mode: string) => void;
+  onSellCarriedCargo?: () => void;
 }
 
 interface LapakPreview {
@@ -166,12 +179,263 @@ export function ContextualTray({
   state,
   lang,
   activePad,
+  activeStationPort,
   onDispatch,
   onOpenEncyclopedia,
   onOpenWorkers,
   liveFacilityWorld,
   onPickupPort,
+  onUnlockOrUpgradeStation,
+  onDepositCargoToPort,
+  onDepositInventoryToStation,
+  onSetStationMode,
+  onSellCarriedCargo,
 }: ContextualTrayProps) {
+  // F4: In-world 45-pad I/O card for ALL 22 stations + central staging yard
+  if (activeStationPort && liveFacilityWorld) {
+    const cargo = state.player.carriedCargo;
+    if (activeStationPort.kind === 'staging') {
+      const buf = liveFacilityWorld.stagingPiles[activeStationPort.pileId]?.buffer;
+      const entries = buf ? Object.entries(buf.stacks).filter(([, kg]) => kg > 0.01) : [];
+      return (
+        <section
+          className={`pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl border border-amber-400/45 p-3.5 sm:bottom-5 ${UI_THEME.cardSurface}`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-extrabold text-amber-300">
+              {lang === 'id' ? 'Gudang Antara Pusat' : 'Central Staging Yard'}
+            </h3>
+            <span className="font-mono text-[11px] font-bold text-slate-300">
+              {buf ? `${buf.usedKg.toFixed(1)} / ${buf.maxKg} kg` : '0 kg'}
+            </span>
+          </div>
+          {cargo && onDepositCargoToPort && (
+            <button
+              type="button"
+              onClick={() => onDepositCargoToPort(activeStationPort.portId)}
+              className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-3 py-2 text-xs font-black text-slate-950 transition hover:bg-amber-300"
+            >
+              <Keycap />
+              <span>
+                {lang === 'id'
+                  ? `Turunkan Kargo (${MATERIAL_BY_ID[cargo.materialId]?.nameId ?? cargo.materialId} · ${cargo.kg.toFixed(1)} kg)`
+                  : `Drop Cargo (${MATERIAL_BY_ID[cargo.materialId]?.nameEn ?? cargo.materialId} · ${cargo.kg.toFixed(1)} kg)`}
+              </span>
+            </button>
+          )}
+          {entries.length > 0 && onPickupPort && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {entries.map(([matId, kg]) => (
+                <button
+                  key={matId}
+                  type="button"
+                  disabled={Boolean(cargo)}
+                  onClick={() => onPickupPort(activeStationPort.portId, matId, Math.min(kg, 25))}
+                  className="rounded-lg border border-orange-400/40 bg-orange-500/20 px-2.5 py-1 text-[11px] font-bold text-orange-200 disabled:opacity-40"
+                >
+                  {lang === 'id' ? 'Angkat' : 'Hoist'} {MATERIAL_BY_ID[matId]?.nameId ?? matId} (
+                  {Math.min(kg, 25).toFixed(1)} kg)
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      );
+    }
+
+    const stDef = STATION_BY_ID[activeStationPort.stationId];
+    const m = liveFacilityWorld.machines[activeStationPort.stationId];
+    const recipes = RECIPES_BY_STATION_ID[activeStationPort.stationId] ?? [];
+    const batchMinKg =
+      recipes.length > 0
+        ? Math.min(...recipes.map((r) => r.inputs.reduce((s, ing) => s + ing.kg, 0)))
+        : 5;
+    const isLocked = m.level <= 0;
+    const upgradeCost = !isLocked && m.level < stDef.maxLevel
+      ? stDef.upgradeCostsRp[m.level]
+      : stDef.upgradeCostsRp[0];
+    const outEntries = Object.entries(m.outbound.stacks).filter(([, kg]) => kg > 0.01);
+
+    return (
+      <section
+        className={`pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl p-3.5 sm:bottom-5 ${UI_THEME.cardBorder} ${UI_THEME.cardSurface}`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-black uppercase ${
+                  activeStationPort.direction === 'in'
+                    ? 'bg-emerald-500/25 text-emerald-300'
+                    : 'bg-orange-500/25 text-orange-300'
+                }`}
+              >
+                {activeStationPort.direction === 'in'
+                  ? lang === 'id'
+                    ? 'INPUT HIJAU'
+                    : 'GREEN INPUT'
+                  : lang === 'id'
+                    ? 'OUTPUT ORANYE'
+                    : 'ORANGE OUTPUT'}
+              </span>
+              <h3 className="truncate text-sm font-extrabold text-white">
+                {lang === 'id' ? stDef.nameId : stDef.nameEn}
+              </h3>
+              {!isLocked && (
+                <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+                  Lv.{m.level}
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-[11px] leading-snug text-slate-300">
+              {lang === 'id' ? stDef.descId : stDef.descEn}
+            </p>
+          </div>
+          {m.status === 'OUTPUT_BLOCKED' && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500/25 px-2 py-0.5 text-[10px] font-black text-amber-300">
+              <AlertTriangle className="h-3 w-3" />
+              OUTPUT_BLOCKED
+            </span>
+          )}
+        </div>
+
+        {isLocked ? (
+          <button
+            type="button"
+            disabled={state.rupiah < upgradeCost}
+            onClick={() => onUnlockOrUpgradeStation?.(stDef.id)}
+            className="mt-2.5 flex min-h-[40px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-amber-300 to-amber-500 px-3 py-2 text-xs font-black text-slate-950 shadow transition active:scale-95 disabled:opacity-45"
+          >
+            <Keycap />
+            <Hammer className="h-4 w-4" />
+            <span>
+              {lang === 'id' ? 'Bangun Stasiun' : 'Build Station'} ({formatRupiah(upgradeCost, lang)})
+            </span>
+          </button>
+        ) : (
+          <div className="mt-2.5 space-y-2">
+            {/* Batch Threshold & Buffer Strip */}
+            <div className="rounded-xl border border-white/10 bg-slate-900/75 px-2.5 py-1.5 text-[10px]">
+              <div className="flex items-center justify-between font-mono font-bold">
+                <span className="text-emerald-300">
+                  IN {m.inbound.usedKg.toFixed(1)}/{m.inbound.maxKg} kg (min {batchMinKg} kg)
+                </span>
+                <span className="text-orange-300">
+                  OUT {m.outbound.usedKg.toFixed(1)}/{m.outbound.maxKg} kg
+                </span>
+              </div>
+              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                <div
+                  className="h-full bg-emerald-400 transition-all"
+                  style={{ width: `${Math.min(100, (m.inbound.usedKg / Math.max(1, batchMinKg)) * 100)}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Mode Switcher */}
+            {stDef.modes && stDef.modes.length > 1 && onSetStationMode && (
+              <div className="flex gap-1.5">
+                {stDef.modes.map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => onSetStationMode(stDef.id, mode)}
+                    className={`flex-1 rounded-lg px-2 py-1 text-[10px] font-black uppercase transition ${
+                      (m.activeMode ?? stDef.modes![0]) === mode
+                        ? 'bg-sky-400 text-slate-950'
+                        : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                    }`}
+                  >
+                    Mode: {mode}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Green Input Actions */}
+            {activeStationPort.direction === 'in' && (
+              <div className="flex flex-wrap gap-1.5">
+                {cargo && onDepositCargoToPort && (
+                  <button
+                    type="button"
+                    onClick={() => onDepositCargoToPort(m.inbound.portId)}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-black text-slate-950 transition hover:bg-emerald-400"
+                  >
+                    <Keycap />
+                    <span>
+                      {lang === 'id'
+                        ? `Setor Kargo (${cargo.kg.toFixed(1)} kg)`
+                        : `Deposit Cargo (${cargo.kg.toFixed(1)} kg)`}
+                    </span>
+                  </button>
+                )}
+                {onDepositInventoryToStation && (
+                  <button
+                    type="button"
+                    onClick={() => onDepositInventoryToStation(stDef.id)}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 transition hover:bg-emerald-500/30"
+                  >
+                    <ArrowRight className="h-3.5 w-3.5" />
+                    <span>{lang === 'id' ? 'Setor dari Tas' : 'Deposit from Bag'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Orange Output Actions (Hoist to Physical Cargo!) */}
+            {activeStationPort.direction === 'out' && (
+              <div className="space-y-1.5">
+                {outEntries.length === 0 ? (
+                  <div className="text-center text-[11px] text-slate-400">
+                    {lang === 'id' ? 'Output pad masih kosong.' : 'Output pad is empty.'}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {outEntries.map(([matId, kg]) => {
+                      const mat = MATERIAL_BY_ID[matId];
+                      const pickKg = Math.min(kg, Math.max(mat?.unitWeightKg ?? 25, 25));
+                      return (
+                        <button
+                          key={matId}
+                          type="button"
+                          disabled={Boolean(cargo)}
+                          onClick={() => onPickupPort?.(m.outbound.portId, matId, pickKg)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-orange-400 px-3 py-1.5 text-[11px] font-black text-slate-950 transition hover:bg-orange-300 disabled:opacity-40"
+                        >
+                          <Keycap />
+                          <span>
+                            {lang === 'id' ? 'Angkat' : 'Hoist'}{' '}
+                            {mat ? (lang === 'id' ? mat.nameId : mat.nameEn) : matId} (
+                            {pickKg.toFixed(1)} kg)
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Upgrade Button */}
+            {m.level < stDef.maxLevel && onUnlockOrUpgradeStation && (
+              <button
+                type="button"
+                disabled={state.rupiah < upgradeCost}
+                onClick={() => onUnlockOrUpgradeStation(stDef.id)}
+                className="flex w-full items-center justify-center gap-1 rounded-xl border border-white/15 bg-white/10 py-1.5 text-[11px] font-bold text-amber-200 transition hover:bg-white/20 disabled:opacity-35"
+              >
+                <ArrowUpCircle className="h-3.5 w-3.5" />
+                <span>
+                  {lang === 'id' ? `Upgrade Lv.${m.level + 1}` : `Upgrade Lv.${m.level + 1}`} (
+                  {formatRupiah(upgradeCost, lang)})
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+    );
+  }
   if (!activePad || isToolRackPad(activePad) || activePad === 'warung_p3k') return null;
 
   const dict = getTranslations(lang);
@@ -267,6 +531,30 @@ export function ContextualTray({
             <p className="truncate text-[11px] text-slate-300">{dict.lapakSubtitle}</p>
           </div>
         </div>
+
+        {/* Sell Physical Carried Cargo (F2 Offtaker Gate!) */}
+        {state.player.carriedCargo && onSellCarriedCargo && (() => {
+          const cargo = state.player.carriedCargo;
+          const mat = MATERIAL_BY_ID[cargo.materialId];
+          const surge =
+            mat && state.clock?.dailySurgeGroup === mat.group ? state.clock.dailySurgeMultiplier : 1;
+          const rp = mat ? Math.round(cargo.kg * mat.marketRpPerKg * surge) : 0;
+          return (
+            <button
+              type="button"
+              onClick={onSellCarriedCargo}
+              className="mt-2.5 flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-b from-amber-300 to-amber-500 px-3 py-2 text-xs font-black text-slate-950 shadow-lg transition hover:from-amber-200 hover:to-amber-400 active:scale-95"
+            >
+              <Keycap />
+              <Coins className="h-4 w-4" />
+              <span>
+                {lang === 'id'
+                  ? `Jual Kargo ${mat?.nameId ?? cargo.materialId} (${cargo.kg.toFixed(1)} kg · ${formatRupiah(rp, lang)})`
+                  : `Sell Cargo ${mat?.nameEn ?? cargo.materialId} (${cargo.kg.toFixed(1)} kg · ${formatRupiah(rp, lang)})`}
+              </span>
+            </button>
+          );
+        })()}
 
         {/* Sellable breakdown */}
         {totalSellableCount === 0 ? (

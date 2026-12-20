@@ -35,6 +35,8 @@ export type ToolId =
   | 'hand_magnet'
   | 'handcart'
   | 'motor_cart'
+  | 'respirator_mask'
+  | 'hazmat_suit'
   | 'apd_full';
 
 export type MachineId = 'washer' | 'composter' | 'crusher' | 'thrift' | 'press_rdf';
@@ -156,6 +158,8 @@ export interface WorldTuningConfig {
   heightfieldDensityKgPerM3?: number;
   /** Option B: Toggle dynamic depletable HLOD meshes (always true in Option B). */
   enableDepletableHlod?: boolean;
+  /** Secret keyboard passphrase to unlock the in-game Debug / Dev Mode (configurable via slop-trash-admin). */
+  debugSecretKey?: string;
 }
 
 export interface WorldClockState {
@@ -295,6 +299,11 @@ export interface ActionBatchEntry {
   deltaKg: number;
 }
 
+export interface CarriedCargo {
+  materialId: string;
+  kg: number;
+}
+
 export interface PlayerState {
   x: number;
   z: number;
@@ -302,6 +311,8 @@ export interface PlayerState {
   facingYaw?: number;
   targetX: number | null;
   targetZ: number | null;
+  /** Physical bulky item hauled from a station Output Pad / Staging Yard (e.g. 25 kg bale / drum). */
+  carriedCargo?: CarriedCargo | null;
   stamina: number;
   maxStamina: number;
   /** Cumulative fatigue (0..fatigueMaxCapPenalty), shown as grey cut on Spatial Stamina Arc. */

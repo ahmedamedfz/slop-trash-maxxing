@@ -15,6 +15,7 @@ export * from './ecs/machineSystem';
 export * from './ecs/navGraph';
 export * from './ecs/logisticsSystem';
 export * from './ecs/workerSystem';
+export * from './nguliCargo';
 export * from './tagEngine';
 export * from './worldLayout';
 export * from './heightfield';

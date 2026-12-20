@@ -9,6 +9,20 @@ import type { ProceduralTextureSet } from './textures';
 const VARIANTS_PER_TYPE = 4;
 /** Option B pool cap: 40 × 1,024 = 40,960 max slots (~2.62 MB VRAM, zero drops for 28m/38m shell). */
 const MAX_INSTANCES_PER_POOL = 1024;
+const MAX_EXTRA_INSTANCES = 2048;
+const LEGACY_BESPOKE_IDS = new Set([
+  'organic_veg',
+  'organic_bone',
+  'paper_cardboard',
+  'textile_clothes',
+  'plastic_pet_clear',
+  'plastic_pet_dirty',
+  'plastic_sachet',
+  'metal_aluminum',
+  'metal_iron',
+  'glass_shards',
+]);
+const _tmpExtraCol = new THREE.Color();
 
 // Preallocated scratch objects for zero-allocation syncFromPile()
 const _quat = new THREE.Quaternion();
@@ -477,6 +491,11 @@ function buildVariantsForWaste(
 export class TrashInstanceManager {
   public readonly group = new THREE.Group();
   private readonly pools: VariantPool[] = [];
+  private readonly typePoolBase: Int16Array;
+  private readonly typeColors: THREE.Color[] = [];
+  private readonly extraMesh: THREE.InstancedMesh;
+  private readonly extraInstanceParticleIdx = new Int32Array(MAX_EXTRA_INSTANCES);
+  private extraActiveCount = 0;
   private readonly typeCount: number;
   private readonly raycastTargets: THREE.InstancedMesh[] = [];
   private readonly meshToPool = new Map<THREE.InstancedMesh, VariantPool>();
@@ -529,8 +548,18 @@ export class TrashInstanceManager {
     this.highlightGroup.visible = false;
     this.group.add(this.highlightGroup);
 
+    this.typePoolBase = new Int16Array(this.typeCount);
+    this.typePoolBase.fill(-1);
+
     for (let typeIdx = 0; typeIdx < this.typeCount; typeIdx++) {
       const waste = PHASE1_ACTIVE_WASTE[typeIdx];
+      this.typeColors.push(new THREE.Color(waste.colorHex));
+      if (!LEGACY_BESPOKE_IDS.has(waste.id)) {
+        // Newly awakened Phase F items share the single color-tinted extraMesh (+1 draw call total!)
+        continue;
+      }
+
+      this.typePoolBase[typeIdx] = this.pools.length;
       const built = buildVariantsForWaste(waste.id, waste.colorHex, waste.accentHex, textures);
       this.materials.push(built.material);
       if (built.isTranslucent) {
@@ -567,6 +596,24 @@ export class TrashInstanceManager {
         this.meshToPool.set(inst, pool);
       }
     }
+
+    // Single color-tinted InstancedMesh for all 13 Phase F items (incl. Group E B3!)
+    const extraGeo = new THREE.DodecahedronGeometry(0.28, 0);
+    const extraMat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      roughness: 0.72,
+      metalness: 0.14,
+      side: THREE.FrontSide,
+    });
+    this.geometries.push(extraGeo);
+    this.materials.push(extraMat);
+    this.extraMesh = new THREE.InstancedMesh(extraGeo, extraMat, MAX_EXTRA_INSTANCES);
+    this.extraMesh.count = 0;
+    this.extraMesh.castShadow = false;
+    this.extraMesh.receiveShadow = true;
+    this.extraMesh.frustumCulled = false;
+    this.extraMesh.name = 'trash_phase_f_extra_batch';
+    this.group.add(this.extraMesh);
   }
 
   public setHighlightedUid(uid: string | null): void {
@@ -667,6 +714,7 @@ export class TrashInstanceManager {
       this.pools[p].prevActiveCount = this.pools[p].activeCount;
       this.pools[p].activeCount = 0;
     }
+    this.extraActiveCount = 0;
 
     const typeCount = this.typeCount;
     const activeList = pile.activeParticleList;
@@ -687,13 +735,22 @@ export class TrashInstanceManager {
       if (aliveArr[i] === 0) continue;
       const t = typeArr[i];
       if (t >= typeCount) continue;
+      const basePool = this.typePoolBase[t];
+      const useExtra = basePool < 0;
       const v = variantArr[i] & 3;
-      const pool = this.pools[t * VARIANTS_PER_TYPE + v];
-      const idx = pool.activeCount;
-      if (idx >= MAX_INSTANCES_PER_POOL) continue;
-
-      pool.activeCount = idx + 1;
-      pool.instanceParticleIdx[idx] = i;
+      const pool = useExtra ? null : this.pools[basePool + v];
+      const idx = useExtra ? this.extraActiveCount : pool!.activeCount;
+      if (useExtra) {
+        if (idx >= MAX_EXTRA_INSTANCES) continue;
+        this.extraActiveCount = idx + 1;
+        this.extraInstanceParticleIdx[idx] = i;
+        _tmpExtraCol.copy(this.typeColors[t]);
+        this.extraMesh.setColorAt(idx, _tmpExtraCol);
+      } else {
+        if (idx >= MAX_INSTANCES_PER_POOL) continue;
+        pool!.activeCount = idx + 1;
+        pool!.instanceParticleIdx[idx] = i;
+      }
 
       // Direct Float32Array TRS compose into instanceMatrix.array (no setMatrixAt wrapper!)
       const s = visScaleArr[i] || 1.15;
@@ -717,7 +774,7 @@ export class TrashInstanceManager {
       const wy = qw * y2;
       const wz = qw * z2;
 
-      const arr = pool.mesh.instanceMatrix.array as Float32Array;
+      const arr = (useExtra ? this.extraMesh : pool!.mesh).instanceMatrix.array as Float32Array;
       const o = idx * 16;
       arr[o] = (1 - (yy + zz)) * s;
       arr[o + 1] = (xy + wz) * s;
@@ -747,6 +804,14 @@ export class TrashInstanceManager {
         attr.needsUpdate = true;
       }
     }
+    this.extraMesh.count = this.extraActiveCount;
+    if (this.extraActiveCount > 0) {
+      const attr = this.extraMesh.instanceMatrix;
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(0, this.extraActiveCount * 16);
+      attr.needsUpdate = true;
+      if (this.extraMesh.instanceColor) this.extraMesh.instanceColor.needsUpdate = true;
+    }
 
     if (pileDirty) {
       pile.clearDirtyMask();
@@ -755,7 +820,7 @@ export class TrashInstanceManager {
   }
 
   public getVisibleInstanceCount(): number {
-    let total = 0;
+    let total = this.extraActiveCount;
     for (let p = 0; p < this.pools.length; p++) {
       total += this.pools[p].activeCount;
     }

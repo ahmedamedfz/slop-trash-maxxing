@@ -47,6 +47,7 @@ export const DEFAULT_WORLD_TUNING: WorldTuningConfig = {
   activeChunkUnloadRadius: 38,
   heightfieldDensityKgPerM3: 700,
   enableDepletableHlod: true,
+  debugSecretKey: 'aduhai',
 };
 
 export const DEFAULT_GAME_CONFIG: GameConfig = {
@@ -75,6 +76,11 @@ export function validateGameConfig(partial?: Partial<GameConfig> | null): GameCo
     enableBackfaceCulling: true,
     enableHlod: true,
     enableDepletableHlod: true,
+    debugSecretKey:
+      typeof partial.worldTuning?.debugSecretKey === 'string' &&
+      partial.worldTuning.debugSecretKey.trim().length > 0
+        ? partial.worldTuning.debugSecretKey.trim()
+        : DEFAULT_WORLD_TUNING.debugSecretKey,
   };
 
   return {

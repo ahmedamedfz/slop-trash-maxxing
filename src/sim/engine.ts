@@ -20,6 +20,7 @@ import {
   setMachineLevel,
 } from './ecs/facilityWorld';
 import { stepMachines } from './ecs/machineSystem';
+import { computeNguliEncumbrance } from './nguliCargo';
 import { TRASH_HEAPS, type TrashHeapDef } from './heapLayout';
 import {
   computeCurrentDayDurationSec,
@@ -296,6 +297,8 @@ function createInitialTools(): Record<ToolId, number> {
     hand_magnet: 0,
     handcart: 0,
     motor_cart: 0,
+    respirator_mask: 0,
+    hazmat_suit: 0,
     apd_full: 0,
   };
 }
@@ -1213,7 +1216,9 @@ export function dispatchAction(
     case 'SET_PLAYER_POS': {
       const dist = Math.hypot(action.x - state.player.x, action.z - state.player.z);
       const hasFullApd = (state.tools.apd_full ?? 0) >= 1;
-      const moveFatigue = dist * tuning.fatiguePerMoveMeter * (hasFullApd ? 0.3 : 1);
+      const enc = computeNguliEncumbrance(state.player.carriedCargo, state.tools);
+      const moveFatigue =
+        dist * tuning.fatiguePerMoveMeter * (hasFullApd ? 0.3 : 1) * enc.fatigueMultiplier;
       const nextFatiguePenalty = clampValue(
         (state.player.fatiguePenalty ?? 0) + moveFatigue,
         0,
@@ -1458,10 +1463,16 @@ export function applyOfflineClockCatchup(
   };
 }
 
+export interface StepSimulationOptions {
+  /** Set true when App.tsx owns a live FacilityEcsWorld to prevent double-stepping stepMachines(). */
+  skipFacilityStep?: boolean;
+}
+
 export function stepSimulation(
   state: GameState,
   dtSec: number,
   config: GameConfig = DEFAULT_GAME_CONFIG,
+  options: StepSimulationOptions = {},
 ): SimStepResult {
   if (dtSec <= 0) {
     return { state, events: [] };
@@ -1538,6 +1549,7 @@ export function stepSimulation(
   let nextFacilityWorld = state.facilityWorld;
 
   if (
+    !options.skipFacilityStep &&
     state.facilityWorld &&
     Object.keys(state.facilityWorld.stations).length > 0
   ) {
