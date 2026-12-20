@@ -3,7 +3,7 @@ export { CompactHud, type CompactHudProps } from './CompactHud';
 export { SpatialHud, type SpatialHudProps } from './SpatialHud';
 export { ToolRackPrompt, type ToolRackPromptProps } from './ToolRackPrompt';
 export { WarungP3KPrompt, type WarungP3KPromptProps } from './WarungP3KPrompt';
-export { WasteEncyclopedia, type WasteEncyclopediaProps } from './WasteEncyclopedia';
+export { type WasteEncyclopediaProps } from './WasteEncyclopedia';
 export { MetaEffects, type MetaEffectsProps } from './MetaEffects';
 export { ContextualTray, type ContextualTrayProps } from './ContextualTray';
 export {

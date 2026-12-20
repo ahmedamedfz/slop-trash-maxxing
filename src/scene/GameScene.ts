@@ -300,6 +300,18 @@ export class GameScene {
   private disposed = false;
   private resizeObserver: ResizeObserver | null = null;
 
+  // On-demand shadow map tracking
+  private lastShadowPlayerX = Infinity;
+  private lastShadowPlayerZ = Infinity;
+  private lastShadowSunHour = -999;
+
+  // Adaptive pixel-ratio governor (zero-popping FPS safety net)
+  private currentQuality: QualityPreset = 'high';
+  private maxPresetPixelRatio = 2;
+  private currentPixelRatio = 1;
+  private frameTimeEmaMs = 16.6;
+  private governorCooldownSec = 2.0;
+
   constructor(
     container: HTMLElement,
     callbacks: GameSceneCallbacks,
@@ -312,19 +324,21 @@ export class GameScene {
     this.inspectionCamMode = inspection.camMode;
     this.lockedTimeHours = inspection.lockedTimeHours;
 
-    // Renderer
+    // Renderer: standard 24-bit depth buffer restores hardware Early-Z / Hierarchical-Z!
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
-      // 1.6 km × 1.1 km world: log depth removes z-fighting between ground, roads, canals & pads at long range
-      logarithmicDepthBuffer: true,
+      logarithmicDepthBuffer: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.maxPresetPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    this.currentPixelRatio = this.maxPresetPixelRatio;
+    this.renderer.setPixelRatio(this.currentPixelRatio);
     this.renderer.setSize(
       Math.max(1, container.clientWidth),
       Math.max(1, container.clientHeight),
     );
     this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
@@ -344,9 +358,15 @@ export class GameScene {
     // Disable fog in ?cam=aerial mode so the entire 1.6 km × 1.1 km denah renders crystal-clear
     this.scene.fog = isAerial ? null : this.fog;
 
-    // Camera
+    // Camera: tight clip planes for standard 24-bit depth precision!
+    // In ?cam=aerial (y=1450m), near=250 gives ~0.5mm precision at ground level (zero z-fighting without log-depth!)
     const aspect = Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(48, aspect, 0.4, 3400);
+    this.camera = new THREE.PerspectiveCamera(
+      48,
+      aspect,
+      isAerial ? 250 : 0.6,
+      isAerial ? 1900 : 2600,
+    );
     if (isAerial) {
       // North-up (-Z) orientation for straight-down aerial camera (avoids lookAt singularity)
       this.camera.up.set(0, 0, -1);
@@ -387,13 +407,16 @@ export class GameScene {
     this.hlodProxy = new HlodZoneProxyManager(this.textures);
     this.scene.add(this.hlodProxy.group);
 
-    // Authoritative physical trash pile store (550,000 real 3D pickable objects across all 5 zones)
+    // Authoritative Option B PhysicalPileStore (DepletableHeightfield + 28m/38m surface-shell chunk ring)
     if (options?.pileStore) {
       this.pileStore = options.pileStore;
     } else {
       this.pileStore = new PhysicalPileStore();
       this.pileStore.populateInitialMountain(
-        options?.initialPileCount ?? DEFAULT_WORLD_TUNING.activePileTargetCount,
+        options?.initialPileCount,
+        undefined,
+        this.playerX,
+        this.playerZ,
       );
     }
 
@@ -420,15 +443,9 @@ export class GameScene {
     this.camTarget.set(this.playerX, this.playerY + 1.35, this.playerZ);
     this.updateCameraTransform();
 
-    // Upload initial mountain matrices & HLOD proxies immediately and paint frame 1 synchronously
-    this.hlodProxy.update(
-      this.camera.position.x,
-      this.camera.position.z,
-      this.cullingSettings.enableHlod,
-      this.cullingSettings.hlodDetailRadius,
-      this.cullingSettings.hlodProxyRadius,
-      isAerial,
-    );
+    // Upload initial 5-zone HLOD heightfield meshes, seat E-Waste teasers on surface, and paint frame 1
+    this.hlodProxy.syncFromHeightfield(this.pileStore.heightfield, true);
+    this.backdrop.syncTeaserElevations((x, z) => this.pileStore.heightfield.getSupportYAt(x, z));
     this.trashManager.syncFromPile(
       this.pileStore,
       this.camera,
@@ -436,7 +453,15 @@ export class GameScene {
       0,
       this.cullingSettings,
     );
+    this.renderer.shadowMap.needsUpdate = true;
+    this.lastShadowPlayerX = this.playerX;
+    this.lastShadowPlayerZ = this.playerZ;
     this.renderer.render(this.scene, this.camera);
+
+    // Expose read-only runtime telemetry hook for automated verification
+    if (typeof window !== 'undefined') {
+      (window as unknown as Record<string, unknown>).__bgPerf = () => this.getRenderStats();
+    }
 
     // Bind events & resize observer
     this.bindEvents();
@@ -451,22 +476,54 @@ export class GameScene {
     return this.pileStore;
   }
 
-  /** Applies live WorldTuningConfig (including culling & HLOD toggles). */
+  /** Restores saved sparse heightfield mass deltas and refreshes HLOD, teasers, trash & shadow map. */
+  public applyHeightfieldDeltas(
+    deltas: ReadonlyArray<readonly [number, number]> | null | undefined,
+    playerX: number,
+    playerZ: number,
+  ): void {
+    this.pileStore.applyHeightfieldDeltas(deltas, playerX, playerZ);
+    this.playerY = this.pileStore.getSurfaceAt(this.playerX, this.playerZ).surfaceY;
+    this.syncHeightfieldVisuals();
+  }
+
+  /** Immediately refreshes HLOD proxies, surface-tracked E-Waste teasers, trash instances & shadow map. */
+  public syncHeightfieldVisuals(): void {
+    const isAerial = this.inspectionCamMode === 'aerial';
+    this.hlodProxy.syncFromHeightfield(this.pileStore.heightfield, true);
+    this.backdrop.syncTeaserElevations((x, z) => this.pileStore.heightfield.getSupportYAt(x, z));
+    this.trashManager.syncFromPile(
+      this.pileStore,
+      this.camera,
+      isAerial,
+      this.elapsedSec,
+      this.cullingSettings,
+    );
+    if (this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
+  /** Applies live WorldTuningConfig while safeguarding Option B core flags against legacy remote `false` rows. */
   public setWorldTuning(tuning: WorldTuningConfig): void {
     this.cullingSettings = {
-      enableFrustumCulling: Boolean(tuning.enableFrustumCulling),
-      enableOcclusionCulling: Boolean(tuning.enableOcclusionCulling),
+      enableFrustumCulling: Boolean(tuning.enableFrustumCulling ?? true),
+      enableOcclusionCulling: Boolean(tuning.enableOcclusionCulling ?? true),
       enableDistanceCulling: Boolean(tuning.enableDistanceCulling),
-      enableBackfaceCulling: Boolean(tuning.enableBackfaceCulling),
+      enableBackfaceCulling: true,
       enableTickThrottling: Boolean(tuning.enableTickThrottling),
       distanceCullRadius: tuning.distanceCullRadius ?? 160,
-      enableHlod: tuning.enableHlod ?? true,
+      enableHlod: true,
       hlodDetailRadius: tuning.hlodDetailRadius ?? 200,
       hlodProxyRadius: tuning.hlodProxyRadius ?? 500,
     };
-    this.enablePhysicsCulling = Boolean(tuning.enablePhysicsCulling);
+    this.enablePhysicsCulling = Boolean(tuning.enablePhysicsCulling ?? true);
     this.physicsCullRadius = tuning.physicsCullRadius ?? 52;
-    this.trashManager.setBackfaceCulling(this.cullingSettings.enableBackfaceCulling);
+    this.pileStore.setChunkRadii(
+      tuning.activeChunkLoadRadius ?? DEFAULT_WORLD_TUNING.activeChunkLoadRadius ?? 28,
+      tuning.activeChunkUnloadRadius ?? DEFAULT_WORLD_TUNING.activeChunkUnloadRadius ?? 38,
+    );
+    this.trashManager.setBackfaceCulling(true);
   }
 
   private buildEnvironment(): {
@@ -589,26 +646,35 @@ export class GameScene {
 
   public setQuality(preset: QualityPreset): void {
     const dpr = window.devicePixelRatio || 1;
+    this.currentQuality = preset;
     this.backdrop.setQuality(preset);
+    this.trashManager.setQuality(preset);
 
     if (preset === 'low') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1));
+      this.maxPresetPixelRatio = Math.min(dpr, 1);
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
     } else if (preset === 'medium') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
+      this.maxPresetPixelRatio = Math.min(dpr, 1.5);
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
       this.sunLight.shadow.mapSize.set(1024, 1024);
     } else {
-      this.renderer.setPixelRatio(Math.min(dpr, 2));
+      this.maxPresetPixelRatio = Math.min(dpr, 2);
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
       this.sunLight.shadow.mapSize.set(2048, 2048);
     }
+    this.currentPixelRatio = this.maxPresetPixelRatio;
+    this.renderer.setPixelRatio(this.currentPixelRatio);
+    this.governorCooldownSec = 2.0;
+
     if (this.sunLight.shadow.map) {
       this.sunLight.shadow.map.dispose();
       this.sunLight.shadow.map = null;
+    }
+    if (this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.needsUpdate = true;
     }
   }
 
@@ -620,6 +686,30 @@ export class GameScene {
 
   public getDrawCalls(): number {
     return this.renderer.info.render.calls;
+  }
+
+  public getRenderStats(): {
+    drawCalls: number;
+    triangles: number;
+    activeTrash: number;
+    activeChunks: number;
+    pixelRatio: number;
+    quality: QualityPreset;
+    playerY: number;
+    totalMassKg: number;
+    zona1Ratio: number;
+  } {
+    return {
+      drawCalls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      activeTrash: this.trashManager.getVisibleInstanceCount(),
+      activeChunks: this.pileStore.getActiveChunkCount(),
+      pixelRatio: this.currentPixelRatio,
+      quality: this.currentQuality,
+      playerY: Number(this.playerY.toFixed(3)),
+      totalMassKg: Math.round(this.pileStore.totalWeightKg),
+      zona1Ratio: Number(this.pileStore.heightfield.getZoneDepletionRatio(0).toFixed(6)),
+    };
   }
 
   /**
@@ -678,9 +768,28 @@ export class GameScene {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.loop);
 
-    const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    const rawDeltaMs = Math.max(0.5, nowMs - this.lastFrameMs);
+    const dt = Math.min(0.05, Math.max(0.001, rawDeltaMs / 1000));
     this.lastFrameMs = nowMs;
     this.elapsedSec += dt;
+
+    // Adaptive Pixel-Ratio Governor (smooth fill-rate relief with zero object popping)
+    this.frameTimeEmaMs = this.frameTimeEmaMs * 0.93 + Math.min(100, rawDeltaMs) * 0.07;
+    this.governorCooldownSec = Math.max(0, this.governorCooldownSec - dt);
+    if (this.governorCooldownSec <= 0 && this.frameCounter > 30) {
+      if (this.frameTimeEmaMs > 24.0 && this.currentPixelRatio > 0.75) {
+        this.currentPixelRatio = Math.max(0.75, Math.round((this.currentPixelRatio - 0.25) * 100) / 100);
+        this.renderer.setPixelRatio(this.currentPixelRatio);
+        this.governorCooldownSec = 2.0;
+      } else if (this.frameTimeEmaMs < 14.0 && this.currentPixelRatio < this.maxPresetPixelRatio) {
+        this.currentPixelRatio = Math.min(
+          this.maxPresetPixelRatio,
+          Math.round((this.currentPixelRatio + 0.25) * 100) / 100,
+        );
+        this.renderer.setPixelRatio(this.currentPixelRatio);
+        this.governorCooldownSec = 3.0;
+      }
+    }
 
     this.update(dt);
     this.renderer.render(this.scene, this.camera);
@@ -752,6 +861,9 @@ export class GameScene {
     const timeOfDay = this.lockedTimeHours ?? this.latestState?.clock?.timeOfDayHours ?? 10;
     const nightFactor = this.updateDayNightCycle(timeOfDay);
 
+    // Update active surface-shell chunks (max 2 activations/frame), physics, movement & camera
+    const chunksChanged = this.pileStore.updateActiveChunks(this.playerX, this.playerZ, 2);
+
     // Physics culling: pass activeRadius only when enablePhysicsCulling is ON
     const activePhysicsRadius = this.enablePhysicsCulling ? this.physicsCullRadius : 9999;
     this.pileStore.stepPhysics(
@@ -767,16 +879,13 @@ export class GameScene {
     this.updatePlayerMovement(dt);
     this.updateCameraFollow(dt);
 
-    // Update 5-zone HLOD Proxy Meshes & configurable trash instances
-    this.hlodProxy.update(
-      this.camera.position.x,
-      this.camera.position.z,
-      this.cullingSettings.enableHlod,
-      this.cullingSettings.hlodDetailRadius,
-      this.cullingSettings.hlodProxyRadius,
-      isAerial,
-    );
-    this.trashManager.syncFromPile(
+    // Dynamic depletable 5-zone HLOD (throttled to 1 dirty zone/frame during digging)
+    const hlodRes = this.hlodProxy.syncFromHeightfield(this.pileStore.heightfield, false);
+    if (hlodRes.rebuiltZona1) {
+      this.backdrop.syncTeaserElevations((x, z) => this.pileStore.heightfield.getSupportYAt(x, z));
+    }
+
+    const trashUpdated = this.trashManager.syncFromPile(
       this.pileStore,
       this.camera,
       isAerial,
@@ -784,6 +893,28 @@ export class GameScene {
       this.cullingSettings,
     );
     this.updateParticles(dt);
+
+    // On-demand shadow map invalidation (0 shadow-pass draw calls on idle frames!)
+    if (this.renderer.shadowMap.enabled) {
+      const movedSq =
+        (this.playerX - this.lastShadowPlayerX) ** 2 +
+        (this.playerZ - this.lastShadowPlayerZ) ** 2;
+      const sunMoved = Math.abs(timeOfDay - this.lastShadowSunHour) > 0.02;
+      const truckAnimating = (this.latestState?.truck.activeAnimationSec ?? 0) > 0;
+      if (
+        chunksChanged ||
+        hlodRes.rebuiltAny ||
+        trashUpdated ||
+        truckAnimating ||
+        movedSq > 0.35 * 0.35 ||
+        sunMoved
+      ) {
+        this.renderer.shadowMap.needsUpdate = true;
+        this.lastShadowPlayerX = this.playerX;
+        this.lastShadowPlayerZ = this.playerZ;
+        this.lastShadowSunHour = timeOfDay;
+      }
+    }
 
     const throttleOn = this.cullingSettings.enableTickThrottling;
     // Backdrop animations (throttled to every 2nd frame only when enableTickThrottling is ON)
@@ -1275,6 +1406,9 @@ export class GameScene {
     }
 
     this.renderer.dispose();
+    if (typeof window !== 'undefined' && (window as unknown as Record<string, unknown>).__bgPerf) {
+      delete (window as unknown as Record<string, unknown>).__bgPerf;
+    }
     if (dom.parentElement === this.container) {
       this.container.removeChild(dom);
     }

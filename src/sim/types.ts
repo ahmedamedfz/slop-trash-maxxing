@@ -141,6 +141,14 @@ export interface WorldTuningConfig {
   hlodDetailRadius?: number;
   /** Distance (m) beyond which ONLY low-poly HLOD Proxy Meshes are rendered & 0 small objects drawn (default 500m). */
   hlodProxyRadius?: number;
+  /** Option B: Chunk-ring surface-shell load radius around player (m, default 28). */
+  activeChunkLoadRadius?: number;
+  /** Option B: Chunk-ring surface-shell unload hysteresis radius around player (m, default 38). */
+  activeChunkUnloadRadius?: number;
+  /** Option B: Compacted waste bulk density for heightfield mass-to-height mapping (kg/m³, default 700). */
+  heightfieldDensityKgPerM3?: number;
+  /** Option B: Toggle dynamic depletable HLOD meshes (always true in Option B). */
+  enableDepletableHlod?: boolean;
 }
 
 export interface WorldClockState {
@@ -339,6 +347,8 @@ export interface GameState {
   claimedMilestonesKg: number[];
   /** Cumulative kg picked per waste itemId for Diegetic Waste Encyclopedia stamps. */
   pickedKgByItem?: Record<string, number>;
+  /** Sparse 10g-precision DepletableHeightfield deltas (`[cellIdx, round(massKg * 100)]`). */
+  heightfieldDeltas?: Array<[number, number]>;
   /** Action delta log ready for Phase 2 Cloudflare Workers batched sync. */
   actionBatch: ActionBatchEntry[];
 }
@@ -420,4 +430,4 @@ export const WORLD_ZONES: Record<PadId, ZoneLayout> = {
 };
 
 export const INITIAL_MOUNTAIN_KG = 55_000_000_000; // 55,000,000 tons
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;

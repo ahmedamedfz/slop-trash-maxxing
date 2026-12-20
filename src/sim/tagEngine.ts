@@ -322,7 +322,7 @@ export function getNearbyTrashFromPile(
     const prioritized = evaluation.allowed && (hasHookPro || (hasMagnet && isMetallic));
 
     const node: WorldTrashNode = {
-      uid: pile.uidList[idx],
+      uid: pile.getUid(idx),
       itemId: item.id,
       x: px,
       y: py,

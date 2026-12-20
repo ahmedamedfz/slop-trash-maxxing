@@ -2,21 +2,17 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { PHASE1_ACTIVE_WASTE } from '../sim/config/wasteCatalog';
 import type { PhysicalPileStore } from '../sim/pileStore';
+import type { QualityPreset } from '../sim/types';
 import type { ProceduralTextureSet } from './textures';
 
 /** 4 distinct procedural silhouettes per waste type (10 types × 4 variants = 40 InstancedMeshes). */
 const VARIANTS_PER_TYPE = 4;
-/** Pool cap per variant (40 × 15,000 = up to 600,000 real objects drawn 1:1 — fits all 550,000 items in ZONA 1). */
-const MAX_INSTANCES_PER_POOL = 15000;
-
-
+/** Option B pool cap: 40 × 1,024 = 40,960 max slots (~2.62 MB VRAM, zero drops for 28m/38m shell). */
+const MAX_INSTANCES_PER_POOL = 1024;
 
 // Preallocated scratch objects for zero-allocation syncFromPile()
-const _pos = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
-const _scale = new THREE.Vector3();
 const _euler = new THREE.Euler();
-const _mat = new THREE.Matrix4();
 const _tmpColor = new THREE.Color();
 
 export interface CullingSettings {
@@ -32,37 +28,15 @@ export interface CullingSettings {
 }
 
 const DEFAULT_CULLING_SETTINGS: CullingSettings = {
-  enableFrustumCulling: false,
-  enableOcclusionCulling: false,
+  enableFrustumCulling: true,
+  enableOcclusionCulling: true,
   enableDistanceCulling: false,
-  enableBackfaceCulling: false,
+  enableBackfaceCulling: true,
   enableTickThrottling: false,
   distanceCullRadius: 160,
   enableHlod: true,
   hlodDetailRadius: 200,
   hlodProxyRadius: 500,
-};
-
-
-export interface PileChunkLike {
-  id: number;
-  minX: number;
-  minY: number;
-  minZ: number;
-  maxX: number;
-  maxY: number;
-  maxZ: number;
-  centerX: number;
-  centerZ: number;
-  surfaceIndices: Int32Array;
-  surfaceCount: number;
-}
-
-type ChunkedPileStore = PhysicalPileStore & {
-  getChunks?: () => readonly PileChunkLike[];
-  rebuildDirtyChunks?: () => void;
-  occluded?: Uint8Array;
-  version?: number;
 };
 
 interface ColoredPart {
@@ -85,15 +59,16 @@ interface VariantPool {
   variantIdx: number;
   mesh: THREE.InstancedMesh;
   geometry: THREE.BufferGeometry;
-  material: THREE.Material;
-  instanceUids: string[];
+  material: THREE.MeshStandardMaterial;
+  instanceParticleIdx: Int32Array;
   capacity: number;
   activeCount: number;
+  prevActiveCount: number;
 }
 
 /**
- * Merges multiple primitives with per-part vertex colors into 1 single non-indexed BufferGeometry
- * so each shape variant renders in exactly 1 InstancedMesh draw call with multi-color PBR detail.
+ * Merges indexed multi-part primitives with per-part vertex colors while PRESERVING triangle indices
+ * (eliminates the ~3× vertex shader bloat of `toNonIndexed()`!).
  */
 function buildColoredMergedGeo(parts: ColoredPart[]): THREE.BufferGeometry {
   const prepared: THREE.BufferGeometry[] = [];
@@ -105,8 +80,15 @@ function buildColoredMergedGeo(parts: ColoredPart[]): THREE.BufferGeometry {
 
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i];
-    const g = p.geo.index ? p.geo.toNonIndexed() : p.geo.clone();
-    p.geo.dispose();
+    const g = p.geo;
+
+    // Ensure every part is indexed so mergeGeometries keeps shared vertices
+    if (!g.index) {
+      const vCountRaw = g.getAttribute('position').count;
+      const seq = vCountRaw < 65535 ? new Uint16Array(vCountRaw) : new Uint32Array(vCountRaw);
+      for (let k = 0; k < vCountRaw; k++) seq[k] = k;
+      g.setIndex(new THREE.BufferAttribute(seq, 1));
+    }
 
     euler.set(p.rx ?? 0, p.ry ?? 0, p.rz ?? 0);
     quat.setFromEuler(euler);
@@ -118,8 +100,7 @@ function buildColoredMergedGeo(parts: ColoredPart[]): THREE.BufferGeometry {
     if (!g.getAttribute('normal')) {
       g.computeVertexNormals();
     }
-    const posAttr = g.getAttribute('position');
-    const vCount = posAttr.count;
+    const vCount = g.getAttribute('position').count;
     if (!g.getAttribute('uv')) {
       g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vCount * 2), 2));
     }
@@ -140,22 +121,21 @@ function buildColoredMergedGeo(parts: ColoredPart[]): THREE.BufferGeometry {
     prepared[i].dispose();
   }
   if (!merged) {
-    throw new Error('Failed to merge procedural waste variant geometry');
+    throw new Error('Failed to merge indexed procedural waste variant geometry');
   }
   return merged;
 }
 
 /**
- * Builds 4 clearly distinct, chunky volumetric procedural silhouettes + 1 shared material
- * for each waste type. Every variant has >= 0.22m base height (zero flat wafers) so
- * Math.pow(sizeMult, 0.48) * 1.15 scaling nestles tightly with zero visible air gaps.
+ * Lean, indexed chunky volumetric procedural silhouettes (~24–38 avg tris/obj, ~3× fewer vertices
+ * than previous non-indexed 60.9-tri meshes while preserving clear waste readability).
  */
 function buildVariantsForWaste(
   itemId: string,
   colorHex: string,
   accentHex: string,
   textures: ProceduralTextureSet,
-): { geometries: THREE.BufferGeometry[]; material: THREE.Material } {
+): { geometries: THREE.BufferGeometry[]; material: THREE.MeshStandardMaterial; isTranslucent: boolean } {
   switch (itemId) {
     case 'plastic_pet_clear': {
       const material = new THREE.MeshStandardMaterial({
@@ -169,42 +149,24 @@ function buildVariantsForWaste(
       });
       return {
         material,
+        isTranslucent: true,
         geometries: [
-          // 0: Plump classic tall PET bottle + cap (height ~0.42m)
           buildColoredMergedGeo([
-            { geo: new THREE.CylinderGeometry(0.105, 0.115, 0.32, 8), color: colorHex, py: -0.04 },
-            { geo: new THREE.CylinderGeometry(0.052, 0.105, 0.08, 8), color: '#bae6fd', py: 0.15 },
-            { geo: new THREE.CylinderGeometry(0.055, 0.055, 0.065, 8), color: accentHex, py: 0.215 },
+            { geo: new THREE.CylinderGeometry(0.105, 0.115, 0.32, 6), color: colorHex, py: -0.04 },
+            { geo: new THREE.CylinderGeometry(0.055, 0.06, 0.08, 6), color: accentHex, py: 0.17 },
           ]),
-          // 1: Plump dented bottle on its side (height ~0.24m)
           buildColoredMergedGeo([
-            {
-              geo: new THREE.CylinderGeometry(0.115, 0.12, 0.36, 8),
-              color: colorHex,
-              rx: Math.PI / 2,
-              sx: 1.2,
-              sy: 1.0,
-              sz: 0.96,
-            },
-            {
-              geo: new THREE.CylinderGeometry(0.055, 0.058, 0.075, 7),
-              color: accentHex,
-              pz: 0.205,
-              rx: Math.PI / 2,
-            },
+            { geo: new THREE.CylinderGeometry(0.115, 0.12, 0.36, 6), color: colorHex, rx: Math.PI / 2, sx: 1.2, sy: 1, sz: 0.96 },
+            { geo: new THREE.CylinderGeometry(0.055, 0.058, 0.075, 5), color: accentHex, pz: 0.205, rx: Math.PI / 2 },
           ]),
-          // 2: Wide chunky gallon jug + top handle (height ~0.35m)
           buildColoredMergedGeo([
-            { geo: new THREE.CylinderGeometry(0.16, 0.17, 0.28, 10), color: colorHex, py: -0.02 },
-            { geo: new THREE.BoxGeometry(0.13, 0.085, 0.06), color: '#e0f2fe', py: 0.155, px: 0.035 },
-            { geo: new THREE.CylinderGeometry(0.06, 0.062, 0.075, 8), color: accentHex, py: 0.155, px: -0.045 },
+            { geo: new THREE.CylinderGeometry(0.16, 0.17, 0.28, 6), color: colorHex, py: -0.02 },
+            { geo: new THREE.BoxGeometry(0.13, 0.085, 0.06), color: accentHex, py: 0.155, px: 0.03 },
           ]),
-          // 3: Bundled 3-bottle cluster (height ~0.32m)
           buildColoredMergedGeo([
-            { geo: new THREE.CylinderGeometry(0.076, 0.08, 0.31, 7), color: colorHex, px: -0.075, pz: -0.045 },
-            { geo: new THREE.CylinderGeometry(0.076, 0.08, 0.31, 7), color: '#7dd3fc', px: 0.075, pz: -0.045 },
-            { geo: new THREE.CylinderGeometry(0.076, 0.08, 0.31, 7), color: colorHex, px: 0, pz: 0.075 },
-            { geo: new THREE.CylinderGeometry(0.165, 0.165, 0.07, 8), color: accentHex, py: 0 },
+            { geo: new THREE.CylinderGeometry(0.08, 0.085, 0.31, 5), color: colorHex, px: -0.075 },
+            { geo: new THREE.CylinderGeometry(0.08, 0.085, 0.31, 5), color: '#7dd3fc', px: 0.075 },
+            { geo: new THREE.BoxGeometry(0.32, 0.07, 0.18), color: accentHex },
           ]),
         ],
       };
@@ -220,39 +182,22 @@ function buildVariantsForWaste(
       });
       return {
         material,
+        isTranslucent: false,
         geometries: [
-          // 0: Smudged bottle with wrap label (height ~0.40m)
           buildColoredMergedGeo([
-            { geo: new THREE.CylinderGeometry(0.11, 0.115, 0.35, 8), color: colorHex },
-            { geo: new THREE.CylinderGeometry(0.122, 0.122, 0.15, 8), color: accentHex },
-            { geo: new THREE.CylinderGeometry(0.055, 0.06, 0.065, 7), color: '#78350f', py: 0.2 },
+            { geo: new THREE.CylinderGeometry(0.11, 0.115, 0.35, 6), color: colorHex },
+            { geo: new THREE.CylinderGeometry(0.124, 0.124, 0.14, 6), color: accentHex },
           ]),
-          // 1: Chunky dented muddy bottle + mud crust (height ~0.25m)
           buildColoredMergedGeo([
-            {
-              geo: new THREE.CylinderGeometry(0.115, 0.12, 0.36, 8),
-              color: colorHex,
-              rz: Math.PI / 2,
-              sx: 0.96,
-              sy: 1.0,
-              sz: 1.2,
-            },
-            {
-              geo: new THREE.BoxGeometry(0.18, 0.22, 0.26),
-              color: accentHex,
-              ry: 0.14,
-            },
+            { geo: new THREE.CylinderGeometry(0.115, 0.12, 0.36, 6), color: colorHex, rz: Math.PI / 2 },
+            { geo: new THREE.BoxGeometry(0.18, 0.22, 0.26), color: accentHex, ry: 0.14 },
           ]),
-          // 2: Stained industrial jerrycan (height ~0.37m)
           buildColoredMergedGeo([
             { geo: new THREE.BoxGeometry(0.27, 0.31, 0.21), color: colorHex, py: -0.01 },
-            { geo: new THREE.BoxGeometry(0.28, 0.11, 0.22), color: accentHex, py: 0.01 },
-            { geo: new THREE.CylinderGeometry(0.052, 0.055, 0.075, 7), color: '#475569', px: -0.065, py: 0.18 },
+            { geo: new THREE.BoxGeometry(0.28, 0.11, 0.22), color: accentHex, py: 0.02 },
           ]),
-          // 3: Twin taped dirty bottles (height ~0.33m)
           buildColoredMergedGeo([
-            { geo: new THREE.CylinderGeometry(0.086, 0.09, 0.33, 7), color: colorHex, px: -0.078, rz: 0.1 },
-            { geo: new THREE.CylinderGeometry(0.086, 0.09, 0.33, 7), color: '#a8a29e', px: 0.078, rz: -0.08 },
+            { geo: new THREE.CylinderGeometry(0.088, 0.092, 0.33, 5), color: colorHex, px: -0.078 },
             { geo: new THREE.BoxGeometry(0.3, 0.1, 0.19), color: accentHex },
           ]),
         ],
@@ -269,29 +214,23 @@ function buildVariantsForWaste(
       });
       return {
         material,
+        isTranslucent: false,
         geometries: [
-          // 0: Thick folded cardboard bundle (height ~0.28m)
           buildColoredMergedGeo([
-            { geo: new THREE.BoxGeometry(0.46, 0.095, 0.38), color: '#f5ebe0', py: -0.092 },
-            { geo: new THREE.BoxGeometry(0.44, 0.095, 0.36), color: '#e6ccb2', py: 0, ry: 0.12 },
-            { geo: new THREE.BoxGeometry(0.42, 0.095, 0.35), color: '#fefae0', py: 0.092, ry: -0.08 },
+            { geo: new THREE.BoxGeometry(0.46, 0.14, 0.38), color: '#f5ebe0', py: -0.06 },
+            { geo: new THREE.BoxGeometry(0.42, 0.13, 0.35), color: '#fefae0', py: 0.07, ry: -0.1 },
           ]),
-          // 1: Chunky cube shipping carton + tape (height ~0.34m)
           buildColoredMergedGeo([
             { geo: new THREE.BoxGeometry(0.4, 0.32, 0.38), color: '#ffffff' },
             { geo: new THREE.BoxGeometry(0.41, 0.04, 0.1), color: accentHex, py: 0.165 },
           ]),
-          // 2: Stacked twin takeout/pizza cartons (height ~0.25m)
           buildColoredMergedGeo([
-            { geo: new THREE.BoxGeometry(0.48, 0.125, 0.44), color: '#faedcd', py: -0.062 },
-            { geo: new THREE.BoxGeometry(0.45, 0.125, 0.41), color: '#e6ccb2', py: 0.062, ry: 0.14 },
-            { geo: new THREE.BoxGeometry(0.47, 0.045, 0.12), color: accentHex, py: 0.12, pz: 0.08, ry: 0.14 },
+            { geo: new THREE.BoxGeometry(0.48, 0.13, 0.44), color: '#faedcd', py: -0.06 },
+            { geo: new THREE.BoxGeometry(0.45, 0.13, 0.41), color: accentHex, py: 0.06, ry: 0.14 },
           ]),
-          // 3: Crumpled open-flap carton (height ~0.34m)
           buildColoredMergedGeo([
-            { geo: new THREE.BoxGeometry(0.38, 0.26, 0.34), color: '#e6ccb2', py: -0.03, rz: 0.1 },
-            { geo: new THREE.BoxGeometry(0.38, 0.055, 0.18), color: '#f5ebe0', py: 0.13, pz: 0.13, rx: -0.48 },
-            { geo: new THREE.BoxGeometry(0.38, 0.055, 0.18), color: accentHex, py: 0.12, pz: -0.14, rx: 0.45 },
+            { geo: new THREE.BoxGeometry(0.38, 0.26, 0.34), color: '#e6ccb2', py: -0.02, rz: 0.1 },
+            { geo: new THREE.BoxGeometry(0.38, 0.06, 0.18), color: accentHex, py: 0.12, pz: -0.14, rx: 0.45 },
           ]),
         ],
       };
@@ -306,68 +245,23 @@ function buildVariantsForWaste(
       });
       return {
         material,
+        isTranslucent: false,
         geometries: [
-          // 0: Plump leafy veg lump (height ~0.44m)
           buildColoredMergedGeo([
-            {
-              geo: new THREE.DodecahedronGeometry(0.24, 0),
-              color: colorHex,
-              py: -0.02,
-              sx: 1.12,
-              sy: 0.92,
-              sz: 1.04,
-            },
-            {
-              geo: new THREE.ConeGeometry(0.13, 0.26, 6),
-              color: accentHex,
-              px: 0.09,
-              py: 0.13,
-              rx: 0.28,
-              rz: -0.45,
-            },
+            { geo: new THREE.IcosahedronGeometry(0.23, 0), color: colorHex, sx: 1.12, sy: 0.92, sz: 1.04 },
+            { geo: new THREE.ConeGeometry(0.12, 0.24, 5), color: accentHex, px: 0.09, py: 0.12, rz: -0.45 },
           ]),
-          // 1: Tied wet kitchen bag (height ~0.48m)
           buildColoredMergedGeo([
-            {
-              geo: new THREE.DodecahedronGeometry(0.23, 0),
-              color: '#3f7d4d',
-              py: -0.05,
-              sx: 1.08,
-              sy: 0.95,
-              sz: 1.08,
-            },
-            { geo: new THREE.CylinderGeometry(0.07, 0.125, 0.13, 6), color: accentHex, py: 0.15 },
-            { geo: new THREE.DodecahedronGeometry(0.095, 0), color: '#a3e635', py: 0.23 },
+            { geo: new THREE.IcosahedronGeometry(0.22, 0), color: '#3f7d4d', py: -0.04 },
+            { geo: new THREE.OctahedronGeometry(0.11, 0), color: accentHex, py: 0.17 },
           ]),
-          // 2: Chunky split melon / rind halves (height ~0.30m)
           buildColoredMergedGeo([
-            {
-              geo: new THREE.CylinderGeometry(0.21, 0.17, 0.2, 8),
-              color: colorHex,
-              px: -0.075,
-              py: -0.02,
-              rz: 0.4,
-            },
-            {
-              geo: new THREE.CylinderGeometry(0.175, 0.14, 0.075, 8),
-              color: '#fb7185',
-              px: -0.055,
-              py: 0.06,
-              rz: 0.4,
-            },
-            {
-              geo: new THREE.CylinderGeometry(0.19, 0.15, 0.18, 8),
-              color: accentHex,
-              px: 0.11,
-              py: -0.03,
-              rz: -0.45,
-            },
+            { geo: new THREE.CylinderGeometry(0.2, 0.17, 0.22, 6), color: colorHex, px: -0.06, rz: 0.35 },
+            { geo: new THREE.CylinderGeometry(0.18, 0.15, 0.18, 6), color: accentHex, px: 0.1, rz: -0.42 },
           ]),
-          // 3: Stacked compost clump (height ~0.38m)
           buildColoredMergedGeo([
-            { geo: new THREE.DodecahedronGeometry(0.18, 0), color: colorHex, px: -0.1, py: -0.04 },
-            { geo: new THREE.DodecahedronGeometry(0.17, 0), color: '#65a30d', px: 0.1, py: -0.03, pz: 0.05 },
-            { geo: new THREE.DodecahedronGeometry(0.16, 0), color: accentHex, px: 0.01, py: 0.12, pz: -0.04 },
+            { geo: new THREE.OctahedronGeometry(0.2, 0), color: colorHex, px: -0.08, py: -0.02 },
+            { geo: new THREE.OctahedronGeometry(0.18, 0), color: accentHex, px: 0.09, py: 0.08 },
           ]),
         ],
       };
@@ -382,32 +276,25 @@ function buildVariantsForWaste(
       });
       return {
         material,
+        isTranslucent: false,
         geometries: [
-          // 0: Chunky butcher marrow bone (height ~0.26m)
           buildColoredMergedGeo([
-            { geo: new THREE.CylinderGeometry(0.082, 0.086, 0.38, 7), color: colorHex, rz: Math.PI / 2 },
-            { geo: new THREE.DodecahedronGeometry(0.125, 0), color: accentHex, px: 0.17, py: 0.02 },
-            { geo: new THREE.DodecahedronGeometry(0.12, 0), color: accentHex, px: -0.17, py: -0.02 },
+            { geo: new THREE.CylinderGeometry(0.08, 0.085, 0.38, 5), color: colorHex, rz: Math.PI / 2 },
+            { geo: new THREE.OctahedronGeometry(0.12, 0), color: accentHex, px: 0.17 },
+            { geo: new THREE.OctahedronGeometry(0.12, 0), color: accentHex, px: -0.17 },
           ]),
-          // 1: Chunky stacked rib rack scrap (height ~0.25m)
           buildColoredMergedGeo([
-            { geo: new THREE.BoxGeometry(0.34, 0.14, 0.13), color: accentHex, pz: -0.08, py: 0.02 },
-            { geo: new THREE.BoxGeometry(0.085, 0.15, 0.26), color: colorHex, px: -0.11, pz: 0.04, rx: 0.22 },
-            { geo: new THREE.BoxGeometry(0.085, 0.16, 0.26), color: colorHex, px: 0, pz: 0.05, rx: 0.18 },
-            { geo: new THREE.BoxGeometry(0.085, 0.15, 0.26), color: colorHex, px: 0.11, pz: 0.04, rx: 0.22 },
+            { geo: new THREE.BoxGeometry(0.34, 0.14, 0.13), color: accentHex, pz: -0.08 },
+            { geo: new THREE.BoxGeometry(0.1, 0.15, 0.26), color: colorHex, px: -0.08, pz: 0.04 },
+            { geo: new THREE.BoxGeometry(0.1, 0.15, 0.26), color: colorHex, px: 0.08, pz: 0.04 },
           ]),
-          // 2: Chunky fish-head & spine scrap bundle (height ~0.25m)
           buildColoredMergedGeo([
-            { geo: new THREE.DodecahedronGeometry(0.13, 0), color: accentHex, px: -0.14, sx: 1.15, sy: 0.96, sz: 0.95 },
-            { geo: new THREE.CylinderGeometry(0.068, 0.052, 0.36, 7), color: colorHex, px: 0.05, rz: Math.PI / 2 },
-            { geo: new THREE.BoxGeometry(0.06, 0.16, 0.24), color: accentHex, px: -0.02 },
-            { geo: new THREE.BoxGeometry(0.06, 0.15, 0.2), color: accentHex, px: 0.1 },
+            { geo: new THREE.OctahedronGeometry(0.14, 0), color: accentHex, px: -0.14 },
+            { geo: new THREE.CylinderGeometry(0.068, 0.052, 0.36, 5), color: colorHex, px: 0.05, rz: Math.PI / 2 },
           ]),
-          // 3: Crossed chunky broken bones (height ~0.27m)
           buildColoredMergedGeo([
-            { geo: new THREE.CylinderGeometry(0.072, 0.076, 0.38, 7), color: colorHex, py: -0.04, rz: Math.PI / 2, ry: 0.55 },
-            { geo: new THREE.CylinderGeometry(0.072, 0.076, 0.36, 7), color: accentHex, py: 0.06, rz: Math.PI / 2, ry: -0.6 },
-            { geo: new THREE.DodecahedronGeometry(0.115, 0), color: colorHex, px: 0.14, py: 0.02, pz: 0.08 },
+            { geo: new THREE.CylinderGeometry(0.072, 0.076, 0.38, 5), color: colorHex, rz: Math.PI / 2, ry: 0.55 },
+            { geo: new THREE.CylinderGeometry(0.072, 0.076, 0.36, 5), color: accentHex, py: 0.06, rz: Math.PI / 2, ry: -0.6 },
           ]),
         ],
       };
@@ -423,29 +310,23 @@ function buildVariantsForWaste(
       });
       return {
         material,
+        isTranslucent: false,
         geometries: [
-          // 0: Plump puffed foil pillow sachet (height ~0.25m)
           buildColoredMergedGeo([
-            { geo: new THREE.DodecahedronGeometry(0.16, 0), color: colorHex, sx: 1.28, sy: 0.8, sz: 1.04 },
-            { geo: new THREE.BoxGeometry(0.32, 0.12, 0.09), color: accentHex },
+            { geo: new THREE.OctahedronGeometry(0.18, 0), color: colorHex, sx: 1.28, sy: 0.8, sz: 1.04 },
+            { geo: new THREE.BoxGeometry(0.3, 0.1, 0.09), color: accentHex },
           ]),
-          // 1: Crumpled puffy foil packet wad (height ~0.26m)
           buildColoredMergedGeo([
-            { geo: new THREE.BoxGeometry(0.22, 0.15, 0.24), color: colorHex, px: -0.07, py: -0.02, rz: 0.36 },
-            { geo: new THREE.BoxGeometry(0.22, 0.15, 0.24), color: accentHex, px: 0.07, py: 0.02, rz: -0.38 },
-            { geo: new THREE.DodecahedronGeometry(0.13, 0), color: colorHex, py: 0.03 },
+            { geo: new THREE.BoxGeometry(0.22, 0.14, 0.24), color: colorHex, px: -0.07, rz: 0.34 },
+            { geo: new THREE.BoxGeometry(0.22, 0.14, 0.24), color: accentHex, px: 0.07, rz: -0.34 },
           ]),
-          // 2: Folded 3-sachet rentengan bundle (height ~0.25m)
           buildColoredMergedGeo([
-            { geo: new THREE.BoxGeometry(0.2, 0.12, 0.22), color: colorHex, px: -0.1, py: -0.06, rz: 0.15 },
-            { geo: new THREE.BoxGeometry(0.2, 0.12, 0.22), color: accentHex, px: 0, py: 0.02, ry: 0.18 },
-            { geo: new THREE.BoxGeometry(0.2, 0.12, 0.22), color: colorHex, px: 0.1, py: 0.07, rz: -0.15 },
+            { geo: new THREE.BoxGeometry(0.24, 0.13, 0.22), color: colorHex, px: -0.08, py: -0.04 },
+            { geo: new THREE.BoxGeometry(0.24, 0.13, 0.22), color: accentHex, px: 0.08, py: 0.05 },
           ]),
-          // 3: Puffed snack bag (height ~0.28m)
           buildColoredMergedGeo([
-            { geo: new THREE.DodecahedronGeometry(0.175, 0), color: colorHex, sx: 1.22, sy: 0.82, sz: 1.02 },
-            { geo: new THREE.BoxGeometry(0.26, 0.07, 0.07), color: accentHex, pz: 0.15 },
-            { geo: new THREE.BoxGeometry(0.26, 0.07, 0.07), color: accentHex, pz: -0.15 },
+            { geo: new THREE.OctahedronGeometry(0.19, 0), color: colorHex, sx: 1.2, sy: 0.82, sz: 1.0 },
+            { geo: new THREE.BoxGeometry(0.26, 0.07, 0.07), color: accentHex, pz: 0.14 },
           ]),
         ],
       };
@@ -460,27 +341,23 @@ function buildVariantsForWaste(
       });
       return {
         material,
+        isTranslucent: false,
         geometries: [
-          // 0: Thick folded shirt bundle + collar (height ~0.29m)
           buildColoredMergedGeo([
             { geo: new THREE.BoxGeometry(0.42, 0.21, 0.36), color: colorHex, py: -0.02 },
-            { geo: new THREE.BoxGeometry(0.25, 0.1, 0.19), color: accentHex, px: 0.02, py: 0.11, pz: -0.03, ry: 0.15 },
+            { geo: new THREE.BoxGeometry(0.25, 0.1, 0.19), color: accentHex, py: 0.11, ry: 0.15 },
           ]),
-          // 1: Plump rolled towel / rag cylinder (height ~0.29m)
           buildColoredMergedGeo([
-            { geo: new THREE.CylinderGeometry(0.145, 0.145, 0.44, 9), color: colorHex, rz: Math.PI / 2 },
-            { geo: new THREE.CylinderGeometry(0.155, 0.155, 0.1, 9), color: accentHex, rz: Math.PI / 2 },
+            { geo: new THREE.CylinderGeometry(0.145, 0.145, 0.44, 6), color: colorHex, rz: Math.PI / 2 },
+            { geo: new THREE.CylinderGeometry(0.155, 0.155, 0.1, 6), color: accentHex, rz: Math.PI / 2 },
           ]),
-          // 2: Crumpled fabric heap (height ~0.34m)
           buildColoredMergedGeo([
-            { geo: new THREE.DodecahedronGeometry(0.22, 0), color: colorHex, px: -0.07, py: -0.02, sx: 1.15, sy: 0.78, sz: 1.04 },
-            { geo: new THREE.DodecahedronGeometry(0.19, 0), color: accentHex, px: 0.1, py: 0.05, pz: 0.05, sx: 1.04, sy: 0.82, sz: 1.1 },
+            { geo: new THREE.OctahedronGeometry(0.22, 0), color: colorHex, px: -0.06, sx: 1.15, sy: 0.78, sz: 1.04 },
+            { geo: new THREE.OctahedronGeometry(0.19, 0), color: accentHex, px: 0.09, py: 0.05 },
           ]),
-          // 3: Stacked 3-layer cloth pile (height ~0.28m)
           buildColoredMergedGeo([
-            { geo: new THREE.BoxGeometry(0.4, 0.095, 0.36), color: colorHex, py: -0.092 },
-            { geo: new THREE.BoxGeometry(0.38, 0.095, 0.34), color: accentHex, py: 0, ry: 0.25 },
-            { geo: new THREE.BoxGeometry(0.34, 0.095, 0.3), color: '#f8fafc', py: 0.092, ry: -0.18 },
+            { geo: new THREE.BoxGeometry(0.4, 0.14, 0.36), color: colorHex, py: -0.06 },
+            { geo: new THREE.BoxGeometry(0.36, 0.14, 0.32), color: accentHex, py: 0.06, ry: 0.22 },
           ]),
         ],
       };
@@ -496,27 +373,23 @@ function buildVariantsForWaste(
       });
       return {
         material,
+        isTranslucent: false,
         geometries: [
-          // 0: Upright soda can + bright rims (height ~0.32m)
           buildColoredMergedGeo([
-            { geo: new THREE.CylinderGeometry(0.108, 0.108, 0.28, 9), color: colorHex },
-            { geo: new THREE.CylinderGeometry(0.1, 0.11, 0.045, 9), color: accentHex, py: 0.148 },
-            { geo: new THREE.CylinderGeometry(0.11, 0.1, 0.04, 9), color: accentHex, py: -0.145 },
+            { geo: new THREE.CylinderGeometry(0.108, 0.108, 0.28, 6), color: colorHex },
+            { geo: new THREE.CylinderGeometry(0.105, 0.11, 0.06, 6), color: accentHex, py: 0.14 },
           ]),
-          // 1: Stacked twin crushed cans (height ~0.25m)
           buildColoredMergedGeo([
-            { geo: new THREE.CylinderGeometry(0.135, 0.14, 0.125, 9), color: colorHex, py: -0.06 },
-            { geo: new THREE.CylinderGeometry(0.128, 0.132, 0.12, 9), color: accentHex, py: 0.06, px: 0.02, rz: 0.16 },
+            { geo: new THREE.CylinderGeometry(0.135, 0.14, 0.14, 6), color: colorHex, py: -0.05 },
+            { geo: new THREE.CylinderGeometry(0.128, 0.132, 0.13, 6), color: accentHex, py: 0.06, rz: 0.16 },
           ]),
-          // 2: Deep foil takeout container + domed lid (height ~0.25m)
           buildColoredMergedGeo([
             { geo: new THREE.BoxGeometry(0.32, 0.16, 0.24), color: accentHex, py: -0.03 },
             { geo: new THREE.BoxGeometry(0.35, 0.085, 0.27), color: colorHex, py: 0.08 },
           ]),
-          // 3: Twin dented cans (height ~0.29m)
           buildColoredMergedGeo([
-            { geo: new THREE.CylinderGeometry(0.088, 0.092, 0.27, 8), color: colorHex, px: -0.085, rz: 0.15 },
-            { geo: new THREE.CylinderGeometry(0.088, 0.092, 0.27, 8), color: accentHex, px: 0.085, rx: 0.2, rz: -0.2 },
+            { geo: new THREE.CylinderGeometry(0.088, 0.092, 0.27, 6), color: colorHex, px: -0.085, rz: 0.15 },
+            { geo: new THREE.CylinderGeometry(0.088, 0.092, 0.27, 6), color: accentHex, px: 0.085, rz: -0.2 },
           ]),
         ],
       };
@@ -532,36 +405,23 @@ function buildVariantsForWaste(
       });
       return {
         material,
+        isTranslucent: false,
         geometries: [
-          // 0: Heavy rusty iron block + crossed rebar (height ~0.28m)
           buildColoredMergedGeo([
             { geo: new THREE.BoxGeometry(0.44, 0.18, 0.24), color: colorHex, py: -0.02 },
-            {
-              geo: new THREE.CylinderGeometry(0.052, 0.056, 0.46, 7),
-              color: accentHex,
-              py: 0.05,
-              rx: 0.28,
-              ry: 0.35,
-              rz: Math.PI / 2 - 0.38,
-            },
+            { geo: new THREE.CylinderGeometry(0.055, 0.058, 0.46, 5), color: accentHex, py: 0.06, rz: Math.PI / 2 - 0.35 },
           ]),
-          // 1: Heavy L-bracket angle iron (height ~0.30m)
           buildColoredMergedGeo([
             { geo: new THREE.BoxGeometry(0.42, 0.11, 0.24), color: colorHex, py: -0.09 },
             { geo: new THREE.BoxGeometry(0.42, 0.27, 0.1), color: accentHex, py: 0.03, pz: -0.07 },
           ]),
-          // 2: Scrap gear / heavy pipe flange (height ~0.26m)
           buildColoredMergedGeo([
-            { geo: new THREE.CylinderGeometry(0.21, 0.21, 0.15, 10), color: colorHex },
-            { geo: new THREE.CylinderGeometry(0.105, 0.105, 0.26, 8), color: accentHex },
+            { geo: new THREE.CylinderGeometry(0.21, 0.21, 0.15, 6), color: colorHex },
             { geo: new THREE.BoxGeometry(0.44, 0.1, 0.1), color: accentHex },
           ]),
-          // 3: Bundled heavy iron pipes + clamp (height ~0.25m)
           buildColoredMergedGeo([
-            { geo: new THREE.CylinderGeometry(0.056, 0.056, 0.46, 7), color: colorHex, py: -0.055, pz: -0.065, rz: Math.PI / 2 },
-            { geo: new THREE.CylinderGeometry(0.056, 0.056, 0.46, 7), color: accentHex, py: -0.055, pz: 0.065, rz: Math.PI / 2 },
-            { geo: new THREE.CylinderGeometry(0.056, 0.056, 0.46, 7), color: colorHex, py: 0.06, rz: Math.PI / 2 },
-            { geo: new THREE.BoxGeometry(0.12, 0.24, 0.24), color: '#f59e0b' },
+            { geo: new THREE.CylinderGeometry(0.065, 0.065, 0.46, 5), color: colorHex, rz: Math.PI / 2 },
+            { geo: new THREE.BoxGeometry(0.14, 0.24, 0.24), color: '#f59e0b' },
           ]),
         ],
       };
@@ -582,38 +442,22 @@ function buildVariantsForWaste(
       });
       return {
         material,
+        isTranslucent: true,
         geometries: [
-          // 0: Jagged spire shard + crystal chunk (height ~0.35m)
           buildColoredMergedGeo([
-            { geo: new THREE.ConeGeometry(0.155, 0.36, 4), color: colorHex, px: 0.02, rx: 0.24, ry: 0.2, rz: -0.4 },
-            {
-              geo: new THREE.OctahedronGeometry(0.15, 0),
-              color: accentHex,
-              px: -0.08,
-              py: -0.02,
-              pz: 0.06,
-              rx: 0.4,
-              ry: 0.6,
-              rz: 0.2,
-              sx: 1.15,
-              sy: 0.82,
-              sz: 0.95,
-            },
+            { geo: new THREE.ConeGeometry(0.155, 0.36, 4), color: colorHex, rx: 0.24, rz: -0.4 },
+            { geo: new THREE.OctahedronGeometry(0.14, 0), color: accentHex, px: -0.08, py: -0.02 },
           ]),
-          // 1: Broken bottle neck & heavy base (height ~0.35m)
           buildColoredMergedGeo([
-            { geo: new THREE.CylinderGeometry(0.068, 0.072, 0.2, 7), color: colorHex, py: 0.1 },
+            { geo: new THREE.CylinderGeometry(0.068, 0.072, 0.2, 5), color: colorHex, py: 0.1 },
             { geo: new THREE.ConeGeometry(0.165, 0.21, 5), color: accentHex, py: -0.05 },
           ]),
-          // 2: Chunky shattered glass crystal cluster (height ~0.27m)
           buildColoredMergedGeo([
-            { geo: new THREE.OctahedronGeometry(0.145, 0), color: colorHex, py: -0.01, sx: 1.1, sy: 0.9, sz: 1.05 },
-            { geo: new THREE.ConeGeometry(0.12, 0.24, 4), color: accentHex, px: 0.09, py: 0.02, ry: 1.2, rz: -0.55 },
-            { geo: new THREE.ConeGeometry(0.115, 0.23, 4), color: '#cffafe', px: -0.08, py: 0.03, pz: -0.06, ry: 2.5, rx: -0.45 },
+            { geo: new THREE.OctahedronGeometry(0.145, 0), color: colorHex },
+            { geo: new THREE.ConeGeometry(0.12, 0.24, 4), color: accentHex, px: 0.09, rz: -0.55 },
           ]),
-          // 3: Thick glass chunk + side splinter (height ~0.32m)
           buildColoredMergedGeo([
-            { geo: new THREE.OctahedronGeometry(0.18, 0), color: colorHex, sx: 1.12, sy: 0.88, sz: 1.0 },
+            { geo: new THREE.OctahedronGeometry(0.18, 0), color: colorHex },
             { geo: new THREE.ConeGeometry(0.095, 0.3, 4), color: accentHex, px: 0.12, py: 0.05, rz: -0.78 },
           ]),
         ],
@@ -623,29 +467,27 @@ function buildVariantsForWaste(
 }
 
 /**
- * Multi-layer culled GPU InstancedMesh renderer for PhysicalPileStore (up to 550,000+ real objects).
- * Renders 10 waste types × 4 distinct chunky volumetric silhouettes = 40 InstancedMeshes total,
- * with Backface Culling, Frustum Culling, Distance LOD Stride, Surface Occlusion Culling,
- * fixed per-pool GPU caps (40 × 1,200 = 48,000 max visible), and camera/pile tick throttling.
+ * Option B high-efficiency GPU InstancedMesh renderer for PhysicalPileStore surface shell:
+ * - Indexed low-poly variants (~24–38 tris/obj, ~3× fewer vertices than non-indexed)
+ * - 40 pools × 1,024 capacity = 40,960 max slots (~2.62 MB VRAM, down from 38.4 MB)
+ * - Iterates ONLY dense `pile.activeParticleList` (~4k–8k items, zero dead-slot scans)
+ * - Direct Float32Array writes into `instanceMatrix.array` + `addUpdateRange()` partial GPU uploads
+ * - Zero string UID array allocations (stores compact `Int32Array` particle indices)
  */
 export class TrashInstanceManager {
   public readonly group = new THREE.Group();
-  /** Flat array of pools indexed by `typeIdx * VARIANTS_PER_TYPE + variantIdx`. */
   private readonly pools: VariantPool[] = [];
   private readonly typeCount: number;
   private readonly raycastTargets: THREE.InstancedMesh[] = [];
   private readonly meshToPool = new Map<THREE.InstancedMesh, VariantPool>();
   private readonly geometries: THREE.BufferGeometry[] = [];
-  private readonly materials: THREE.Material[] = [];
+  private readonly materials: THREE.MeshStandardMaterial[] = [];
+  private readonly translucentMaterials: THREE.MeshStandardMaterial[] = [];
 
-  // Tick-throttling state (skip redundant GPU matrix uploads when camera & pile are stationary)
   private lastPileVersion = -1;
-  private readonly lastCamPos = new THREE.Vector3(Infinity, Infinity, Infinity);
-  private readonly lastCamQuat = new THREE.Quaternion();
+  private lastChunkEpoch = -1;
+  private lastPileRef: PhysicalPileStore | null = null;
 
-  // Preallocated chunk visibility buffers for zero-allocation multi-pass chunk & HLOD culling
-
-  // Selection highlight beacon for the currently selected [F] scroll list item
   private readonly highlightGroup = new THREE.Group();
   private readonly highlightRing: THREE.Mesh;
   private readonly highlightArrow: THREE.Mesh;
@@ -655,7 +497,6 @@ export class TrashInstanceManager {
     this.group.name = 'TrashInstanceManager';
     this.typeCount = PHASE1_ACTIVE_WASTE.length;
 
-    // Crisp glowing ground ring + bobbing pointer arrow for [F] target selection
     const hlRingGeo = new THREE.RingGeometry(0.42, 0.58, 24);
     hlRingGeo.rotateX(-Math.PI / 2);
     const hlRingMat = new THREE.MeshBasicMaterial({
@@ -666,7 +507,7 @@ export class TrashInstanceManager {
       depthWrite: false,
     });
     this.geometries.push(hlRingGeo);
-    this.materials.push(hlRingMat);
+    this.materials.push(hlRingMat as unknown as THREE.MeshStandardMaterial);
     this.highlightRing = new THREE.Mesh(hlRingGeo, hlRingMat);
     this.highlightRing.position.y = 0.04;
     this.highlightGroup.add(this.highlightRing);
@@ -685,27 +526,27 @@ export class TrashInstanceManager {
     this.highlightArrow = new THREE.Mesh(hlArrowGeo, hlArrowMat);
     this.highlightArrow.position.y = 1.05;
     this.highlightGroup.add(this.highlightArrow);
-
     this.highlightGroup.visible = false;
     this.group.add(this.highlightGroup);
 
-    // Build 10 × 4 = 40 InstancedMeshes (1 draw call per active variant, capped at 1,200 each)
     for (let typeIdx = 0; typeIdx < this.typeCount; typeIdx++) {
       const waste = PHASE1_ACTIVE_WASTE[typeIdx];
       const built = buildVariantsForWaste(waste.id, waste.colorHex, waste.accentHex, textures);
       this.materials.push(built.material);
+      if (built.isTranslucent) {
+        this.translucentMaterials.push(built.material);
+      }
 
       for (let v = 0; v < VARIANTS_PER_TYPE; v++) {
         const geo = built.geometries[v];
         this.geometries.push(geo);
 
-        const inst = this.createInstancedVariantMesh(
-          waste.id,
-          v,
-          geo,
-          built.material,
-          MAX_INSTANCES_PER_POOL,
-        );
+        const inst = new THREE.InstancedMesh(geo, built.material, MAX_INSTANCES_PER_POOL);
+        inst.count = 0;
+        inst.castShadow = false;
+        inst.receiveShadow = true;
+        inst.frustumCulled = false;
+        inst.name = `trash_${waste.id}_v${v}`;
         this.group.add(inst);
 
         const pool: VariantPool = {
@@ -715,9 +556,10 @@ export class TrashInstanceManager {
           mesh: inst,
           geometry: geo,
           material: built.material,
-          instanceUids: new Array<string>(MAX_INSTANCES_PER_POOL).fill(''),
+          instanceParticleIdx: new Int32Array(MAX_INSTANCES_PER_POOL),
           capacity: MAX_INSTANCES_PER_POOL,
           activeCount: 0,
+          prevActiveCount: 0,
         };
 
         this.pools.push(pool);
@@ -727,24 +569,6 @@ export class TrashInstanceManager {
     }
   }
 
-  private createInstancedVariantMesh(
-    itemId: string,
-    variantIdx: number,
-    geometry: THREE.BufferGeometry,
-    material: THREE.Material,
-    capacity: number,
-  ): THREE.InstancedMesh {
-    const inst = new THREE.InstancedMesh(geometry, material, capacity);
-    inst.count = 0;
-    // Receive shadows from player/buildings/trees, but skip casting 18k small shadows (2x GPU speedup)
-    inst.castShadow = false;
-    inst.receiveShadow = true;
-    inst.frustumCulled = false;
-    inst.name = `trash_${itemId}_v${variantIdx}`;
-    return inst;
-  }
-
-  /** Sets the UID of the item currently highlighted in the player's [F] scroll list. */
   public setHighlightedUid(uid: string | null): void {
     this.highlightedUid = uid;
     if (!uid) {
@@ -752,28 +576,26 @@ export class TrashInstanceManager {
     }
   }
 
-  private updateHighlightBeacon(pile: PhysicalPileStore, timeSec: number): void {
-    if (this.highlightedUid) {
-      const hlPos = pile.getParticlePosition(this.highlightedUid);
-      if (hlPos) {
-        this.highlightGroup.visible = true;
-        this.highlightGroup.position.set(hlPos.x, Math.max(0.02, hlPos.y), hlPos.z);
-        const pulse = 0.94 + Math.sin(timeSec * 6.5) * 0.12;
-        this.highlightRing.scale.set(pulse, pulse, pulse);
-        this.highlightArrow.position.y = 1.02 + Math.sin(timeSec * 5.2) * 0.16;
-        this.highlightArrow.rotation.y = timeSec * 2.4;
-      } else {
-        this.highlightGroup.visible = false;
+  public setQuality(preset: QualityPreset): void {
+    const receiveShadow = preset === 'high';
+    for (let p = 0; p < this.pools.length; p++) {
+      this.pools[p].mesh.receiveShadow = receiveShadow;
+    }
+    const wantTransparent = preset !== 'low';
+    for (let i = 0; i < this.translucentMaterials.length; i++) {
+      const m = this.translucentMaterials[i];
+      if (m.transparent !== wantTransparent) {
+        m.transparent = wantTransparent;
+        m.opacity = wantTransparent ? 0.88 : 1.0;
+        m.needsUpdate = true;
       }
-    } else {
-      this.highlightGroup.visible = false;
     }
   }
 
-  /** Updates FrontSide (backface culling ON) vs DoubleSide (OFF) across all 40 trash materials. */
   public setBackfaceCulling(enabled: boolean): void {
     const targetSide = enabled ? THREE.FrontSide : THREE.DoubleSide;
-    for (let i = 0; i < this.materials.length; i++) {
+    // Skip highlight ring (index 0)
+    for (let i = 1; i < this.materials.length; i++) {
       const mat = this.materials[i];
       if (mat.side !== targetSide) {
         mat.side = targetSide;
@@ -782,159 +604,166 @@ export class TrashInstanceManager {
     }
   }
 
+  private updateHighlightBeacon(pile: PhysicalPileStore, timeSec: number): void {
+    if (!this.highlightedUid) {
+      this.highlightGroup.visible = false;
+      return;
+    }
+    const hlPos = pile.getParticlePosition(this.highlightedUid);
+    if (!hlPos) {
+      this.highlightGroup.visible = false;
+      return;
+    }
+    this.highlightGroup.visible = true;
+    this.highlightGroup.position.set(hlPos.x, Math.max(0.02, hlPos.y), hlPos.z);
+    const pulse = 0.94 + Math.sin(timeSec * 6.5) * 0.12;
+    this.highlightRing.scale.set(pulse, pulse, pulse);
+    this.highlightArrow.position.y = 1.02 + Math.sin(timeSec * 5.2) * 0.16;
+    this.highlightArrow.rotation.y = timeSec * 2.4;
+  }
+
   /**
-   * Configurable multi-layer culled GPU sync (all culling toggles OFF by default, controlled from Admin Panel):
-   * - Zero camera-rotation adaptive stride popping!
-   * - When culling toggles are OFF: deterministic static render across all 5 zones (re-uploads ONLY when pile changes).
-   * - When toggles are ON: applies Frustum (+2.5m padding), Occlusion, Distance, Backface, and Tick Throttling independently.
+   * Direct Float32Array matrix sync with partial GPU range uploads.
+   * Returns `true` if GPU buffers were updated (so GameScene can invalidate on-demand shadows).
    */
   public syncFromPile(
     pile: PhysicalPileStore,
-    camera: THREE.Camera,
-    _isAerialMode: boolean,
+    _camera: THREE.Camera,
+    isAerialMode: boolean,
     timeSec = 0,
     culling: CullingSettings = DEFAULT_CULLING_SETTINGS,
-  ): void {
+  ): boolean {
+    this.lastPileRef = pile;
     this.updateHighlightBeacon(pile, timeSec);
     this.setBackfaceCulling(culling.enableBackfaceCulling);
 
-    const chunkedPile = pile as ChunkedPileStore;
-    if (typeof chunkedPile.rebuildDirtyChunks === "function") {
-      chunkedPile.rebuildDirtyChunks();
+    // In ?cam=aerial mode, 5 depletable HLOD zones render cleanly with 0 tiny objects needed
+    if (isAerialMode) {
+      let cleared = false;
+      for (let p = 0; p < this.pools.length; p++) {
+        if (this.pools[p].mesh.count !== 0) {
+          this.pools[p].mesh.count = 0;
+          this.pools[p].activeCount = 0;
+          this.pools[p].prevActiveCount = 0;
+          cleared = true;
+        }
+      }
+      return cleared;
     }
 
     const pileDirty = pile.dirtyTypeMask !== 0;
-    const currentVersion =
-      typeof chunkedPile.version === "number"
-        ? chunkedPile.version
-        : pileDirty
-          ? this.lastPileVersion + 1
-          : this.lastPileVersion;
-
-    // 1:1 EXACT RENDER: NO culling, NO stride, NO occlusion, NO HLOD skipping!
-    // Every alive object in pile is drawn in 3D at its exact physics transform.
-    if (!pileDirty && currentVersion === this.lastPileVersion) {
-      return;
+    if (
+      !pileDirty &&
+      pile.version === this.lastPileVersion &&
+      pile.chunkEpoch === this.lastChunkEpoch
+    ) {
+      return false;
     }
 
-    this.lastPileVersion = currentVersion;
-    this.lastCamPos.copy(camera.position);
-    this.lastCamQuat.copy(camera.quaternion);
+    this.lastPileVersion = pile.version;
+    this.lastChunkEpoch = pile.chunkEpoch;
 
     for (let p = 0; p < this.pools.length; p++) {
+      this.pools[p].prevActiveCount = this.pools[p].activeCount;
       this.pools[p].activeCount = 0;
     }
 
     const typeCount = this.typeCount;
+    const activeList = pile.activeParticleList;
+    const activeTotal = pile.activeParticleCount;
     const aliveArr = pile.alive;
     const typeArr = pile.typeIdx;
     const variantArr = pile.variantIdx;
-    const sizeMultArr = pile.sizeMult;
+    const visScaleArr = pile.visScale;
     const xArr = pile.x;
     const yArr = pile.y;
     const zArr = pile.z;
     const rotXArr = pile.rotX;
     const rotYArr = pile.rotY;
     const rotZArr = pile.rotZ;
-    const uidList = pile.uidList;
-    const totalSlots = pile.count;
 
-    for (let i = 0; i < totalSlots; i++) {
+    for (let k = 0; k < activeTotal; k++) {
+      const i = activeList[k];
       if (aliveArr[i] === 0) continue;
       const t = typeArr[i];
       if (t >= typeCount) continue;
-      const v = variantArr ? variantArr[i] & 3 : i & 3;
+      const v = variantArr[i] & 3;
       const pool = this.pools[t * VARIANTS_PER_TYPE + v];
       const idx = pool.activeCount;
       if (idx >= MAX_INSTANCES_PER_POOL) continue;
 
       pool.activeCount = idx + 1;
-      pool.instanceUids[idx] = uidList[i] ?? "";
+      pool.instanceParticleIdx[idx] = i;
 
-      const sizeMult = sizeMultArr ? sizeMultArr[i] || 1 : 1;
-      const s = Math.pow(sizeMult, 0.48) * 1.15;
-
-      _pos.set(xArr[i], yArr[i], zArr[i]);
-      _euler.set(rotXArr ? rotXArr[i] : 0, rotYArr[i], rotZArr ? rotZArr[i] : 0);
+      // Direct Float32Array TRS compose into instanceMatrix.array (no setMatrixAt wrapper!)
+      const s = visScaleArr[i] || 1.15;
+      _euler.set(rotXArr[i], rotYArr[i], rotZArr[i]);
       _quat.setFromEuler(_euler);
-      _scale.set(s, s, s);
-      _mat.compose(_pos, _quat, _scale);
-      pool.mesh.setMatrixAt(idx, _mat);
+      const qx = _quat.x;
+      const qy = _quat.y;
+      const qz = _quat.z;
+      const qw = _quat.w;
+
+      const x2 = qx + qx;
+      const y2 = qy + qy;
+      const z2 = qz + qz;
+      const xx = qx * x2;
+      const xy = qx * y2;
+      const xz = qx * z2;
+      const yy = qy * y2;
+      const yz = qy * z2;
+      const zz = qz * z2;
+      const wx = qw * x2;
+      const wy = qw * y2;
+      const wz = qw * z2;
+
+      const arr = pool.mesh.instanceMatrix.array as Float32Array;
+      const o = idx * 16;
+      arr[o] = (1 - (yy + zz)) * s;
+      arr[o + 1] = (xy + wz) * s;
+      arr[o + 2] = (xz - wy) * s;
+      arr[o + 3] = 0;
+      arr[o + 4] = (xy - wz) * s;
+      arr[o + 5] = (1 - (xx + zz)) * s;
+      arr[o + 6] = (yz + wx) * s;
+      arr[o + 7] = 0;
+      arr[o + 8] = (xz + wy) * s;
+      arr[o + 9] = (yz - wx) * s;
+      arr[o + 10] = (1 - (xx + yy)) * s;
+      arr[o + 11] = 0;
+      arr[o + 12] = xArr[i];
+      arr[o + 13] = yArr[i];
+      arr[o + 14] = zArr[i];
+      arr[o + 15] = 1;
     }
 
     for (let p = 0; p < this.pools.length; p++) {
       const pool = this.pools[p];
       pool.mesh.count = pool.activeCount;
-      pool.mesh.instanceMatrix.needsUpdate = true;
+      if (pool.activeCount > 0) {
+        const attr = pool.mesh.instanceMatrix;
+        attr.clearUpdateRanges();
+        attr.addUpdateRange(0, pool.activeCount * 16);
+        attr.needsUpdate = true;
+      }
     }
 
     if (pileDirty) {
       pile.clearDirtyMask();
     }
+    return true;
   }
 
-  /**
-   * Legacy wrapper kept for backwards compatibility if called without a camera.
-   */
-  public syncFromPileStore(pile: PhysicalPileStore, timeSec: number): void {
-    this.updateHighlightBeacon(pile, timeSec);
-    if (pile.dirtyTypeMask === 0) return;
-
-    const totalSlots = pile.count;
-    const typeCount = this.typeCount;
-    const aliveArr = pile.alive;
-    const typeArr = pile.typeIdx;
-    const variantArr = pile.variantIdx;
-    const sizeMultArr = pile.sizeMult;
-    const xArr = pile.x;
-    const yArr = pile.y;
-    const zArr = pile.z;
-    const rotXArr = pile.rotX;
-    const rotYArr = pile.rotY;
-    const rotZArr = pile.rotZ;
-    const uidList = pile.uidList;
-
+  public getVisibleInstanceCount(): number {
+    let total = 0;
     for (let p = 0; p < this.pools.length; p++) {
-      this.pools[p].activeCount = 0;
+      total += this.pools[p].activeCount;
     }
-
-    const stride = totalSlots > 48000 ? Math.max(1, Math.ceil(totalSlots / 36000)) : 1;
-    for (let i = 0; i < totalSlots; i += stride) {
-      if (aliveArr[i] === 0) continue;
-      const t = typeArr[i];
-      if (t >= typeCount) continue;
-      const v = variantArr ? variantArr[i] & 3 : i & 3;
-      const pool = this.pools[t * VARIANTS_PER_TYPE + v];
-      const idx = pool.activeCount;
-      if (idx >= MAX_INSTANCES_PER_POOL) continue;
-
-      pool.activeCount = idx + 1;
-      pool.instanceUids[idx] = uidList[i] ?? '';
-
-      const sizeMult = sizeMultArr ? sizeMultArr[i] || 1 : 1;
-      const s = Math.pow(sizeMult, 0.48) * 1.15;
-
-      _pos.set(xArr[i], yArr[i], zArr[i]);
-      _euler.set(rotXArr ? rotXArr[i] : 0, rotYArr[i], rotZArr ? rotZArr[i] : 0);
-      _quat.setFromEuler(_euler);
-      _scale.set(s, s, s);
-      _mat.compose(_pos, _quat, _scale);
-      pool.mesh.setMatrixAt(idx, _mat);
-    }
-
-    for (let p = 0; p < this.pools.length; p++) {
-      const pool = this.pools[p];
-      pool.mesh.count = pool.activeCount;
-      pool.mesh.instanceMatrix.needsUpdate = true;
-    }
-
-    pile.clearDirtyMask();
+    return total;
   }
 
-  /**
-   * Raycasts against all active trash variant instances and returns the clicked node's uid (or null).
-   */
   public raycastTrash(raycaster: THREE.Raycaster): string | null {
+    if (!this.lastPileRef) return null;
     const hits = raycaster.intersectObjects(this.raycastTargets, false);
     for (let i = 0; i < hits.length; i++) {
       const hit = hits[i];
@@ -942,7 +771,7 @@ export class TrashInstanceManager {
       const inst = hit.object as THREE.InstancedMesh;
       const pool = this.meshToPool.get(inst);
       if (pool && hit.instanceId < pool.activeCount) {
-        return pool.instanceUids[hit.instanceId] || null;
+        return this.lastPileRef.getUid(pool.instanceParticleIdx[hit.instanceId]) || null;
       }
     }
     return null;

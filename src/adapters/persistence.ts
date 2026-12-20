@@ -14,11 +14,7 @@ export interface PersistenceAdapter {
 
 export const DEFAULT_SAVE_KEY = 'bantar_gebang_tycoon_save_v1';
 
-function isValidGameState(value: unknown): value is GameState {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as Record<string, unknown>;
-
-  if (candidate.saveVersion !== SAVE_VERSION) return false;
+function isValidCoreShape(candidate: Record<string, unknown>): boolean {
   if (typeof candidate.rupiah !== 'number' || !Number.isFinite(candidate.rupiah)) return false;
   if (typeof candidate.totalEarnedRp !== 'number' || !Number.isFinite(candidate.totalEarnedRp)) {
     return false;
@@ -43,6 +39,61 @@ function isValidGameState(value: unknown): value is GameState {
   return true;
 }
 
+function isValidSparseDeltas(value: unknown): value is Array<[number, number]> {
+  if (value === undefined) return true;
+  if (!Array.isArray(value)) return false;
+  for (let i = 0; i < value.length; i++) {
+    const entry = value[i];
+    if (
+      !Array.isArray(entry) ||
+      entry.length !== 2 ||
+      typeof entry[0] !== 'number' ||
+      typeof entry[1] !== 'number' ||
+      !Number.isFinite(entry[0]) ||
+      !Number.isFinite(entry[1])
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Migrates a legacy SAVE_VERSION = 1 save into SAVE_VERSION = 2 without losing player progress.
+ * Initializes `heightfieldDeltas` to an empty array (baseline 5-zone heightfield).
+ */
+export function migrateSaveV1ToV2(v1: Record<string, unknown>): GameState | null {
+  if (v1.saveVersion !== 1 || !isValidCoreShape(v1)) {
+    return null;
+  }
+  return {
+    ...(v1 as unknown as GameState),
+    saveVersion: SAVE_VERSION,
+    worldTrash: [],
+    heightfieldDeltas: [],
+  };
+}
+
+function parseAndMigrateGameState(value: unknown): GameState | null {
+  if (!value || typeof value !== 'object') return null;
+  const candidate = value as Record<string, unknown>;
+
+  if (candidate.saveVersion === 1) {
+    return migrateSaveV1ToV2(candidate);
+  }
+  if (candidate.saveVersion === SAVE_VERSION) {
+    if (!isValidCoreShape(candidate) || !isValidSparseDeltas(candidate.heightfieldDeltas)) {
+      return null;
+    }
+    const state = candidate as unknown as GameState;
+    return {
+      ...state,
+      heightfieldDeltas: state.heightfieldDeltas ?? [],
+    };
+  }
+  return null;
+}
+
 export class LocalStoragePersistenceAdapter implements PersistenceAdapter {
   private readonly storageKey: string;
   private readonly storage: StorageLike | undefined;
@@ -62,10 +113,7 @@ export class LocalStoragePersistenceAdapter implements PersistenceAdapter {
       const raw = this.storage.getItem(this.storageKey);
       if (!raw) return null;
       const parsed: unknown = JSON.parse(raw);
-      if (!isValidGameState(parsed)) {
-        return null;
-      }
-      return parsed;
+      return parseAndMigrateGameState(parsed);
     } catch {
       return null;
     }
@@ -76,7 +124,9 @@ export class LocalStoragePersistenceAdapter implements PersistenceAdapter {
     try {
       const compactState: GameState = {
         ...state,
+        saveVersion: SAVE_VERSION,
         worldTrash: [],
+        heightfieldDeltas: state.heightfieldDeltas ?? [],
       };
       this.storage.setItem(this.storageKey, JSON.stringify(compactState));
     } catch {

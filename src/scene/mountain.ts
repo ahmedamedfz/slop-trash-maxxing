@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { QualityPreset } from '../sim/types';
+import { ROAD_POLYLINES } from '../sim/worldLayout';
 import type { ProceduralTextureSet } from './textures';
 
 // Preallocated scratch objects for zero-allocation update()
@@ -365,6 +366,12 @@ export class LandfillZoneBackdrop {
   private readonly waterMat: THREE.MeshStandardMaterial;
   private readonly boundaryMat: THREE.MeshStandardMaterial;
   private readonly teaserMat: THREE.MeshStandardMaterial;
+  private teaserInst: THREE.InstancedMesh | null = null;
+  private readonly teaserSpots: ReadonlyArray<{ x: number; z: number; rotY: number; rotX: number }> = [
+    { x: -446.0, z: -42.0, rotY: 0.42, rotX: -0.14 },
+    { x: -438.0, z: -48.0, rotY: -0.35, rotX: -0.1 },
+    { x: -432.0, z: -38.0, rotY: 0.68, rotX: -0.16 },
+  ];
   private readonly gantrySignMat: THREE.MeshStandardMaterial;
 
   constructor(textures: ProceduralTextureSet) {
@@ -458,90 +465,16 @@ export class LandfillZoneBackdrop {
   }
 
   private buildHaulRoadNetwork(textures: ProceduralTextureSet): void {
-    // Exact 1:1 Internal Haul Road Network (10 m wide 2-lane haul roads) — ZERO overlap with WORLD_ZONES, ZERO z-fighting
-    const roadPolylines: Array<{
-      pts: ReadonlyArray<readonly [number, number]>;
-      halfWidth: number;
-      closed?: boolean;
-    }> = [
-      // 1. West Entrance Road
-      {
-        pts: [
-          [-740, 62],
-          [-533, 52],
-          [-507, 39],
-        ],
-        halfWidth: 5.0,
-      },
-      // 2. ZONA 1 Truck Spur
-      {
-        pts: [
-          [-507, 39],
-          [-494, 8],
-          [-470, -18],
-          [-452, -32],
-        ],
-        halfWidth: 5.0,
-      },
-      // 3. Central Diagonal Haul Road
-      {
-        pts: [
-          [-507, 39],
-          [-273, -26],
-          [-169, -78],
-          [13, 13],
-          [78, 104],
-        ],
-        halfWidth: 5.0,
-      },
-      // 4. ZONA 4 Perimeter Loop
-      {
-        pts: [
-          [78, 104],
-          [52, 338],
-          [286, 377],
-          [364, 169],
-          [286, 26],
-          [78, 104],
-        ],
-        halfWidth: 5.0,
-        closed: true,
-      },
-      // 5. East Branch
-      {
-        pts: [
-          [286, 26],
-          [403, -104],
-          [429, -234],
-        ],
-        halfWidth: 5.0,
-      },
-      // 6. West-South Service Road (cleanly EAST/NORTH of the 6 facilities in WORLD_ZONES)
-      {
-        pts: [
-          [-507, 39],
-          [-472, 96],
-          [-462, 140],
-          [-452, 184],
-          [-438, 228],
-          [-418, 270],
-          [-386, 304],
-          [-170, 338],
-        ],
-        halfWidth: 5.0,
-      },
-    ];
-
-    // Pass 1: ALL road curb shoulders at y = 0.080 + clean flat circular junction caps at y = 0.098
-    // Rendered with vertex-colored material (NO asphalt yellow-stripe map) so NO curb or yellow dash cuts across junctions!
+    // Shared authoritative ROAD_POLYLINES from src/sim/worldLayout.ts (matches heightfield blocked mask 1:1!)
+    // Wide vertical offsets ensure crisp layering under standard 24-bit depth buffer (logarithmicDepthBuffer: false)
     const curbAndCapGeos: THREE.BufferGeometry[] = [];
-    for (let i = 0; i < roadPolylines.length; i++) {
-      const seg = roadPolylines[i];
+    for (let i = 0; i < ROAD_POLYLINES.length; i++) {
+      const seg = ROAD_POLYLINES[i];
       curbAndCapGeos.push(
         buildPolylineRibbon(
           seg.pts,
           seg.halfWidth + 0.85,
-          0.08 + i * 0.0002,
+          0.08 + i * 0.004,
           '#c8a96e',
           0.05,
           seg.closed ?? false,
@@ -551,9 +484,9 @@ export class LandfillZoneBackdrop {
 
     // Junction hub nodes: [x, z, asphaltCapRadius]
     const junctions: ReadonlyArray<readonly [number, number, number]> = [
-      [-507, 39, 6.5], // 4-way West Entrance / ZONA 1 Spur / Central Diagonal / West-South Service hub
-      [78, 104, 6.5], // Central Diagonal / ZONA 4 Loop T-junction
-      [286, 26, 6.5], // ZONA 4 Loop / East Branch T-junction
+      [-507, 39, 6.5],
+      [78, 104, 6.5],
+      [286, 26, 6.5],
     ];
     const capParts: Array<{
       geo: THREE.BufferGeometry;
@@ -564,20 +497,18 @@ export class LandfillZoneBackdrop {
     }> = [];
     for (let i = 0; i < junctions.length; i++) {
       const [jx, jz, jr] = junctions[i];
-      // Rounded curb apron beneath junction (y = 0.0815)
       capParts.push({
-        geo: new THREE.CylinderGeometry(jr + 0.85, jr + 0.85, 0.006, 24),
+        geo: new THREE.CylinderGeometry(jr + 0.85, jr + 0.85, 0.012, 24),
         color: '#c8a96e',
         px: jx,
-        py: 0.0815,
+        py: 0.095,
         pz: jz,
       });
-      // Solid flat asphalt junction cap (#333a40, NO yellow stripe) cleanly covering intersections at y = 0.098
       capParts.push({
-        geo: new THREE.CylinderGeometry(jr, jr, 0.006, 24),
+        geo: new THREE.CylinderGeometry(jr, jr, 0.012, 24),
         color: '#333a40',
         px: jx,
-        py: 0.098,
+        py: 0.16,
         pz: jz,
       });
     }
@@ -599,6 +530,9 @@ export class LandfillZoneBackdrop {
         roughness: 0.88,
         metalness: 0.04,
         side: THREE.FrontSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       }),
     );
     const curbCapMesh = new THREE.Mesh(mergedCurbsAndCaps, curbCapMat);
@@ -606,15 +540,14 @@ export class LandfillZoneBackdrop {
     curbCapMesh.name = 'TPSTHaulRoadCurbsAndJunctions';
     this.group.add(curbCapMesh);
 
-    // Pass 2: ALL asphalt decks at y = 0.095 (micro-staggered by 0.0003 so deck edges never z-fight)
     const deckGeos: THREE.BufferGeometry[] = [];
-    for (let i = 0; i < roadPolylines.length; i++) {
-      const seg = roadPolylines[i];
+    for (let i = 0; i < ROAD_POLYLINES.length; i++) {
+      const seg = ROAD_POLYLINES[i];
       deckGeos.push(
         buildPolylineRibbon(
           seg.pts,
           seg.halfWidth,
-          0.095 + i * 0.0003,
+          0.13 + i * 0.005,
           '#cbd5e1',
           0.08,
           seg.closed ?? false,
@@ -639,6 +572,9 @@ export class LandfillZoneBackdrop {
         roughness: 0.84,
         metalness: 0.04,
         side: THREE.FrontSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
       }),
     );
 
@@ -651,7 +587,7 @@ export class LandfillZoneBackdrop {
   private buildRedBoundaryPerimeter(): THREE.MeshStandardMaterial {
     // Exact Red TPST Facility Boundary Polygon (110.3 Ha, #dc2626, halfWidth = 5.5m so visible from ground & y = 1450m aerial)
     const ribbonGeo = this.trackGeo(
-      buildPolylineRibbon(TPST_BOUNDARY_POLY, 5.5, 0.22, '#dc2626', 0.02, true),
+      buildPolylineRibbon(TPST_BOUNDARY_POLY, 5.5, 0.28, '#dc2626', 0.02, true),
     );
     const boundaryMat = this.trackMat(
       new THREE.MeshStandardMaterial({
@@ -881,8 +817,8 @@ export class LandfillZoneBackdrop {
       [-162.5, 338],
     ];
 
-    waterParts.push(buildPolylineRibbon(northEastWestCanal, 4.5, 0.16, '#0ea5e9', 0.03));
-    waterParts.push(buildPolylineRibbon(southWestCanal, 4.5, 0.16, '#0ea5e9', 0.03));
+    waterParts.push(buildPolylineRibbon(northEastWestCanal, 4.5, 0.18, '#0ea5e9', 0.03));
+    waterParts.push(buildPolylineRibbon(southWestCanal, 4.5, 0.18, '#0ea5e9', 0.03));
 
     const mergedWaterGeo = mergeGeometries(waterParts, false);
     for (let i = 0; i < waterParts.length; i++) {
@@ -1133,13 +1069,7 @@ export class LandfillZoneBackdrop {
   }
 
   private buildBuriedTreasures(): THREE.MeshStandardMaterial {
-    // Three glinting #22 E-Waste treasures resting near ZONA 1 active dump toe (-452, -32)
-    const spots: Array<{ x: number; z: number; rotY: number; rotX: number }> = [
-      { x: -446.0, z: -42.0, rotY: 0.42, rotX: -0.14 },
-      { x: -438.0, z: -48.0, rotY: -0.35, rotX: -0.1 },
-      { x: -432.0, z: -38.0, rotY: 0.68, rotX: -0.16 },
-    ];
-
+    // Three glinting #22 E-Waste depth teaser props resting visibly atop ZONA 1 front toe surface
     const boardGeo = this.trackGeo(
       buildVertexColoredMerged([
         { geo: new THREE.BoxGeometry(0.95, 0.22, 0.62), color: '#4f46e5' },
@@ -1157,9 +1087,9 @@ export class LandfillZoneBackdrop {
       }),
     );
 
-    const teaserInst = new THREE.InstancedMesh(boardGeo, boardMat, spots.length);
-    for (let i = 0; i < spots.length; i++) {
-      const s = spots[i];
+    const teaserInst = new THREE.InstancedMesh(boardGeo, boardMat, this.teaserSpots.length);
+    for (let i = 0; i < this.teaserSpots.length; i++) {
+      const s = this.teaserSpots[i];
       _dummy.position.set(s.x, 0.14, s.z);
       _dummy.rotation.set(s.rotX, s.rotY, 0.08 * (i - 1));
       _dummy.scale.set(1, 1, 1);
@@ -1172,8 +1102,24 @@ export class LandfillZoneBackdrop {
     teaserInst.instanceMatrix.needsUpdate = true;
 
     this.group.add(teaserInst);
+    this.teaserInst = teaserInst;
     this.teaserMeshes.push(teaserInst);
     return boardMat;
+  }
+
+  /** Seats the 3 clickable #22 E-Waste teaser props atop the live ZONA 1 heightfield surface. */
+  public syncTeaserElevations(getSupportY: (x: number, z: number) => number): void {
+    const inst = this.teaserInst;
+    if (!inst) return;
+    for (let i = 0; i < this.teaserSpots.length; i++) {
+      const s = this.teaserSpots[i];
+      _dummy.position.set(s.x, getSupportY(s.x, s.z) + 0.62, s.z);
+      _dummy.rotation.set(s.rotX, s.rotY, 0.08 * (i - 1));
+      _dummy.scale.set(1, 1, 1);
+      _dummy.updateMatrix();
+      inst.setMatrixAt(i, _dummy.matrix);
+    }
+    inst.instanceMatrix.needsUpdate = true;
   }
 
   /** Quality preset hook: trims distant hills, treeline & villages on low quality. */

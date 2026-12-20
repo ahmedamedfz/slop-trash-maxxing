@@ -32,17 +32,21 @@ export const DEFAULT_WORLD_TUNING: WorldTuningConfig = {
   particleRadius: 0.36,
   sleepVelocityThreshold: 0.045,
   activePileTargetCount: 550000,
-  enableFrustumCulling: false,
-  enableOcclusionCulling: false,
+  enableFrustumCulling: true,
+  enableOcclusionCulling: true,
   enableDistanceCulling: false,
-  enableBackfaceCulling: false,
-  enablePhysicsCulling: false,
+  enableBackfaceCulling: true,
+  enablePhysicsCulling: true,
   enableTickThrottling: false,
   distanceCullRadius: 160,
   physicsCullRadius: 52,
-  enableHlod: false,
+  enableHlod: true,
   hlodDetailRadius: 200,
   hlodProxyRadius: 500,
+  activeChunkLoadRadius: 28,
+  activeChunkUnloadRadius: 38,
+  heightfieldDensityKgPerM3: 700,
+  enableDepletableHlod: true,
 };
 
 export const DEFAULT_GAME_CONFIG: GameConfig = {
@@ -57,10 +61,21 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
 
 /**
  * Pure TypeScript validator that merges remote Supabase config with local defaults
- * so missing fields can never crash the simulation.
+ * so missing fields can never crash the simulation. Safeguards Option B core rendering
+ * toggles (`enableBackfaceCulling`, `enableHlod`, `enableDepletableHlod`) against legacy
+ * remote `false` rows.
  */
 export function validateGameConfig(partial?: Partial<GameConfig> | null): GameConfig {
   if (!partial) return DEFAULT_GAME_CONFIG;
+
+  const mergedTuning: WorldTuningConfig = {
+    ...DEFAULT_WORLD_TUNING,
+    ...(partial.worldTuning ?? {}),
+    // Safeguard: Option B architecture always keeps FrontSide backface culling & depletable HLOD ON
+    enableBackfaceCulling: true,
+    enableHlod: true,
+    enableDepletableHlod: true,
+  };
 
   return {
     version: typeof partial.version === 'number' && partial.version > 0 ? partial.version : 1,
@@ -77,10 +92,7 @@ export function validateGameConfig(partial?: Partial<GameConfig> | null): GameCo
       Array.isArray(partial.healingItems) && partial.healingItems.length > 0
         ? partial.healingItems
         : DEFAULT_HEALING_ITEMS,
-    worldTuning: {
-      ...DEFAULT_WORLD_TUNING,
-      ...(partial.worldTuning ?? {}),
-    },
+    worldTuning: mergedTuning,
     assetOverrides: Array.isArray(partial.assetOverrides) ? partial.assetOverrides : [],
   };
 }

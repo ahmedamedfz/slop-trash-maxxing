@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadPublishedGameConfig } from './adapters/configLoader';
 import { LocalStoragePersistenceAdapter } from './adapters/persistence';
 import {
@@ -46,7 +46,6 @@ import {
   ToastAndMilestone,
   ToolRackPrompt,
   WarungP3KPrompt,
-  WasteEncyclopedia,
   isMuted,
   playMilestone,
   playPickup,
@@ -58,6 +57,10 @@ import {
   unlockAudio,
   type GameToast,
 } from './ui';
+
+const LazyWasteEncyclopedia = lazy(() =>
+  import('./ui/WasteEncyclopedia').then((m) => ({ default: m.WasteEncyclopedia })),
+);
 
 const QUALITY_ORDER: readonly QualityPreset[] = ['high', 'medium', 'low'];
 
@@ -136,6 +139,7 @@ export default function App() {
   const [toasts, setToasts] = useState<GameToast[]>([]);
   const [activeMilestone, setActiveMilestone] = useState<MilestoneDef | null>(null);
   const [pileObjectCount, setPileObjectCount] = useState<number>(0);
+  const [pileNearbyVersion, setPileNearbyVersion] = useState<number>(0);
 
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<GameScene | null>(null);
@@ -208,7 +212,8 @@ export default function App() {
               }
             }
             if (pile) {
-              setPileObjectCount(pile.aliveCount);
+              setPileObjectCount((prev) => (prev === pile.aliveCount ? prev : pile.aliveCount));
+              setPileNearbyVersion((prev) => (prev === pile.nearbyVersion ? prev : pile.nearbyVersion));
             }
             if (ev.injuryCapAdded && ev.injuryCapAdded > 0) {
               pushToast(
@@ -365,8 +370,8 @@ export default function App() {
       let enrichedAction: DispatchableSimAction = action;
       if (action.type === 'PICK_TRASH' && !('itemId' in action && action.itemId)) {
         const pile = sceneRef.current?.getPileStore();
-        const idx = pile?.uidToIndex.get(action.uid);
-        if (pile && idx !== undefined && pile.alive[idx] === 1) {
+        const idx = pile ? pile.getIndexByUid(action.uid) : -1;
+        if (pile && idx !== -1 && pile.alive[idx] === 1) {
           const foundItemId = PHASE1_ACTIVE_WASTE[pile.typeIdx[idx]]?.id;
           if (foundItemId) {
             enrichedAction = { type: 'PICK_TRASH', uid: action.uid, itemId: foundItemId };
@@ -383,8 +388,10 @@ export default function App() {
         setActiveMilestone(null);
         const pile = sceneRef.current?.getPileStore();
         if (pile) {
-          pile.populateInitialMountain(configRef.current.worldTuning.activePileTargetCount);
+          pile.populateInitialMountain(undefined, undefined, next.player.x, next.player.z);
+          sceneRef.current?.syncHeightfieldVisuals();
           setPileObjectCount(pile.aliveCount);
+          setPileNearbyVersion(pile.nearbyVersion);
         }
       } else if (
         action.type === 'BUY_BAG_UPGRADE' ||
@@ -393,7 +400,10 @@ export default function App() {
         action.type === 'BUY_HEALING' ||
         action.type === 'SELL_AT_LOAK'
       ) {
-        persistenceRef.current?.save(next);
+        const pile = sceneRef.current?.getPileStore();
+        persistenceRef.current?.save(
+          pile ? { ...next, heightfieldDeltas: pile.exportHeightfieldDeltas() } : next,
+        );
       }
 
       if (events.length > 0) {
@@ -440,6 +450,10 @@ export default function App() {
     scene.setWorldTuning(configRef.current.worldTuning);
     scene.syncState(stateRef.current);
     sceneRef.current = scene;
+    const savedDeltas = stateRef.current.heightfieldDeltas;
+    if (savedDeltas && savedDeltas.length > 0) {
+      scene.applyHeightfieldDeltas(savedDeltas, stateRef.current.player.x, stateRef.current.player.z);
+    }
     const initialPile = scene.getPileStore();
     if (missedOfflineDumpsRef.current > 0) {
       const missed = missedOfflineDumpsRef.current;
@@ -454,6 +468,7 @@ export default function App() {
       );
     }
     setPileObjectCount(initialPile.aliveCount);
+    setPileNearbyVersion(initialPile.nearbyVersion);
     setGameState((prev) => ({
       ...prev,
       mountainRemainingKg: Math.round(initialPile.totalWeightKg),
@@ -484,7 +499,8 @@ export default function App() {
       stateRef.current = next;
       setGameState(next);
       if (pile) {
-        setPileObjectCount(pile.aliveCount);
+        setPileObjectCount((prev) => (prev === pile.aliveCount ? prev : pile.aliveCount));
+        setPileNearbyVersion((prev) => (prev === pile.nearbyVersion ? prev : pile.nearbyVersion));
       }
       sceneRef.current?.syncState(next);
 
@@ -495,11 +511,25 @@ export default function App() {
       autosaveAccumSec += dtSec;
       if (autosaveAccumSec >= 10) {
         autosaveAccumSec = 0;
-        persistenceRef.current?.save(next);
+        persistenceRef.current?.save(
+          pile ? { ...next, heightfieldDeltas: pile.exportHeightfieldDeltas() } : next,
+        );
       }
     }, 100);
 
-    return () => window.clearInterval(timer);
+    const flushSave = () => {
+      const pile = sceneRef.current?.getPileStore();
+      const cur = stateRef.current;
+      persistenceRef.current?.save(
+        pile ? { ...cur, heightfieldDeltas: pile.exportHeightfieldDeltas() } : cur,
+      );
+    };
+    window.addEventListener('pagehide', flushSave);
+
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('pagehide', flushSave);
+    };
   }, [handleEvents]);
 
   // 60fps Spatial HUD screen anchor projection
@@ -528,13 +558,29 @@ export default function App() {
     return () => window.cancelAnimationFrame(rafId);
   }, []);
 
+  const playerQuantX = Math.round(gameState.player.x * 10);
+  const playerQuantZ = Math.round(gameState.player.z * 10);
+  const isPlayerExhausted = gameState.player.exhaustedTimerSec > 0;
+  const isPlayerTrapped = Boolean(gameState.player.sinkTrap?.active);
+
+  // Decoupled from 10Hz clock tick: re-queries spatial grid ONLY when position, pile, or gear actually changes
   const nearbyCandidates = useMemo(() => {
+    const state = stateRef.current;
     const pile = sceneRef.current?.getPileStore();
     if (pile) {
-      return getNearbyTrashFromPile(gameState, pile, gameState.player.x, gameState.player.z);
+      return getNearbyTrashFromPile(state, pile, playerQuantX * 0.1, playerQuantZ * 0.1);
     }
-    return getNearbyTrashItems(gameState, gameState.player.x, gameState.player.z);
-  }, [gameState]);
+    return getNearbyTrashItems(state, playerQuantX * 0.1, playerQuantZ * 0.1);
+  }, [
+    playerQuantX,
+    playerQuantZ,
+    pileNearbyVersion,
+    gameState.bags,
+    gameState.tools,
+    gameState.inventory,
+    isPlayerExhausted,
+    isPlayerTrapped,
+  ]);
 
   const clampedPickupIdx =
     nearbyCandidates.length === 0
@@ -889,13 +935,17 @@ export default function App() {
         onOpenEncyclopedia={() => setEncyclopediaOpen(true)}
       />
 
-      <WasteEncyclopedia
-        open={encyclopediaOpen}
-        state={gameState}
-        config={gameConfig}
-        lang={lang}
-        onClose={() => setEncyclopediaOpen(false)}
-      />
+      {encyclopediaOpen ? (
+        <Suspense fallback={null}>
+          <LazyWasteEncyclopedia
+            open={encyclopediaOpen}
+            state={gameState}
+            config={gameConfig}
+            lang={lang}
+            onClose={() => setEncyclopediaOpen(false)}
+          />
+        </Suspense>
+      ) : null}
 
       <ToastAndMilestone
         toasts={toasts}

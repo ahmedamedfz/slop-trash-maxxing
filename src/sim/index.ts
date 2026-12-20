@@ -7,6 +7,8 @@ export * from './config/gameConfig';
 export * from './config/machines';
 export * from './config/upgrades';
 export * from './tagEngine';
+export * from './worldLayout';
+export * from './heightfield';
 export * from './pileStore';
 export * from './engine';
 export * from './offline';
