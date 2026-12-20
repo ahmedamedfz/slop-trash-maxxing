@@ -1,3 +1,6 @@
+import type { StationId } from './config/stationCatalog';
+import type { PendingOutputStack, SerializedFacilityWorld } from './ecs/types';
+
 export type WasteTag =
   | 'Organic'
   | 'Combustible'
@@ -349,6 +352,8 @@ export interface GameState {
   pickedKgByItem?: Record<string, number>;
   /** Sparse 10g-precision DepletableHeightfield deltas (`[cellIdx, round(massKg * 100)]`). */
   heightfieldDeltas?: Array<[number, number]>;
+  /** Compact sparse snapshot of Phase B physical machine I/O & staging piles. */
+  facilityWorld?: SerializedFacilityWorld;
   /** Action delta log ready for Phase 2 Cloudflare Workers batched sync. */
   actionBatch: ActionBatchEntry[];
 }
@@ -363,6 +368,11 @@ export type SimAction =
   | { type: 'BUY_TOOL_UPGRADE'; toolId: ToolId }
   | { type: 'BUY_MACHINE_UPGRADE'; machineId: MachineId }
   | { type: 'BUY_HEALING'; healingId: HealingItemId }
+  | { type: 'DEPOSIT_PORT'; portId: string; materialId: string; kg: number }
+  | { type: 'PICKUP_PORT'; portId: string; materialId: string; kg: number }
+  | { type: 'SELL_AT_OFFTAKER'; materialId: string; kg: number }
+  | { type: 'SET_STATION_MODE'; stationId: StationId; mode: string }
+  | { type: 'BUY_STATION_UPGRADE'; stationId: StationId }
   | { type: 'TRIGGER_SINK_TRAP'; hasSharpInCell: boolean; depthMeters: number }
   | { type: 'STRUGGLE_SINK_TRAP' }
   | { type: 'TRIGGER_TRUCK_INFLOW' }
@@ -376,6 +386,19 @@ export type SimEvent =
   | { type: 'DEPOSITED_MACHINE'; machineId: MachineId; count: number }
   | { type: 'MACHINE_PAYOUT'; machineId: MachineId; rp: number; outputNameId: string; outputNameEn: string }
   | { type: 'MACHINE_CHAINED'; from: MachineId; to: MachineId; itemId: string }
+  | { type: 'PORT_DEPOSITED'; portId: string; materialId: string; kg: number }
+  | { type: 'PORT_PICKED_UP'; portId: string; materialId: string; kg: number }
+  | {
+      type: 'STATION_BATCH_COMPLETED';
+      stationId: StationId;
+      recipeId: string;
+      outputs: PendingOutputStack[];
+      subsidyRp: number;
+      environmentScoreDelta: number;
+      autoSoldRp?: number;
+    }
+  | { type: 'STATION_OUTPUT_BLOCKED'; stationId: StationId; recipeId: string; blockedKg: number }
+  | { type: 'OFFTAKER_SOLD'; materialId: string; kg: number; rp: number }
   | { type: 'UPGRADE_PURCHASED'; kind: 'bag' | 'tool' | 'machine'; id: string; level: number }
   | { type: 'HEALED'; healingId: HealingItemId; costRp: number; clearedFatigue: number; clearedInjury: number }
   | { type: 'SINK_TRAPPED'; hasSharpInCell: boolean; pressesNeeded: number }
@@ -430,4 +453,4 @@ export const WORLD_ZONES: Record<PadId, ZoneLayout> = {
 };
 
 export const INITIAL_MOUNTAIN_KG = 55_000_000_000; // 55,000,000 tons
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;

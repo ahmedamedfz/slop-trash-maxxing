@@ -23,12 +23,12 @@ function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
 }
 
 describe('LocalStoragePersistenceAdapter', () => {
-  it('saves, loads, and clears valid SAVE_VERSION = 2 GameState with sparse heightfieldDeltas', () => {
+  it('saves, loads, and clears valid SAVE_VERSION = 3 GameState with sparse heightfieldDeltas & facilityWorld', () => {
     const mem = createMemoryStorage();
     const adapter = new LocalStoragePersistenceAdapter(DEFAULT_SAVE_KEY, mem);
 
     expect(adapter.load()).toBeNull();
-    expect(SAVE_VERSION).toBe(2);
+    expect(SAVE_VERSION).toBe(3);
 
     const state = createInitialState();
     state.rupiah = 12_500;
@@ -38,9 +38,10 @@ describe('LocalStoragePersistenceAdapter', () => {
     const loaded = adapter.load();
     expect(loaded).not.toBeNull();
     expect(loaded?.rupiah).toBe(12_500);
-    expect(loaded?.saveVersion).toBe(2);
+    expect(loaded?.saveVersion).toBe(3);
     expect(loaded?.worldTrash).toEqual([]);
     expect(loaded?.heightfieldDeltas).toEqual([[12345, 9985]]);
+    expect(loaded?.facilityWorld).toEqual({ stations: {}, stagingPiles: {} });
 
     const rawSaved = mem.getItem(DEFAULT_SAVE_KEY) ?? '';
     expect(rawSaved.length).toBeLessThan(4096);
@@ -49,26 +50,63 @@ describe('LocalStoragePersistenceAdapter', () => {
     expect(adapter.load()).toBeNull();
   });
 
-  it('migrates legacy SAVE_VERSION = 1 saves seamlessly to v2 preserving player progress', () => {
+  it('migrates legacy SAVE_VERSION = 1 saves seamlessly through v1 -> v2 -> v3 mapping legacy machines', () => {
     const mem = createMemoryStorage();
     const adapter = new LocalStoragePersistenceAdapter(DEFAULT_SAVE_KEY, mem);
 
+    const base = createInitialState();
     const v1Save = {
-      ...createInitialState(),
+      ...base,
       saveVersion: 1,
       rupiah: 45_000,
       totalClearedKg: 120.5,
-      player: { ...createInitialState().player, x: -455, z: -25 },
+      player: { ...base.player, x: -455, z: -25 },
+      machines: {
+        ...base.machines,
+        washer: { ...base.machines.washer, level: 2 },
+        composter: { ...base.machines.composter, level: 3 },
+      },
+      facilityWorld: undefined,
     };
     mem.setItem(DEFAULT_SAVE_KEY, JSON.stringify(v1Save));
 
     const loaded = adapter.load();
     expect(loaded).not.toBeNull();
-    expect(loaded?.saveVersion).toBe(2);
+    expect(loaded?.saveVersion).toBe(3);
     expect(loaded?.rupiah).toBe(45_000);
     expect(loaded?.totalClearedKg).toBe(120.5);
     expect(loaded?.player.x).toBe(-455);
     expect(loaded?.heightfieldDeltas).toEqual([]);
+    expect(loaded?.facilityWorld?.stations.plastic_washer?.level).toBe(2);
+    expect(loaded?.facilityWorld?.stations.rotary_composter?.level).toBe(3);
+  });
+
+  it('migrates SAVE_VERSION = 2 saves seamlessly to v3 preserving heightfieldDeltas & legacy machine levels', () => {
+    const mem = createMemoryStorage();
+    const adapter = new LocalStoragePersistenceAdapter(DEFAULT_SAVE_KEY, mem);
+
+    const base = createInitialState();
+    const v2Save = {
+      ...base,
+      saveVersion: 2,
+      heightfieldDeltas: [[555, 7770]],
+      machines: {
+        ...base.machines,
+        crusher: { ...base.machines.crusher, level: 1 },
+        thrift: { ...base.machines.thrift, level: 4 },
+        press_rdf: { ...base.machines.press_rdf, level: 2 },
+      },
+      facilityWorld: undefined,
+    };
+    mem.setItem(DEFAULT_SAVE_KEY, JSON.stringify(v2Save));
+
+    const loaded = adapter.load();
+    expect(loaded).not.toBeNull();
+    expect(loaded?.saveVersion).toBe(3);
+    expect(loaded?.heightfieldDeltas).toEqual([[555, 7770]]);
+    expect(loaded?.facilityWorld?.stations.heavy_crusher?.level).toBe(1);
+    expect(loaded?.facilityWorld?.stations.thrift_repair?.level).toBe(4);
+    expect(loaded?.facilityWorld?.stations.rdf_thermal_press?.level).toBe(2);
   });
 
   it('recovers safely from malformed JSON, mismatched saveVersion, and bad heightfieldDeltas', () => {
@@ -82,7 +120,7 @@ describe('LocalStoragePersistenceAdapter', () => {
     mem.setItem(DEFAULT_SAVE_KEY, JSON.stringify(stale));
     expect(adapter.load()).toBeNull();
 
-    const badDeltas = { ...createInitialState(), saveVersion: 2, heightfieldDeltas: [['bad', 1]] };
+    const badDeltas = { ...createInitialState(), saveVersion: 3, heightfieldDeltas: [['bad', 1]] };
     mem.setItem(DEFAULT_SAVE_KEY, JSON.stringify(badDeltas));
     expect(adapter.load()).toBeNull();
 

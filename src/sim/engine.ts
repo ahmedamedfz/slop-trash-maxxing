@@ -7,8 +7,19 @@ import {
   getMachineSpeedMultiplier,
   getMachineValueMultiplier,
 } from './config/machines';
+import { MATERIAL_BY_ID } from './config/materialCatalog';
+import { STATION_BY_ID } from './config/stationCatalog';
 import { BAG_DEFS, MILESTONES, TOOL_DEFS } from './config/upgrades';
 import { PHASE1_ACTIVE_WASTE, WASTE_BY_ID } from './config/wasteCatalog';
+import {
+  addMassToPort,
+  getPortById,
+  hydrateFacilityWorld,
+  removeMassFromPort,
+  serializeFacilityWorld,
+  setMachineLevel,
+} from './ecs/facilityWorld';
+import { stepMachines } from './ecs/machineSystem';
 import { TRASH_HEAPS, type TrashHeapDef } from './heapLayout';
 import {
   computeCurrentDayDurationSec,
@@ -387,6 +398,7 @@ export function createInitialState(
     clock,
     claimedMilestonesKg: [],
     pickedKgByItem: {},
+    facilityWorld: { stations: {}, stagingPiles: {} },
     actionBatch: [],
   };
 }
@@ -1226,6 +1238,137 @@ export function dispatchAction(
       };
     }
 
+    case 'DEPOSIT_PORT': {
+      const world = hydrateFacilityWorld(state.facilityWorld);
+      const port = getPortById(world, action.portId);
+      if (!port || port.direction === 'out') {
+        return { state, events: [] };
+      }
+      const movedKg = addMassToPort(port, action.materialId, action.kg);
+      if (movedKg <= 0) {
+        return { state, events: [] };
+      }
+      return {
+        state: {
+          ...state,
+          facilityWorld: serializeFacilityWorld(world),
+        },
+        events: [
+          {
+            type: 'PORT_DEPOSITED',
+            portId: action.portId,
+            materialId: action.materialId,
+            kg: movedKg,
+          },
+        ],
+      };
+    }
+
+    case 'PICKUP_PORT': {
+      const world = hydrateFacilityWorld(state.facilityWorld);
+      const port = getPortById(world, action.portId);
+      if (!port) {
+        return { state, events: [] };
+      }
+      const movedKg = removeMassFromPort(port, action.materialId, action.kg);
+      if (movedKg <= 0) {
+        return { state, events: [] };
+      }
+      return {
+        state: {
+          ...state,
+          facilityWorld: serializeFacilityWorld(world),
+        },
+        events: [
+          {
+            type: 'PORT_PICKED_UP',
+            portId: action.portId,
+            materialId: action.materialId,
+            kg: movedKg,
+          },
+        ],
+      };
+    }
+
+    case 'SELL_AT_OFFTAKER': {
+      const mat = MATERIAL_BY_ID[action.materialId];
+      if (!mat || !Number.isFinite(action.kg) || action.kg <= 0) {
+        return { state, events: [] };
+      }
+      const surgeMult =
+        state.clock?.dailySurgeGroup === mat.group ? state.clock.dailySurgeMultiplier : 1;
+      const rp = Math.round(action.kg * mat.marketRpPerKg * surgeMult);
+      return {
+        state: {
+          ...state,
+          rupiah: state.rupiah + rp,
+          totalEarnedRp: state.totalEarnedRp + rp,
+          actionBatch: appendActionBatch(state.actionBatch, {
+            ts: state.elapsedSec,
+            type: action.type,
+            deltaRp: rp,
+            deltaKg: action.kg,
+          }),
+        },
+        events: [
+          {
+            type: 'OFFTAKER_SOLD',
+            materialId: action.materialId,
+            kg: action.kg,
+            rp,
+          },
+        ],
+      };
+    }
+
+    case 'SET_STATION_MODE': {
+      const def = STATION_BY_ID[action.stationId];
+      if (!def || !def.modes || !def.modes.includes(action.mode)) {
+        return { state, events: [] };
+      }
+      const world = hydrateFacilityWorld(state.facilityWorld);
+      world.machines[action.stationId].activeMode = action.mode;
+      return {
+        state: {
+          ...state,
+          facilityWorld: serializeFacilityWorld(world),
+        },
+        events: [],
+      };
+    }
+
+    case 'BUY_STATION_UPGRADE': {
+      const def = STATION_BY_ID[action.stationId];
+      if (!def) return { state, events: [] };
+      const world = hydrateFacilityWorld(state.facilityWorld);
+      const machine = world.machines[action.stationId];
+      if (machine.level >= def.maxLevel) return { state, events: [] };
+      const cost = def.upgradeCostsRp[machine.level];
+      if (typeof cost !== 'number' || state.rupiah < cost) return { state, events: [] };
+      setMachineLevel(machine, machine.level + 1);
+      return {
+        state: {
+          ...state,
+          rupiah: state.rupiah - cost,
+          facilityWorld: serializeFacilityWorld(world),
+          actionBatch: appendActionBatch(state.actionBatch, {
+            ts: state.elapsedSec,
+            type: action.type,
+            deltaRp: -cost,
+            deltaKg: 0,
+          }),
+        },
+        events: [
+          {
+            type: 'UPGRADE_PURCHASED',
+            kind: 'machine',
+            id: action.stationId,
+            level: machine.level,
+          },
+        ],
+      };
+    }
+
     case 'RESET_SAVE': {
       return {
         state: createInitialState(config),
@@ -1391,6 +1534,28 @@ export function stepSimulation(
 
   let nextRupiah = state.rupiah;
   let nextTotalEarnedRp = state.totalEarnedRp;
+  let nextEnvironmentScore = state.environmentScore;
+  let nextFacilityWorld = state.facilityWorld;
+
+  if (
+    state.facilityWorld &&
+    Object.keys(state.facilityWorld.stations).length > 0
+  ) {
+    const world = hydrateFacilityWorld(state.facilityWorld);
+    const stepRes = stepMachines(world, dtSec, {
+      dailySurgeGroup: state.clock?.dailySurgeGroup,
+      dailySurgeMultiplier: state.clock?.dailySurgeMultiplier,
+    });
+    if (stepRes.events.length > 0) events.push(...stepRes.events);
+    nextRupiah += stepRes.deltaRupiah;
+    nextTotalEarnedRp += stepRes.deltaRupiah;
+    nextEnvironmentScore = clampValue(
+      nextEnvironmentScore + stepRes.deltaEnvironmentScore,
+      0,
+      100,
+    );
+    nextFacilityWorld = serializeFacilityWorld(world);
+  }
 
   for (const machineId of MACHINE_IDS) {
     const machine = nextMachines[machineId];
@@ -1508,6 +1673,8 @@ export function stepSimulation(
     elapsedSec: nextElapsedSec,
     rupiah: nextRupiah,
     totalEarnedRp: nextTotalEarnedRp,
+    environmentScore: nextEnvironmentScore,
+    facilityWorld: nextFacilityWorld,
     recentClearedSamples: nextSamples,
     player: {
       ...state.player,

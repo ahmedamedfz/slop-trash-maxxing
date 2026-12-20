@@ -1,4 +1,6 @@
-import { SAVE_VERSION, type GameState } from '../sim/types';
+import { LEGACY_MACHINE_TO_STATION, type StationId } from '../sim/config/stationCatalog';
+import type { SerializedFacilityWorld, SerializedMachineState } from '../sim/ecs/types';
+import { SAVE_VERSION, type GameState, type MachineId } from '../sim/types';
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -58,6 +60,31 @@ function isValidSparseDeltas(value: unknown): value is Array<[number, number]> {
   return true;
 }
 
+function isValidFacilityWorld(value: unknown): value is SerializedFacilityWorld {
+  if (value === undefined) return true;
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Record<string, unknown>;
+  if (!candidate.stations || typeof candidate.stations !== 'object') return false;
+  if (!candidate.stagingPiles || typeof candidate.stagingPiles !== 'object') return false;
+  return true;
+}
+
+function buildFacilityWorldFromLegacyMachines(
+  machines: Record<string, unknown>,
+): SerializedFacilityWorld {
+  const stations: Partial<Record<StationId, SerializedMachineState>> = {};
+  for (const legacyId of Object.keys(LEGACY_MACHINE_TO_STATION) as MachineId[]) {
+    const raw = machines[legacyId];
+    if (!raw || typeof raw !== 'object') continue;
+    const level = (raw as Record<string, unknown>).level;
+    if (typeof level === 'number' && Number.isFinite(level) && level > 0) {
+      const stationId = LEGACY_MACHINE_TO_STATION[legacyId];
+      stations[stationId] = { level: Math.min(5, Math.floor(level)) };
+    }
+  }
+  return { stations, stagingPiles: {} };
+}
+
 /**
  * Migrates a legacy SAVE_VERSION = 1 save into SAVE_VERSION = 2 without losing player progress.
  * Initializes `heightfieldDeltas` to an empty array (baseline 5-zone heightfield).
@@ -68,9 +95,36 @@ export function migrateSaveV1ToV2(v1: Record<string, unknown>): GameState | null
   }
   return {
     ...(v1 as unknown as GameState),
-    saveVersion: SAVE_VERSION,
+    saveVersion: 2,
     worldTrash: [],
     heightfieldDeltas: [],
+  };
+}
+
+/**
+ * Migrates a SAVE_VERSION = 2 save into SAVE_VERSION = 3 without losing `heightfieldDeltas`
+ * or legacy machine levels (mapped deterministically via `LEGACY_MACHINE_TO_STATION`).
+ */
+export function migrateSaveV2ToV3(v2: Record<string, unknown>): GameState | null {
+  if (
+    v2.saveVersion !== 2 ||
+    !isValidCoreShape(v2) ||
+    !isValidSparseDeltas(v2.heightfieldDeltas)
+  ) {
+    return null;
+  }
+  const existingFacility = v2.facilityWorld;
+  const facilityWorld =
+    existingFacility && isValidFacilityWorld(existingFacility)
+      ? existingFacility
+      : buildFacilityWorldFromLegacyMachines(v2.machines as Record<string, unknown>);
+
+  return {
+    ...(v2 as unknown as GameState),
+    saveVersion: SAVE_VERSION,
+    worldTrash: [],
+    heightfieldDeltas: (v2.heightfieldDeltas as Array<[number, number]> | undefined) ?? [],
+    facilityWorld,
   };
 }
 
@@ -79,16 +133,26 @@ function parseAndMigrateGameState(value: unknown): GameState | null {
   const candidate = value as Record<string, unknown>;
 
   if (candidate.saveVersion === 1) {
-    return migrateSaveV1ToV2(candidate);
+    const v2 = migrateSaveV1ToV2(candidate);
+    if (!v2) return null;
+    return migrateSaveV2ToV3(v2 as unknown as Record<string, unknown>);
+  }
+  if (candidate.saveVersion === 2) {
+    return migrateSaveV2ToV3(candidate);
   }
   if (candidate.saveVersion === SAVE_VERSION) {
-    if (!isValidCoreShape(candidate) || !isValidSparseDeltas(candidate.heightfieldDeltas)) {
+    if (
+      !isValidCoreShape(candidate) ||
+      !isValidSparseDeltas(candidate.heightfieldDeltas) ||
+      !isValidFacilityWorld(candidate.facilityWorld)
+    ) {
       return null;
     }
     const state = candidate as unknown as GameState;
     return {
       ...state,
       heightfieldDeltas: state.heightfieldDeltas ?? [],
+      facilityWorld: state.facilityWorld ?? { stations: {}, stagingPiles: {} },
     };
   }
   return null;
@@ -127,6 +191,7 @@ export class LocalStoragePersistenceAdapter implements PersistenceAdapter {
         saveVersion: SAVE_VERSION,
         worldTrash: [],
         heightfieldDeltas: state.heightfieldDeltas ?? [],
+        facilityWorld: state.facilityWorld ?? { stations: {}, stagingPiles: {} },
       };
       this.storage.setItem(this.storageKey, JSON.stringify(compactState));
     } catch {
