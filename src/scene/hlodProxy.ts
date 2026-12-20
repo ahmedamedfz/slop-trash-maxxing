@@ -5,7 +5,7 @@ import type { ProceduralTextureSet } from './textures';
 const GRID_SEGS = 32;
 const ELLIPSE_PAD = 1.18;
 const SKIRT_Y = -0.5;
-const RECESSED_CORE_Y = -1.6;
+const RECESSED_CORE_Y = -0.2;
 
 interface ZoneProxyEntry {
   mesh: THREE.Mesh;
@@ -221,7 +221,7 @@ export class HlodZoneProxyManager {
       } else if (edgeDist <= detailRadius) {
         entry.mesh.position.y = RECESSED_CORE_Y;
       } else {
-        // Smoothly lift recessed core from -1.6m at detailRadius to 0m at proxyRadius
+        // Smoothly lift recessed core from -0.2m at detailRadius to 0m at proxyRadius
         const t = (edgeDist - detailRadius) * invTransitionSpan;
         entry.mesh.position.y = RECESSED_CORE_Y * (1 - t);
       }

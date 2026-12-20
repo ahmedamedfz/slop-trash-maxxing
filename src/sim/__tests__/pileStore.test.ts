@@ -180,6 +180,16 @@ describe('PhysicalPileStore', () => {
     expect(zoneCounts[1]).toBeGreaterThan(zoneCounts[3]); // ZONA 2 (17.7 Ha) > ZONA 4 (11.0 Ha)
     expect(zoneCounts[3]).toBeGreaterThan(zoneCounts[4]); // ZONA 4 (11.0 Ha) > ZONA 5 (9.5 Ha)
 
+    // Every exposed surface object sits tightly on sampleZoneElevation (0 floating > 1.2m)
+    let floatingSurfaceCount = 0;
+    for (let i = 0; i < pile.count; i++) {
+      if (pile.alive[i] === 0 || pile.occluded[i] === 1) continue;
+      const baseH = sampleZoneElevation(pile.x[i], pile.z[i]).height;
+      const gap = pile.y[i] - baseH - pile.radius[i] * 0.55;
+      if (gap > 1.2) floatingSurfaceCount++;
+    }
+    expect(floatingSurfaceCount).toBe(0);
+
     // Idle step at player spawn (-460, -20) does zero work and keeps dirtyTypeMask clean once cleared
     pile.clearDirtyMask();
     const versionBefore = pile.version;
@@ -463,6 +473,24 @@ describe('PhysicalPileStore', () => {
       }
     }
     expect(rotatedCount).toBe(0);
+  });
+
+  it('free-fall regression: vertical gravity falls >= 4.0m in 0.5s (not slow-motion damped)', () => {
+    for (const substeps of [2, 4]) {
+      const s = new PhysicalPileStore({
+        tuning: { gravity: -38, verletSubsteps: substeps },
+      });
+      const id = s.spawnObject('plastic_pet_clear', -600, 10.0, -400, {
+        asleep: false,
+        occluded: false,
+      });
+      const dt = 1 / 60;
+      for (let f = 0; f < 30; f++) {
+        s.stepPhysics(dt, -600, -400, undefined, -600, -400, 9999);
+      }
+      const droppedM = 10.0 - s.y[id];
+      expect(droppedM, `verletSubsteps=${substeps}`).toBeGreaterThanOrEqual(4.0);
+    }
   });
 
   it('dispatchAction PICK_TRASH supports itemId fallback for items picked from PhysicalPileStore', () => {

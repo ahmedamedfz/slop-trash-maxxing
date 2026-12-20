@@ -198,7 +198,8 @@ const DEFAULT_GRAVITY = -38.0;
 const DEFAULT_VARIANT_COUNT = 4;
 const DEFAULT_SIZE_SCALE_MIN = 1.0;
 const DEFAULT_SIZE_SCALE_MAX = 4.0;
-const DAMPING = 0.94;
+const HORIZ_DAMPING = 0.96;
+const VERT_AIR_DRAG = 0.999;
 const SLEEP_DURATION_SEC = 0.3;
 const SLEEP_NET_SPEED_THRESHOLD = 0.22;
 const FORCE_SLEEP_AGE_SEC = 3.0;
@@ -207,8 +208,8 @@ const ROLL_ROTATION_MIN_HORIZ_SPEED = 0.9;
 const MAX_SUBSTEP_DT = 0.05;
 const MAX_STEP_DISPLACEMENT = 0.45;
 const MAX_NEIGHBOR_CHECKS = 256;
-const OCCLUSION_SHELL_DEPTH = 0.95;
-const MAX_LOCAL_STACK_H = 4.2;
+const OCCLUSION_SHELL_DEPTH = 1.0;
+const MAX_LOCAL_STACK_H = 0.75;
 const UNOCCLUDE_HORIZ_MARGIN = 1.8;
 
 // True 1:1 scale 1.6 km × 1.1 km playable landfill bounds
@@ -1804,9 +1805,11 @@ export class PhysicalPileStore {
           const i = activeParticles[a];
           const s = activeSlots[a];
 
-          let vx = (xArr[i] - prevXPool[s]) * DAMPING;
-          let vy = (yArr[i] - prevYPool[s]) * DAMPING;
-          let vz = (zArr[i] - prevZPool[s]) * DAMPING;
+          // Separate horizontal ground/air damping from vertical free-fall drag
+          // so gravity (g = -38 m/s²) falls naturally instead of slow-motion.
+          let vx = (xArr[i] - prevXPool[s]) * HORIZ_DAMPING;
+          let vy = (yArr[i] - prevYPool[s]) * VERT_AIR_DRAG;
+          let vz = (zArr[i] - prevZPool[s]) * HORIZ_DAMPING;
 
           const dispSq = vx * vx + vy * vy + vz * vz;
           if (dispSq > MAX_STEP_DISPLACEMENT * MAX_STEP_DISPLACEMENT) {
