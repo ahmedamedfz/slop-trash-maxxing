@@ -14,6 +14,9 @@ export {
   type PlayerScreenAnchor,
 } from './GameScene';
 export { FacilitiesManager } from './facilities';
+export { StationCompoundsManager } from './stationCompounds';
+export { PortPropsInstancedManager } from './portPropsInstanced';
+export { WorkerInstancedManager } from './workerInstanced';
 export { BantarGebangMountain, LandfillZoneBackdrop } from './mountain';
 export {
   PilePhysicsEngine,

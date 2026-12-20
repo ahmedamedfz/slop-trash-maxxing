@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { DEFAULT_WORLD_TUNING } from '../sim/config/gameConfig';
+import type { FacilityEcsWorld, LogisticsRoute, WorkerSoAStore } from '../sim/ecs/types';
 import { PhysicalPileStore } from '../sim/pileStore';
 import {
   WORLD_ZONES,
@@ -12,9 +13,11 @@ import { FacilitiesManager } from './facilities';
 import { HlodZoneProxyManager } from './hlodProxy';
 import { LandfillZoneBackdrop } from './mountain';
 import { PlayerCharacterMesh } from './playerMesh';
+import { PortPropsInstancedManager } from './portPropsInstanced';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import { TrashInstanceManager, type CullingSettings } from './trashInstances';
 import { OrangeGarbageTruck } from './truck';
+import { WorkerInstancedManager } from './workerInstanced';
 
 export interface GameSceneCallbacks {
   /** Kept optional for backwards compatibility; walk-over auto-pickup is strictly disabled. */
@@ -233,8 +236,13 @@ export class GameScene {
   private readonly pileStore: PhysicalPileStore;
   private readonly trashManager: TrashInstanceManager;
   private readonly facilities: FacilitiesManager;
+  private readonly portProps: PortPropsInstancedManager;
+  private readonly workerInstanced: WorkerInstancedManager;
   private readonly truck: OrangeGarbageTruck;
   private readonly playerMesh: PlayerCharacterMesh;
+  private liveFacilityWorld: FacilityEcsWorld | null = null;
+  private liveWorkers: WorkerSoAStore | null = null;
+  private liveRoutes: readonly LogisticsRoute[] | null = null;
 
   // Environment meshes tracked for disposal
   private readonly envGeometries: THREE.BufferGeometry[] = [];
@@ -425,6 +433,12 @@ export class GameScene {
 
     this.facilities = new FacilitiesManager(this.textures);
     this.scene.add(this.facilities.group);
+
+    this.portProps = new PortPropsInstancedManager();
+    this.scene.add(this.portProps.group);
+
+    this.workerInstanced = new WorkerInstancedManager();
+    this.scene.add(this.workerInstanced.group);
 
     this.truck = new OrangeGarbageTruck();
     this.truck.onStartTipping = this.handleTruckStartTipping;
@@ -939,6 +953,11 @@ export class GameScene {
           isAerial || !this.cullingSettings.enableDistanceCulling,
         );
       }
+      if (this.liveFacilityWorld) {
+        this.facilities.stationCompounds.sync(dt, this.liveFacilityWorld, null);
+        this.portProps.sync(this.liveFacilityWorld);
+      }
+      this.workerInstanced.sync(dt, this.liveWorkers, this.liveFacilityWorld, this.liveRoutes);
       this.truck.update(
         this.latestState.truck,
         this.handleTruckDumpBurst,
@@ -1369,6 +1388,21 @@ export class GameScene {
     }
   }
 
+  public setFacilityRuntime(
+    world: FacilityEcsWorld | null,
+    workers: WorkerSoAStore | null,
+    routes: readonly LogisticsRoute[] | null,
+  ): void {
+    this.liveFacilityWorld = world;
+    this.liveWorkers = workers;
+    this.liveRoutes = routes;
+    this.portProps.sync(world, true);
+  }
+
+  public setShowLogisticsRoutes(visible: boolean): void {
+    this.workerInstanced.setShowLogisticsRoutes(visible);
+  }
+
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -1394,6 +1428,8 @@ export class GameScene {
     this.hlodProxy.dispose();
     this.trashManager.dispose();
     this.facilities.dispose();
+    this.portProps.dispose();
+    this.workerInstanced.dispose();
     this.truck.dispose();
     this.playerMesh.dispose();
     this.textures.dispose();

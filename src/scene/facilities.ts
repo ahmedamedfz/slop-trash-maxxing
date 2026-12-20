@@ -6,6 +6,7 @@ import {
   MACHINE_IDS,
 } from '../sim/config/machines';
 import { WORLD_ZONES, type GameState, type MachineId, type PadId } from '../sim/types';
+import { StationCompoundsManager } from './stationCompounds';
 import type { ProceduralTextureSet } from './textures';
 import { ToolHubManager } from './toolHub';
 
@@ -102,6 +103,7 @@ function mergeColoredParts(
 export class FacilitiesManager {
   public readonly group = new THREE.Group();
   private readonly toolHub: ToolHubManager;
+  public readonly stationCompounds: StationCompoundsManager;
   private readonly machines = new Map<MachineId, MachineRig>();
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
@@ -151,6 +153,10 @@ export class FacilitiesManager {
 
     // Warm Night Work-Lamp bulbs on Lapak Loak, Warung P3K, and Tempat Singgah (1 draw call!)
     this.workLampMat = this.buildNightWorkLamps();
+
+    // 22 specialized stations across 5 Koridor Barat-Selatan compounds + 45 I/O floor pads (4 draw calls!)
+    this.stationCompounds = new StationCompoundsManager();
+    this.group.add(this.stationCompounds.group);
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -1069,6 +1075,9 @@ export class FacilitiesManager {
     // Sync Tempat Singgah / Pos Alat physical racks & signboards
     this.toolHub.sync(state);
 
+    // Sync 22-station compound shells & roof status beacons (falls back to serialized facilityWorld)
+    this.stationCompounds.sync(dt, null, state.facilityWorld ?? null);
+
     let lockedMask = 0;
     let activeBeaconCount = 0;
 
@@ -1214,6 +1223,7 @@ export class FacilitiesManager {
 
   public dispose(): void {
     this.toolHub.dispose();
+    this.stationCompounds.dispose();
     for (const g of this.geometries) {
       g.dispose();
     }
