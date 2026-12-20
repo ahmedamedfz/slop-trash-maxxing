@@ -352,7 +352,7 @@ describe('PhysicalPileStore', () => {
     pile.spawnObject('plastic_pet_dirty', -1.4, 0.5, -3.0, { asleep: true, uid: 'p_dirty' });
     pile.spawnObject('plastic_pet_clear', -0.4, 0.4, -3.0, { asleep: true, uid: 'p_pet' });
     pile.spawnObject('metal_aluminum', 1.6, 0.4, -3.0, { asleep: true, uid: 'p_can_far' });
-    pile.spawnObject('paper_cardboard', -10.0, 2.0, -18.0, { asleep: true, uid: 'p_distant' });
+    pile.spawnObject('paper_cardboard', -10.0, 1.2, -18.0, { asleep: true, uid: 'p_distant' });
 
     const indices = pile.queryNearbyIndices(-2.0, -3.0, 3.0, 10);
     expect(indices.map((i) => pile.uidList[i])).toEqual(['p_iron', 'p_dirty', 'p_pet']);
@@ -363,7 +363,7 @@ describe('PhysicalPileStore', () => {
     expect(surface.hasSharp).toBe(true);
 
     const safeSurface = pile.getSurfaceAt(-10.0, -18.0);
-    expect(safeSurface.surfaceY).toBeGreaterThan(2.0);
+    expect(safeSurface.surfaceY).toBeGreaterThan(1.2);
     expect(safeSurface.hasSharp).toBe(false);
 
     const state = createInitialState();
@@ -491,6 +491,53 @@ describe('PhysicalPileStore', () => {
       const droppedM = 10.0 - s.y[id];
       expect(droppedM, `verletSubsteps=${substeps}`).toBeGreaterThanOrEqual(4.0);
     }
+  });
+
+  it('airborne immunity: getSurfaceAt ignores awake airborne particles high above terrain', () => {
+    const pile = new PhysicalPileStore({ rng: createSeededRng(2027) });
+    pile.spawnObject('plastic_pet_clear', -600, 25.0, -400, {
+      asleep: false,
+      occluded: false,
+    });
+    const surf = pile.getSurfaceAt(-600, -400);
+    expect(surf.surfaceY).toBe(0);
+  });
+
+  it('no-launch walk regression: walking onto ZONA 1 never launches particles > 5m or spikes getSurfaceAt > 1.8m', () => {
+    const rng = createSeededRng(7070);
+    const pile = new PhysicalPileStore({ rng });
+    pile.populateInitialPile(40_000, rng);
+
+    let px = -460;
+    let pz = -20;
+    const dt = 1 / 60;
+    let maxSpike = 0;
+
+    for (let frame = 1; frame <= 180; frame++) {
+      if (frame <= 90) {
+        px += (-448 - -460) / 90;
+        pz += (-34 - -20) / 90;
+      }
+      const before = pile.getSurfaceAt(px, pz);
+      pile.wakeRadius(px, pz, 1.15, Math.max(0.2, before.surfaceY - 0.75));
+      pile.stepPhysics(dt, px, pz, undefined, px, pz, 52);
+
+      const surf = pile.getSurfaceAt(px, pz);
+      const terrainY = sampleZoneElevation(px, pz).height;
+      const spike = surf.surfaceY - terrainY;
+      if (spike > maxSpike) maxSpike = spike;
+    }
+
+    expect(maxSpike).toBeLessThanOrEqual(1.8 + 1e-4);
+
+    let explodedOver5m = 0;
+    for (let k = 0; k < pile.awakeIndices.length; k++) {
+      const i = pile.awakeIndices[k];
+      if (pile.alive[i] === 0) continue;
+      const h = sampleZoneElevation(pile.x[i], pile.z[i]).height;
+      if (pile.y[i] - h > 5.0) explodedOver5m++;
+    }
+    expect(explodedOver5m).toBe(0);
   });
 
   it('dispatchAction PICK_TRASH supports itemId fallback for items picked from PhysicalPileStore', () => {

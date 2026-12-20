@@ -207,6 +207,9 @@ const FORCE_SLEEP_MAX_SPEED = 0.85;
 const ROLL_ROTATION_MIN_HORIZ_SPEED = 0.9;
 const MAX_SUBSTEP_DT = 0.05;
 const MAX_STEP_DISPLACEMENT = 0.45;
+const MAX_PUSH_PER_SUBSTEP = 0.06;
+const SEPARATION_RELAX = 0.35;
+const MAX_WALKABLE_PILE_OFFSET = 1.8;
 const MAX_NEIGHBOR_CHECKS = 256;
 const OCCLUSION_SHELL_DEPTH = 1.0;
 const MAX_LOCAL_STACK_H = 0.75;
@@ -1627,7 +1630,9 @@ export class PhysicalPileStore {
     const minCz = this.worldToCellZ(wz - 1.1);
     const maxCz = this.worldToCellZ(wz + 1.1);
 
-    let maxSurfaceY = sampleZoneElevation(wx, wz).height;
+    const terrainY = sampleZoneElevation(wx, wz).height;
+    let maxSurfaceY = terrainY;
+    const maxWalkableY = terrainY + MAX_WALKABLE_PILE_OFFSET;
     let hasSharp = false;
 
     for (let cz = minCz; cz <= maxCz; cz++) {
@@ -1641,7 +1646,10 @@ export class PhysicalPileStore {
               const distSq = dx * dx + dz * dz;
               if (distSq <= rSq) {
                 const topY = this.y[idx] + this.radius[idx] * 0.55;
-                if (topY > maxSurfaceY) {
+                // Ignore airborne/launched awake particles above the walkable envelope
+                // so the player can never ride a falling or exploding particle into the sky.
+                const isStableOrLow = this.asleep[idx] === 1 || topY <= maxWalkableY;
+                if (isStableOrLow && topY <= maxWalkableY && topY > maxSurfaceY) {
                   maxSurfaceY = topY;
                 }
               }
@@ -1828,7 +1836,8 @@ export class PhysicalPileStore {
           zArr[i] += vz;
         }
 
-        // 2b. 3D spatial hash neighbor sphere separation
+        // 2b. 3D spatial hash neighbor sphere separation (position-clamped & velocity-neutral
+        // so densely packed initial overlaps relax gently instead of exploding skyward)
         for (let a = 0; a < activeLen; a++) {
           const i = activeParticles[a];
           const sI = activeSlots[a];
@@ -1848,6 +1857,9 @@ export class PhysicalPileStore {
           const maxCz = this.worldToCellZ(iz + searchR);
 
           let checks = 0;
+          let accPushX = 0;
+          let accPushY = 0;
+          let accPushZ = 0;
 
           for (let cz = minCz; cz <= maxCz && checks < MAX_NEIGHBOR_CHECKS; cz++) {
             for (let cy = minCy; cy <= maxCy && checks < MAX_NEIGHBOR_CHECKS; cy++) {
@@ -1882,26 +1894,31 @@ export class PhysicalPileStore {
                       const nx = ndx * invDist;
                       const ny = nsy * invDist;
                       const nz = ndz * invDist;
-                      const pushX = nx * overlap;
-                      const pushY = ny * overlap * VERTICAL_SQUASH;
-                      const pushZ = nz * overlap;
+                      const pushX = nx * overlap * SEPARATION_RELAX;
+                      const pushY = ny * overlap * VERTICAL_SQUASH * SEPARATION_RELAX;
+                      const pushZ = nz * overlap * SEPARATION_RELAX;
 
                       const sJ = asleepArr[j] === 1 ? undefined : this.awakeSlotByParticle.get(j);
                       if (sJ === undefined) {
-                        xArr[i] += pushX;
-                        yArr[i] += pushY;
-                        zArr[i] += pushZ;
+                        accPushX += pushX;
+                        accPushY += pushY;
+                        accPushZ += pushZ;
                         if (ny > 0.15) {
                           prevXPool[sI] += (xArr[i] - prevXPool[sI]) * 0.9;
                           prevZPool[sI] += (zArr[i] - prevZPool[sI]) * 0.9;
                         }
                       } else {
-                        xArr[i] += pushX * 0.5;
-                        yArr[i] += pushY * 0.5;
-                        zArr[i] += pushZ * 0.5;
-                        xArr[j] -= pushX * 0.5;
-                        yArr[j] -= pushY * 0.5;
-                        zArr[j] -= pushZ * 0.5;
+                        const jx = clamp(pushX * 0.5, -MAX_PUSH_PER_SUBSTEP, MAX_PUSH_PER_SUBSTEP);
+                        const jy = clamp(pushY * 0.5, -MAX_PUSH_PER_SUBSTEP, MAX_PUSH_PER_SUBSTEP);
+                        const jz = clamp(pushZ * 0.5, -MAX_PUSH_PER_SUBSTEP, MAX_PUSH_PER_SUBSTEP);
+                        accPushX += jx;
+                        accPushY += jy;
+                        accPushZ += jz;
+                        xArr[j] -= jx;
+                        yArr[j] -= jy;
+                        zArr[j] -= jz;
+                        // Keep separation push velocity-neutral vertically so it never launches particles
+                        prevYPool[sJ] -= jy;
                         if (ny > 0.15) {
                           prevXPool[sI] += (xArr[i] - prevXPool[sI]) * 0.9;
                           prevZPool[sI] += (zArr[i] - prevZPool[sI]) * 0.9;
@@ -1916,6 +1933,25 @@ export class PhysicalPileStore {
                 }
               }
             }
+          }
+
+          if (accPushX !== 0 || accPushY !== 0 || accPushZ !== 0) {
+            const cxPush = clamp(accPushX, -MAX_PUSH_PER_SUBSTEP, MAX_PUSH_PER_SUBSTEP);
+            let cyPush = clamp(accPushY, -MAX_PUSH_PER_SUBSTEP, MAX_PUSH_PER_SUBSTEP);
+            const czPush = clamp(accPushZ, -MAX_PUSH_PER_SUBSTEP, MAX_PUSH_PER_SUBSTEP);
+            // Stop deeply overlapped piles from ratcheting a particle endlessly upward
+            if (cyPush > 0) {
+              const localH = sampleZoneElevation(xArr[i], zArr[i]).height;
+              if (yArr[i] - localH >= 2.2) {
+                cyPush = 0;
+              }
+            }
+            xArr[i] += cxPush;
+            yArr[i] += cyPush;
+            zArr[i] += czPush;
+            // Shift prevY by the separation correction so positional depenetration
+            // does NOT convert into explosive upward Verlet velocity!
+            prevYPool[sI] += cyPush;
           }
         }
 

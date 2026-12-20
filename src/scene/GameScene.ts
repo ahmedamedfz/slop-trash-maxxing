@@ -914,9 +914,11 @@ export class GameScene {
       }
     }
 
-    // Smoothly track walkable physical pile surface height
+    // Smoothly track walkable physical pile surface height with safe max climb rate
     const surface = this.pileStore.getSurfaceAt(this.playerX, this.playerZ);
-    this.playerY += (surface.surfaceY - this.playerY) * Math.min(1, dt * 12);
+    const deltaY = (surface.surfaceY - this.playerY) * Math.min(1, dt * 12);
+    const maxClimbStep = 6.0 * dt;
+    this.playerY += Math.min(maxClimbStep, deltaY);
 
     // Wake only top-surface trash cells under player footsteps so the sleeping foundation stays solid
     const movedDist = Math.hypot(this.playerX - prevX, this.playerZ - prevZ);
