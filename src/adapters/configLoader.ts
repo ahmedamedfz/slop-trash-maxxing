@@ -216,17 +216,122 @@ export async function loadPublishedGameConfig(): Promise<GameConfig> {
   }
 }
 
+export interface SatireAndWorkerTuning {
+  workerHireCostRp: number;
+  workerPpeCostRp: number;
+  workerDailyWageRp: number;
+  manualNguliBoostMult: number;
+  whistleRadiusM: number;
+  whistleBuffSec: number;
+  whistleCooldownSec: number;
+  rainNonMotorSpeedMult: number;
+  rainWasherSpeedMult: number;
+  dlhSidakIntervalDays: number;
+  dlhAdipuraThreshold: number;
+  dlhFineThreshold: number;
+  dlhAdipuraGrantRp: number;
+  dlhSidakFineRp: number;
+  debugSecretKey: string;
+}
+
+export const DEFAULT_SATIRE_AND_WORKER_TUNING: SatireAndWorkerTuning = {
+  workerHireCostRp: 75_000,
+  workerPpeCostRp: 65_000,
+  workerDailyWageRp: 15_000,
+  manualNguliBoostMult: 1.6,
+  whistleRadiusM: 35,
+  whistleBuffSec: 15,
+  whistleCooldownSec: 30,
+  rainNonMotorSpeedMult: 0.8,
+  rainWasherSpeedMult: 1.25,
+  dlhSidakIntervalDays: 3,
+  dlhAdipuraThreshold: 85,
+  dlhFineThreshold: 60,
+  dlhAdipuraGrantRp: 50_000,
+  dlhSidakFineRp: 35_000,
+  debugSecretKey: 'aduhai',
+};
+
 export interface ExtendedValueChainConfig {
   materials: readonly MaterialDef[];
   recipes: readonly StationRecipeDef[];
   stations: readonly StationDef[];
+  satireTuning: SatireAndWorkerTuning;
   source: 'supabase' | 'local';
 }
 
+/** Strict runtime validator preventing corrupted remote payloads from breaking economy or sim. */
+export function validateValueChainPayload(
+  materials: unknown,
+  recipes: unknown,
+  stations: unknown,
+): { valid: boolean; reason?: string } {
+  if (!Array.isArray(materials) || materials.length < 23) {
+    return { valid: false, reason: 'materials array missing or < 23' };
+  }
+  if (!Array.isArray(stations) || stations.length < 5) {
+    return { valid: false, reason: 'stations array missing or < 5' };
+  }
+  if (!Array.isArray(recipes) || recipes.length < 23) {
+    return { valid: false, reason: 'recipes array missing or < 23' };
+  }
+
+  for (const m of materials) {
+    if (!m || typeof m !== 'object') return { valid: false, reason: 'invalid material row' };
+    const row = m as Partial<MaterialDef>;
+    if (typeof row.id !== 'string' || !row.id) return { valid: false, reason: 'material missing id' };
+    if (typeof row.marketRpPerKg !== 'number' || !Number.isFinite(row.marketRpPerKg) || row.marketRpPerKg < 0) {
+      return { valid: false, reason: `invalid marketRpPerKg on ${row.id}` };
+    }
+  }
+
+  for (const r of recipes) {
+    if (!r || typeof r !== 'object') return { valid: false, reason: 'invalid recipe row' };
+    const row = r as Partial<StationRecipeDef>;
+    if (typeof row.id !== 'string' || !row.id) return { valid: false, reason: 'recipe missing id' };
+    if (!Array.isArray(row.inputs) || !Array.isArray(row.outputs)) {
+      return { valid: false, reason: `recipe ${row.id} missing inputs/outputs` };
+    }
+    const inKg = row.inputs.reduce((s, x) => s + (Number(x?.kg) || 0), 0);
+    const outKg = row.outputs.reduce((s, x) => s + (Number(x?.kg) || 0), 0);
+    if (inKg <= 0 || outKg > inKg + 1e-6) {
+      return { valid: false, reason: `mass conservation violated on ${row.id}` };
+    }
+  }
+
+  return { valid: true };
+}
+
+export function sanitizeSatireTuning(raw?: Partial<SatireAndWorkerTuning> | null): SatireAndWorkerTuning {
+  if (!raw || typeof raw !== 'object') return DEFAULT_SATIRE_AND_WORKER_TUNING;
+  const num = (v: unknown, fallback: number, min = 0) =>
+    typeof v === 'number' && Number.isFinite(v) && v >= min ? v : fallback;
+  return {
+    workerHireCostRp: num(raw.workerHireCostRp, DEFAULT_SATIRE_AND_WORKER_TUNING.workerHireCostRp),
+    workerPpeCostRp: num(raw.workerPpeCostRp, DEFAULT_SATIRE_AND_WORKER_TUNING.workerPpeCostRp),
+    workerDailyWageRp: num(raw.workerDailyWageRp, DEFAULT_SATIRE_AND_WORKER_TUNING.workerDailyWageRp),
+    manualNguliBoostMult: num(raw.manualNguliBoostMult, DEFAULT_SATIRE_AND_WORKER_TUNING.manualNguliBoostMult, 1),
+    whistleRadiusM: num(raw.whistleRadiusM, DEFAULT_SATIRE_AND_WORKER_TUNING.whistleRadiusM, 1),
+    whistleBuffSec: num(raw.whistleBuffSec, DEFAULT_SATIRE_AND_WORKER_TUNING.whistleBuffSec, 1),
+    whistleCooldownSec: num(raw.whistleCooldownSec, DEFAULT_SATIRE_AND_WORKER_TUNING.whistleCooldownSec, 1),
+    rainNonMotorSpeedMult: num(raw.rainNonMotorSpeedMult, DEFAULT_SATIRE_AND_WORKER_TUNING.rainNonMotorSpeedMult, 0.2),
+    rainWasherSpeedMult: num(raw.rainWasherSpeedMult, DEFAULT_SATIRE_AND_WORKER_TUNING.rainWasherSpeedMult, 0.5),
+    dlhSidakIntervalDays: num(raw.dlhSidakIntervalDays, DEFAULT_SATIRE_AND_WORKER_TUNING.dlhSidakIntervalDays, 1),
+    dlhAdipuraThreshold: num(raw.dlhAdipuraThreshold, DEFAULT_SATIRE_AND_WORKER_TUNING.dlhAdipuraThreshold, 0),
+    dlhFineThreshold: num(raw.dlhFineThreshold, DEFAULT_SATIRE_AND_WORKER_TUNING.dlhFineThreshold, 0),
+    dlhAdipuraGrantRp: num(raw.dlhAdipuraGrantRp, DEFAULT_SATIRE_AND_WORKER_TUNING.dlhAdipuraGrantRp),
+    dlhSidakFineRp: num(raw.dlhSidakFineRp, DEFAULT_SATIRE_AND_WORKER_TUNING.dlhSidakFineRp),
+    debugSecretKey:
+      typeof raw.debugSecretKey === 'string' && raw.debugSecretKey.trim()
+        ? raw.debugSecretKey.trim()
+        : DEFAULT_SATIRE_AND_WORKER_TUNING.debugSecretKey,
+  };
+}
+
 /**
- * Best-effort loader for Phase A value-chain catalogs from Supabase REST API.
- * Gracefully falls back to local authoritative catalogs until slop-trash-admin
- * publishes `material_catalog`, `recipe_catalog`, and `station_catalog` tables.
+ * Best-effort loader for Phase K full value-chain & satire tuning from Supabase REST API.
+ * Strictly validates remote payloads and safely falls back to local canonical catalogs
+ * when offline, unconfigured, or corrupted.
  */
 export async function loadValueChainCatalogs(): Promise<ExtendedValueChainConfig> {
   const baseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
@@ -236,17 +341,30 @@ export async function loadValueChainCatalogs(): Promise<ExtendedValueChainConfig
       materials: MATERIAL_CATALOG,
       recipes: RECIPE_CATALOG,
       stations: STATION_CATALOG,
+      satireTuning: DEFAULT_SATIRE_AND_WORKER_TUNING,
       source: 'local',
     };
   }
   try {
-    const [materials, recipes, stations] = await Promise.all([
+    const [materials, recipes, stations, satireRows] = await Promise.all([
       fetchSupabaseTable<MaterialDef>(baseUrl, key, 'material_catalog?is_published=eq.true'),
       fetchSupabaseTable<StationRecipeDef>(baseUrl, key, 'recipe_catalog?is_published=eq.true'),
       fetchSupabaseTable<StationDef>(baseUrl, key, 'station_catalog?is_published=eq.true'),
+      fetchSupabaseTable<{ config?: Partial<SatireAndWorkerTuning> }>(
+        baseUrl,
+        key,
+        'satire_and_worker_tuning?is_published=eq.true&limit=1',
+      ).catch(() => []),
     ]);
-    if (materials.length >= 23 && recipes.length >= 23 && stations.length >= 5) {
-      return { materials, recipes, stations, source: 'supabase' };
+    const check = validateValueChainPayload(materials, recipes, stations);
+    if (check.valid) {
+      return {
+        materials,
+        recipes,
+        stations,
+        satireTuning: sanitizeSatireTuning(satireRows[0]?.config),
+        source: 'supabase',
+      };
     }
   } catch {
     // Graceful offline/unmigrated-table fallback
@@ -255,6 +373,7 @@ export async function loadValueChainCatalogs(): Promise<ExtendedValueChainConfig
     materials: MATERIAL_CATALOG,
     recipes: RECIPE_CATALOG,
     stations: STATION_CATALOG,
+    satireTuning: DEFAULT_SATIRE_AND_WORKER_TUNING,
     source: 'local',
   };
 }
