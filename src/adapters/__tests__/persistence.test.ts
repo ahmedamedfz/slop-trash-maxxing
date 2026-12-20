@@ -43,6 +43,28 @@ describe('LocalStoragePersistenceAdapter', () => {
     expect(loaded?.heightfieldDeltas).toEqual([[12345, 9985]]);
     expect(loaded?.facilityWorld).toEqual({ stations: {}, stagingPiles: {} });
 
+    // Verify optional logisticsState round-trips safely under SAVE_VERSION = 3
+    state.logisticsState = {
+      routes: [
+        {
+          routeId: 'r_persist',
+          label: 'Washer -> Offtaker',
+          source: { kind: 'machine_out', stationId: 'plastic_washer' },
+          destination: { kind: 'offtaker', buyerId: 'pengepul_besar' },
+          materialFilter: ['mat_pet_washed'],
+          priority: 1,
+          minDispatchKg: 5,
+          enabled: true,
+        },
+      ],
+      workers: [{ vehicleTier: 1, x: -480, z: 140, stamina: 95, assignedRouteIdx: 0 }],
+    };
+    adapter.save(state);
+    const reloaded = adapter.load();
+    expect(reloaded?.logisticsState?.routes).toHaveLength(1);
+    expect(reloaded?.logisticsState?.workers).toHaveLength(1);
+    expect(reloaded?.logisticsState?.workers[0].vehicleTier).toBe(1);
+
     const rawSaved = mem.getItem(DEFAULT_SAVE_KEY) ?? '';
     expect(rawSaved.length).toBeLessThan(4096);
 

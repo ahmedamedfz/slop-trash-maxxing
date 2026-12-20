@@ -192,6 +192,7 @@ export class LocalStoragePersistenceAdapter implements PersistenceAdapter {
         worldTrash: [],
         heightfieldDeltas: state.heightfieldDeltas ?? [],
         facilityWorld: state.facilityWorld ?? { stations: {}, stagingPiles: {} },
+        ...(state.logisticsState ? { logisticsState: state.logisticsState } : {}),
       };
       this.storage.setItem(this.storageKey, JSON.stringify(compactState));
     } catch {

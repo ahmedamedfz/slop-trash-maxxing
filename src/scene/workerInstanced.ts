@@ -111,6 +111,38 @@ export class WorkerInstancedManager {
   ): void {
     this.elapsed += dt;
 
+    // Optional route line overlay (updated even when worker count === 0 for route preview!)
+    if (this.routeLines.visible && world && routes) {
+      const rCount = Math.min(routes.length, MAX_ROUTE_LINES);
+      let seg = 0;
+      for (let r = 0; r < rCount; r++) {
+        const route = routes[r];
+        if (!route.enabled) continue;
+        const src = resolvePortAnchor(world, route.source);
+        const dst = resolvePortAnchor(world, route.destination);
+        const base = seg * 6;
+        this.routePositions[base] = src.x;
+        this.routePositions[base + 1] = 0.35;
+        this.routePositions[base + 2] = src.z;
+        this.routePositions[base + 3] = dst.x;
+        this.routePositions[base + 4] = 0.35;
+        this.routePositions[base + 5] = dst.z;
+
+        // Green start -> Orange end
+        this.routeColors[base] = 0.13;
+        this.routeColors[base + 1] = 0.77;
+        this.routeColors[base + 2] = 0.37;
+        this.routeColors[base + 3] = 0.98;
+        this.routeColors[base + 4] = 0.45;
+        this.routeColors[base + 5] = 0.09;
+        seg++;
+      }
+      const lineGeo = this.routeLines.geometry;
+      lineGeo.setDrawRange(0, seg * 2);
+      lineGeo.getAttribute('position').needsUpdate = true;
+      lineGeo.getAttribute('color').needsUpdate = true;
+    }
+
     if (!workers || workers.count === 0) {
       this.bodyInst.count = 0;
       this.vehicleInst.count = 0;
@@ -221,38 +253,6 @@ export class WorkerInstancedManager {
     if (cargoCount > 0) {
       this.cargoInst.instanceMatrix.needsUpdate = true;
       if (this.cargoInst.instanceColor) this.cargoInst.instanceColor.needsUpdate = true;
-    }
-
-    // Optional route line overlay (only updated while visible)
-    if (this.routeLines.visible && world && routes) {
-      const rCount = Math.min(routes.length, MAX_ROUTE_LINES);
-      let seg = 0;
-      for (let r = 0; r < rCount; r++) {
-        const route = routes[r];
-        if (!route.enabled) continue;
-        const src = resolvePortAnchor(world, route.source);
-        const dst = resolvePortAnchor(world, route.destination);
-        const base = seg * 6;
-        this.routePositions[base] = src.x;
-        this.routePositions[base + 1] = 0.35;
-        this.routePositions[base + 2] = src.z;
-        this.routePositions[base + 3] = dst.x;
-        this.routePositions[base + 4] = 0.35;
-        this.routePositions[base + 5] = dst.z;
-
-        // Green start -> Orange end
-        this.routeColors[base] = 0.13;
-        this.routeColors[base + 1] = 0.77;
-        this.routeColors[base + 2] = 0.37;
-        this.routeColors[base + 3] = 0.98;
-        this.routeColors[base + 4] = 0.45;
-        this.routeColors[base + 5] = 0.09;
-        seg++;
-      }
-      const lineGeo = this.routeLines.geometry;
-      lineGeo.setDrawRange(0, seg * 2);
-      lineGeo.getAttribute('position').needsUpdate = true;
-      lineGeo.getAttribute('color').needsUpdate = true;
     }
   }
 

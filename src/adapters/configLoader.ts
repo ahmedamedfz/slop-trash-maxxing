@@ -1,4 +1,7 @@
 import { DEFAULT_GAME_CONFIG, validateGameConfig } from '../sim/config/gameConfig';
+import { MATERIAL_CATALOG, type MaterialDef } from '../sim/config/materialCatalog';
+import { RECIPE_CATALOG, type StationRecipeDef } from '../sim/config/recipeCatalog';
+import { STATION_CATALOG, type StationDef } from '../sim/config/stationCatalog';
 import type {
   AssetOverrideConfig,
   BagId,
@@ -211,4 +214,47 @@ export async function loadPublishedGameConfig(): Promise<GameConfig> {
   } catch {
     return DEFAULT_GAME_CONFIG;
   }
+}
+
+export interface ExtendedValueChainConfig {
+  materials: readonly MaterialDef[];
+  recipes: readonly StationRecipeDef[];
+  stations: readonly StationDef[];
+  source: 'supabase' | 'local';
+}
+
+/**
+ * Best-effort loader for Phase A value-chain catalogs from Supabase REST API.
+ * Gracefully falls back to local authoritative catalogs until slop-trash-admin
+ * publishes `material_catalog`, `recipe_catalog`, and `station_catalog` tables.
+ */
+export async function loadValueChainCatalogs(): Promise<ExtendedValueChainConfig> {
+  const baseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+  const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
+  if (!baseUrl || !key) {
+    return {
+      materials: MATERIAL_CATALOG,
+      recipes: RECIPE_CATALOG,
+      stations: STATION_CATALOG,
+      source: 'local',
+    };
+  }
+  try {
+    const [materials, recipes, stations] = await Promise.all([
+      fetchSupabaseTable<MaterialDef>(baseUrl, key, 'material_catalog?is_published=eq.true'),
+      fetchSupabaseTable<StationRecipeDef>(baseUrl, key, 'recipe_catalog?is_published=eq.true'),
+      fetchSupabaseTable<StationDef>(baseUrl, key, 'station_catalog?is_published=eq.true'),
+    ]);
+    if (materials.length >= 23 && recipes.length >= 23 && stations.length >= 5) {
+      return { materials, recipes, stations, source: 'supabase' };
+    }
+  } catch {
+    // Graceful offline/unmigrated-table fallback
+  }
+  return {
+    materials: MATERIAL_CATALOG,
+    recipes: RECIPE_CATALOG,
+    stations: STATION_CATALOG,
+    source: 'local',
+  };
 }

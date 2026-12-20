@@ -23,6 +23,9 @@ import {
   X,
 } from 'lucide-react';
 import { MACHINE_DEFS } from '../sim/config/machines';
+import { MATERIAL_BY_ID } from '../sim/config/materialCatalog';
+import { RECIPES_BY_INPUT_ID } from '../sim/config/recipeCatalog';
+import { STATION_BY_ID } from '../sim/config/stationCatalog';
 import { BAG_DEFS } from '../sim/config/upgrades';
 import type {
   GameConfig,
@@ -300,6 +303,60 @@ function buildFlowPaths(item: WasteItemDef, lang: Language): string[] {
   }
 
   return paths;
+}
+
+interface ValueChainStep {
+  key: string;
+  stationName: string;
+  outputName: string;
+  yieldPct: number;
+  rpPerKg: number;
+  isByproduct: boolean;
+  subsidyRp: number;
+  depth: number;
+}
+
+/**
+ * Traverses Phase A multi-stage recipes (BFS up to 4 hops) to display the full
+ * educational Value-Chain Ladder (Raw -> Wash -> Bale -> Flakes -> Pellets, etc.).
+ */
+function buildValueChainLadder(rootMaterialId: string, lang: Language): ValueChainStep[] {
+  const steps: ValueChainStep[] = [];
+  const visitedMat = new Set<string>([rootMaterialId]);
+  const seenRecipe = new Set<string>();
+  const queue: Array<{ matId: string; depth: number }> = [{ matId: rootMaterialId, depth: 1 }];
+
+  while (queue.length > 0 && steps.length < 8) {
+    const cur = queue.shift()!;
+    if (cur.depth > 4) continue;
+    const recipes = RECIPES_BY_INPUT_ID[cur.matId] ?? [];
+    for (const r of recipes) {
+      if (seenRecipe.has(r.id)) continue;
+      seenRecipe.add(r.id);
+      const st = STATION_BY_ID[r.stationId];
+      const inKg = r.inputs.reduce((s, i) => s + i.kg, 0) || 1;
+      for (const out of r.outputs) {
+        const outMat = MATERIAL_BY_ID[out.materialId];
+        if (!outMat) continue;
+        steps.push({
+          key: `${r.id}:${out.materialId}`,
+          stationName: lang === 'id' ? st.nameId : st.nameEn,
+          outputName: lang === 'id' ? outMat.nameId : outMat.nameEn,
+          yieldPct: Math.round((out.kg / inKg) * 100),
+          rpPerKg: outMat.marketRpPerKg,
+          isByproduct: Boolean(out.isByproduct),
+          subsidyRp: r.subsidyRpPerBatch ?? 0,
+          depth: cur.depth,
+        });
+        if (!visitedMat.has(out.materialId) && outMat.stage === 'intermediate') {
+          visitedMat.add(out.materialId);
+          queue.push({ matId: out.materialId, depth: cur.depth + 1 });
+        }
+      }
+      if (steps.length >= 8) break;
+    }
+  }
+  return steps;
 }
 
 export function WasteEncyclopedia({
@@ -822,6 +879,45 @@ export function WasteEncyclopedia({
                         </div>
                       </div>
                     )}
+
+                    {/* Multi-Stage Value-Chain Ladder (Phase A-E) */}
+                    {(() => {
+                      const rawMat = MATERIAL_BY_ID[item.id];
+                      const steps = buildValueChainLadder(item.id, lang);
+                      if (!rawMat && steps.length === 0) return null;
+                      return (
+                        <div className="mt-2 rounded-lg border border-[#d6c5a7] bg-[#f8f1e2] px-2.5 py-1.5">
+                          <div className="mb-1 text-[10px] font-black uppercase tracking-wider text-[#166534]">
+                            {lang === 'id' ? 'Rantai Nilai Realistis' : 'Realistic Value Chain'}
+                          </div>
+                          {rawMat && (
+                            <p className="mb-1.5 text-[10px] leading-snug text-[#544332]">
+                              {lang === 'id' ? rawMat.eduNoteId : rawMat.eduNoteEn}
+                            </p>
+                          )}
+                          <div className="space-y-0.5">
+                            {steps.map((s) => (
+                              <div
+                                key={s.key}
+                                className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-bold text-[#2b2118]"
+                                style={{ paddingLeft: `${Math.min(2, s.depth - 1) * 8}px` }}
+                              >
+                                <span className="truncate">
+                                  ↳ {s.outputName}{' '}
+                                  <span className="font-mono text-[9px] text-[#6c5844]">
+                                    ({s.yieldPct}%{s.isByproduct ? (lang === 'id' ? ' sampingan' : ' byproduct') : ''})
+                                  </span>
+                                </span>
+                                <span className="shrink-0 font-mono text-[9px] text-[#15803d]">
+                                  Rp {s.rpPerKg.toLocaleString(lang === 'id' ? 'id-ID' : 'en-US')}/kg
+                                  {s.subsidyRp > 0 ? (lang === 'id' ? ' +subsidi' : ' +subsidy') : ''}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {/* Personal Collection Rubber Stamp */}
                     <div className="mt-2.5 flex items-center justify-end">

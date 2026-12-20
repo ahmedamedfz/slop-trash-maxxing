@@ -16,27 +16,45 @@ import {
   MILESTONES,
   PHASE1_ACTIVE_WASTE,
   WASTE_BY_ID,
+  addRoute,
   applyOfflineClockCatchup,
+  buildStaticNavGraph,
   createInitialState,
+  createWorkerSoAStore,
   dispatchAction,
   evaluateLapakSell,
   getBagCapacity,
   getBagUsedCount,
   getNearbyTrashFromPile,
   getNearbyTrashItems,
+  hydrateFacilityWorld,
+  hydrateLogisticsState,
+  removeRoute,
+  serializeFacilityWorld,
+  serializeLogisticsState,
+  spawnWorker,
+  stepMachines,
   stepSimulation,
+  stepWorkerLogistics,
+  upgradeWorkerVehicle,
   type BagId,
   type DispatchableSimAction,
+  type FacilityEcsWorld,
   type GameConfig,
   type GameState,
   type Language,
+  type LogisticsRoute,
   type MachineId,
   type MilestoneDef,
   type PadId,
   type QualityPreset,
   type SimEvent,
+  type StaticRoadNavGraph,
   type ToolId,
   type ToolRackId,
+  type WorkerSoAStore,
+  type WorkerTransferContext,
+  type WorkerVehicleTier,
 } from './sim';
 import {
   CompactHud,
@@ -45,7 +63,10 @@ import {
   SpatialHud,
   ToastAndMilestone,
   ToolRackPrompt,
+  VEHICLE_UPGRADE_COSTS,
+  WORKER_HIRE_COST_RP,
   WarungP3KPrompt,
+  WorkerLogisticsModal,
   isMuted,
   playMilestone,
   playPickup,
@@ -131,6 +152,8 @@ export default function App() {
   const [selectedRackIdx, setSelectedRackIdx] = useState<number>(0);
   const [selectedWarungIdx, setSelectedWarungIdx] = useState<number>(0);
   const [encyclopediaOpen, setEncyclopediaOpen] = useState<boolean>(false);
+  const [workersModalOpen, setWorkersModalOpen] = useState<boolean>(false);
+  const [logisticsRevision, setLogisticsRevision] = useState<number>(0);
   const [playerAnchor, setPlayerAnchor] = useState<PlayerScreenAnchor>({
     x: 0,
     y: 0,
@@ -148,6 +171,27 @@ export default function App() {
   const langRef = useRef<Language>(lang);
   const toastSeqRef = useRef<number>(0);
   const lastRejectToastAtRef = useRef<number>(0);
+
+  // Live runtime ECS refs (NEVER re-hydrated per frame!)
+  const navGraphRef = useRef<StaticRoadNavGraph | null>(null);
+  if (!navGraphRef.current) {
+    navGraphRef.current = buildStaticNavGraph();
+  }
+  const facilityWorldRef = useRef<FacilityEcsWorld | null>(null);
+  if (!facilityWorldRef.current) {
+    facilityWorldRef.current = hydrateFacilityWorld(stateRef.current.facilityWorld);
+  }
+  const workersRef = useRef<WorkerSoAStore | null>(null);
+  const routesRef = useRef<LogisticsRoute[]>([]);
+  if (!workersRef.current) {
+    const hydrated = hydrateLogisticsState(stateRef.current.logisticsState, 256);
+    workersRef.current = hydrated.workers;
+    routesRef.current = hydrated.routes;
+  }
+  const workerCtxRef = useRef<WorkerTransferContext>({
+    deltaRupiah: 0,
+    deltaClearedKg: 0,
+  });
 
   useEffect(() => {
     stateRef.current = gameState;
@@ -386,6 +430,13 @@ export default function App() {
       if (action.type === 'RESET_SAVE') {
         persistenceRef.current?.clear();
         setActiveMilestone(null);
+        const freshWorld = hydrateFacilityWorld(null);
+        const freshWorkers = createWorkerSoAStore(256);
+        facilityWorldRef.current = freshWorld;
+        workersRef.current = freshWorkers;
+        routesRef.current = [];
+        sceneRef.current?.setFacilityRuntime(freshWorld, freshWorkers, routesRef.current);
+        setLogisticsRevision((r) => r + 1);
         const pile = sceneRef.current?.getPileStore();
         if (pile) {
           pile.populateInitialMountain(undefined, undefined, next.player.x, next.player.z);
@@ -401,9 +452,16 @@ export default function App() {
         action.type === 'SELL_AT_LOAK'
       ) {
         const pile = sceneRef.current?.getPileStore();
-        persistenceRef.current?.save(
-          pile ? { ...next, heightfieldDeltas: pile.exportHeightfieldDeltas() } : next,
-        );
+        persistenceRef.current?.save({
+          ...next,
+          ...(facilityWorldRef.current
+            ? { facilityWorld: serializeFacilityWorld(facilityWorldRef.current) }
+            : {}),
+          ...(workersRef.current
+            ? { logisticsState: serializeLogisticsState(workersRef.current, routesRef.current) }
+            : {}),
+          ...(pile ? { heightfieldDeltas: pile.exportHeightfieldDeltas() } : {}),
+        });
       }
 
       if (events.length > 0) {
@@ -493,9 +551,40 @@ export default function App() {
       const prev = stateRef.current;
       const { state: nextRaw, events } = stepSimulation(prev, dtSec, configRef.current);
       const pile = sceneRef.current?.getPileStore();
-      const next: GameState = pile
-        ? { ...nextRaw, mountainRemainingKg: Math.round(pile.totalWeightKg) }
-        : nextRaw;
+
+      // Step live runtime FacilityEcsWorld & WorkerSoAStore (zero per-frame re-hydration!)
+      const liveWorld = facilityWorldRef.current!;
+      const liveWorkers = workersRef.current!;
+      const liveRoutes = routesRef.current;
+      const navGraph = navGraphRef.current!;
+      let ecsRp = 0;
+      let ecsEnv = 0;
+      let ecsClearedKg = 0;
+      if (liveWorkers.count > 0) {
+        const ctx = workerCtxRef.current;
+        ctx.deltaRupiah = 0;
+        ctx.deltaClearedKg = 0;
+        ctx.dailySurgeGroup = nextRaw.clock?.dailySurgeGroup;
+        ctx.dailySurgeMultiplier = nextRaw.clock?.dailySurgeMultiplier;
+        stepWorkerLogistics(liveWorld, liveWorkers, liveRoutes, navGraph, dtSec, ctx);
+        ecsRp += ctx.deltaRupiah;
+        ecsClearedKg += ctx.deltaClearedKg;
+      }
+      const mRes = stepMachines(liveWorld, dtSec, {
+        dailySurgeGroup: nextRaw.clock?.dailySurgeGroup,
+        dailySurgeMultiplier: nextRaw.clock?.dailySurgeMultiplier,
+      });
+      ecsRp += mRes.deltaRupiah;
+      ecsEnv += mRes.deltaEnvironmentScore;
+
+      const next: GameState = {
+        ...nextRaw,
+        rupiah: nextRaw.rupiah + ecsRp,
+        totalEarnedRp: nextRaw.totalEarnedRp + ecsRp,
+        totalClearedKg: nextRaw.totalClearedKg + ecsClearedKg,
+        environmentScore: Math.max(0, Math.min(100, nextRaw.environmentScore + ecsEnv)),
+        ...(pile ? { mountainRemainingKg: Math.round(pile.totalWeightKg) } : {}),
+      };
       stateRef.current = next;
       setGameState(next);
       if (pile) {
@@ -503,6 +592,7 @@ export default function App() {
         setPileNearbyVersion((prev) => (prev === pile.nearbyVersion ? prev : pile.nearbyVersion));
       }
       sceneRef.current?.syncState(next);
+      sceneRef.current?.setFacilityRuntime(liveWorld, liveWorkers, liveRoutes);
 
       if (events.length > 0) {
         handleEvents(events, prev);
@@ -511,18 +601,28 @@ export default function App() {
       autosaveAccumSec += dtSec;
       if (autosaveAccumSec >= 10) {
         autosaveAccumSec = 0;
-        persistenceRef.current?.save(
-          pile ? { ...next, heightfieldDeltas: pile.exportHeightfieldDeltas() } : next,
-        );
+        persistenceRef.current?.save({
+          ...next,
+          facilityWorld: serializeFacilityWorld(liveWorld),
+          logisticsState: serializeLogisticsState(liveWorkers, liveRoutes),
+          ...(pile ? { heightfieldDeltas: pile.exportHeightfieldDeltas() } : {}),
+        });
       }
     }, 100);
 
     const flushSave = () => {
       const pile = sceneRef.current?.getPileStore();
       const cur = stateRef.current;
-      persistenceRef.current?.save(
-        pile ? { ...cur, heightfieldDeltas: pile.exportHeightfieldDeltas() } : cur,
-      );
+      const liveWorld = facilityWorldRef.current;
+      const liveWorkers = workersRef.current;
+      persistenceRef.current?.save({
+        ...cur,
+        ...(liveWorld ? { facilityWorld: serializeFacilityWorld(liveWorld) } : {}),
+        ...(liveWorkers
+          ? { logisticsState: serializeLogisticsState(liveWorkers, routesRef.current) }
+          : {}),
+        ...(pile ? { heightfieldDeltas: pile.exportHeightfieldDeltas() } : {}),
+      });
     };
     window.addEventListener('pagehide', flushSave);
 
@@ -933,6 +1033,227 @@ export default function App() {
         activePad={activePad}
         onDispatch={handleDispatch}
         onOpenEncyclopedia={() => setEncyclopediaOpen(true)}
+        onOpenWorkers={() => setWorkersModalOpen(true)}
+        liveFacilityWorld={facilityWorldRef.current}
+        onPickupPort={(portId, materialId, kg) => {
+          if (facilityWorldRef.current) {
+            stateRef.current = {
+              ...stateRef.current,
+              facilityWorld: serializeFacilityWorld(facilityWorldRef.current),
+            };
+          }
+          handleDispatch({ type: 'PICKUP_PORT', portId, materialId, kg });
+          // Sell immediately at Offtaker so zero grams vanish when clicking Take/Collect
+          handleDispatch({ type: 'SELL_AT_OFFTAKER', materialId, kg });
+          const nextW = hydrateFacilityWorld(stateRef.current.facilityWorld);
+          facilityWorldRef.current = nextW;
+          sceneRef.current?.setFacilityRuntime(nextW, workersRef.current, routesRef.current);
+          setLogisticsRevision((r) => r + 1);
+        }}
+      />
+
+      {/* Compact Worker Hub pill trigger */}
+      <button
+        type="button"
+        onClick={() => setWorkersModalOpen(true)}
+        className="pointer-events-auto fixed right-3 bottom-4 z-30 inline-flex items-center gap-1.5 rounded-full border border-amber-300/40 bg-slate-950/80 px-3 py-1.5 text-[11px] font-black text-amber-200 shadow-lg backdrop-blur-md transition hover:border-amber-300 hover:bg-slate-900 active:scale-95"
+      >
+        <span>{lang === 'id' ? 'Pekerja' : 'Workers'}</span>
+        <span className="rounded-full bg-amber-400 px-1.5 py-0.5 font-mono text-[10px] text-slate-950">
+          {workersRef.current?.count ?? 0}
+        </span>
+      </button>
+
+      <WorkerLogisticsModal
+        open={workersModalOpen}
+        lang={lang}
+        rupiah={gameState.rupiah}
+        world={facilityWorldRef.current!}
+        workers={workersRef.current!}
+        routes={routesRef.current}
+        revision={logisticsRevision}
+        onClose={() => setWorkersModalOpen(false)}
+        onSetShowRoutes={(visible) => sceneRef.current?.setShowLogisticsRoutes(visible)}
+        onHireWorker={() => {
+          if (stateRef.current.rupiah < WORKER_HIRE_COST_RP || !workersRef.current) return;
+          spawnWorker(workersRef.current, { x: -414, z: 314 });
+          const logisticsState = serializeLogisticsState(workersRef.current, routesRef.current);
+          const next: GameState = {
+            ...stateRef.current,
+            rupiah: stateRef.current.rupiah - WORKER_HIRE_COST_RP,
+            logisticsState,
+          };
+          stateRef.current = next;
+          setGameState(next);
+          persistenceRef.current?.save(next);
+          playUpgrade();
+          setLogisticsRevision((r) => r + 1);
+        }}
+        onUpgradeWorkerVehicle={(workerIdx, nextTier) => {
+          const cost = VEHICLE_UPGRADE_COSTS[nextTier as WorkerVehicleTier];
+          if (stateRef.current.rupiah < cost || !workersRef.current) return;
+          if (!upgradeWorkerVehicle(workersRef.current, workerIdx, nextTier)) return;
+          const logisticsState = serializeLogisticsState(workersRef.current, routesRef.current);
+          const next: GameState = {
+            ...stateRef.current,
+            rupiah: stateRef.current.rupiah - cost,
+            logisticsState,
+          };
+          stateRef.current = next;
+          setGameState(next);
+          persistenceRef.current?.save(next);
+          playUpgrade();
+          setLogisticsRevision((r) => r + 1);
+        }}
+        onAddRoute={(route) => {
+          addRoute(routesRef.current, route);
+          if (workersRef.current) {
+            const next: GameState = {
+              ...stateRef.current,
+              logisticsState: serializeLogisticsState(workersRef.current, routesRef.current),
+            };
+            stateRef.current = next;
+            persistenceRef.current?.save(next);
+          }
+          sceneRef.current?.setFacilityRuntime(
+            facilityWorldRef.current,
+            workersRef.current,
+            routesRef.current,
+          );
+          setLogisticsRevision((r) => r + 1);
+        }}
+        onRemoveRoute={(routeIdx) => {
+          if (!facilityWorldRef.current || !workersRef.current) return;
+          removeRoute(facilityWorldRef.current, workersRef.current, routesRef.current, routeIdx);
+          const next: GameState = {
+            ...stateRef.current,
+            logisticsState: serializeLogisticsState(workersRef.current, routesRef.current),
+          };
+          stateRef.current = next;
+          persistenceRef.current?.save(next);
+          setLogisticsRevision((r) => r + 1);
+        }}
+        onAdjustRouteWorkers={(routeIdx, delta) => {
+          const w = workersRef.current;
+          if (!w) return;
+          if (delta === 1) {
+            for (let i = 0; i < w.count; i++) {
+              if (w.alive[i] && w.assignedRouteIdx[i] === -1) {
+                w.assignedRouteIdx[i] = routeIdx;
+                break;
+              }
+            }
+          } else {
+            for (let i = w.count - 1; i >= 0; i--) {
+              if (w.alive[i] && w.assignedRouteIdx[i] === routeIdx) {
+                w.assignedRouteIdx[i] = -1;
+                break;
+              }
+            }
+          }
+          const next: GameState = {
+            ...stateRef.current,
+            logisticsState: serializeLogisticsState(w, routesRef.current),
+          };
+          stateRef.current = next;
+          persistenceRef.current?.save(next);
+          setLogisticsRevision((r) => r + 1);
+        }}
+        onApplyPreset={(preset) => {
+          const world = facilityWorldRef.current;
+          if (!world) return;
+          const lockedNames: string[] = [];
+          if (preset === 'pet_chain') {
+            if (world.machines.plastic_washer.level <= 0) lockedNames.push('Plastic Washer');
+            if (world.machines.hydraulic_baler.level <= 0) lockedNames.push('Hydraulic Baler');
+            routesRef.current.push(
+              {
+                routeId: `preset_pet_1_${Date.now()}`,
+                label: 'ZONA1 -> Washer',
+                source: { kind: 'landfill_zone', zoneIdx: 0, targetItemIds: ['plastic_pet_dirty'] },
+                destination: { kind: 'machine_in', stationId: 'plastic_washer' },
+                materialFilter: ['plastic_pet_dirty'],
+                priority: 2,
+                minDispatchKg: 5,
+                enabled: true,
+              },
+              {
+                routeId: `preset_pet_2_${Date.now()}`,
+                label: 'Washer -> Baler',
+                source: { kind: 'machine_out', stationId: 'plastic_washer' },
+                destination: { kind: 'machine_in', stationId: 'hydraulic_baler' },
+                materialFilter: ['mat_pet_washed'],
+                priority: 1,
+                minDispatchKg: 5,
+                enabled: true,
+              },
+              {
+                routeId: `preset_pet_3_${Date.now()}`,
+                label: 'Baler -> Pengepul',
+                source: { kind: 'machine_out', stationId: 'hydraulic_baler' },
+                destination: { kind: 'offtaker', buyerId: 'pengepul_besar' },
+                materialFilter: ['mat_pet_bale'],
+                priority: 1,
+                minDispatchKg: 25,
+                enabled: true,
+              },
+            );
+          } else {
+            if (world.machines.bsf_biopond.level <= 0) lockedNames.push('BSF Biopond');
+            if (world.machines.bsf_processor.level <= 0) lockedNames.push('BSF Dryer & Press');
+            if (world.machines.biofuel_reactor.level <= 0) lockedNames.push('Biodiesel Reactor');
+            routesRef.current.push(
+              {
+                routeId: `preset_bsf_1_${Date.now()}`,
+                label: 'ZONA1 -> BSF Biopond',
+                source: { kind: 'landfill_zone', zoneIdx: 0, targetItemIds: ['organic_veg'] },
+                destination: { kind: 'machine_in', stationId: 'bsf_biopond' },
+                materialFilter: ['organic_veg'],
+                priority: 2,
+                minDispatchKg: 10,
+                enabled: true,
+              },
+              {
+                routeId: `preset_bsf_2_${Date.now()}`,
+                label: 'BSF -> Dryer/Press',
+                source: { kind: 'machine_out', stationId: 'bsf_biopond' },
+                destination: { kind: 'machine_in', stationId: 'bsf_processor' },
+                materialFilter: ['mat_fresh_larvae'],
+                priority: 1,
+                minDispatchKg: 10,
+                enabled: true,
+              },
+              {
+                routeId: `preset_bsf_3_${Date.now()}`,
+                label: 'BSF Oil -> Biodiesel',
+                source: { kind: 'machine_out', stationId: 'bsf_processor' },
+                destination: { kind: 'machine_in', stationId: 'biofuel_reactor' },
+                materialFilter: ['mat_bsf_oil'],
+                priority: 1,
+                minDispatchKg: 10,
+                enabled: true,
+              },
+            );
+          }
+          if (lockedNames.length > 0) {
+            pushToast(
+              lang === 'id'
+                ? `Preset ditambahkan. Buka dulu: ${lockedNames.join(', ')}`
+                : `Preset added. Unlock first: ${lockedNames.join(', ')}`,
+              'info',
+            );
+          }
+          if (workersRef.current) {
+            const next: GameState = {
+              ...stateRef.current,
+              logisticsState: serializeLogisticsState(workersRef.current, routesRef.current),
+            };
+            stateRef.current = next;
+            persistenceRef.current?.save(next);
+          }
+          sceneRef.current?.setFacilityRuntime(world, workersRef.current, routesRef.current);
+          setLogisticsRevision((r) => r + 1);
+        }}
       />
 
       {encyclopediaOpen ? (

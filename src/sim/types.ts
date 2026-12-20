@@ -1,5 +1,9 @@
 import type { StationId } from './config/stationCatalog';
-import type { PendingOutputStack, SerializedFacilityWorld } from './ecs/types';
+import type {
+  PendingOutputStack,
+  SerializedFacilityWorld,
+  SerializedLogisticsState,
+} from './ecs/types';
 
 export type WasteTag =
   | 'Organic'
@@ -354,6 +358,8 @@ export interface GameState {
   heightfieldDeltas?: Array<[number, number]>;
   /** Compact sparse snapshot of Phase B physical machine I/O & staging piles. */
   facilityWorld?: SerializedFacilityWorld;
+  /** Compact snapshot of Phase C worker pool & logistics routes. */
+  logisticsState?: SerializedLogisticsState;
   /** Action delta log ready for Phase 2 Cloudflare Workers batched sync. */
   actionBatch: ActionBatchEntry[];
 }

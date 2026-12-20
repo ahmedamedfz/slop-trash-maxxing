@@ -13,7 +13,9 @@ import {
   Wrench,
 } from 'lucide-react';
 import { MACHINE_DEFS, getMachineHopperCapacity } from '../sim/config/machines';
+import { LEGACY_MACHINE_TO_STATION } from '../sim/config/stationCatalog';
 import { WASTE_BY_ID } from '../sim/config/wasteCatalog';
+import type { FacilityEcsWorld } from '../sim/ecs/types';
 import type {
   ComposterMode,
   GameState,
@@ -32,6 +34,9 @@ export interface ContextualTrayProps {
   activePad: PadId | null;
   onDispatch: (action: SimAction) => void;
   onOpenEncyclopedia?: () => void;
+  onOpenWorkers?: () => void;
+  liveFacilityWorld?: FacilityEcsWorld | null;
+  onPickupPort?: (portId: string, materialId: string, kg: number) => void;
 }
 
 interface LapakPreview {
@@ -163,6 +168,9 @@ export function ContextualTray({
   activePad,
   onDispatch,
   onOpenEncyclopedia,
+  onOpenWorkers,
+  liveFacilityWorld,
+  onPickupPort,
 }: ContextualTrayProps) {
   if (!activePad || isToolRackPad(activePad) || activePad === 'warung_p3k') return null;
 
@@ -221,6 +229,16 @@ export function ContextualTray({
               </span>
             </div>
             <p className="mt-1 text-xs leading-relaxed text-slate-300">{dict.posBotDesc}</p>
+            {onOpenWorkers && (
+              <button
+                type="button"
+                onClick={onOpenWorkers}
+                className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3 py-1.5 text-xs font-black text-slate-950 shadow transition hover:bg-amber-300 active:scale-95"
+              >
+                <Bot className="h-3.5 w-3.5" />
+                {lang === 'id' ? 'Buka Pos Pekerja & Rute' : 'Open Worker Hub & Routes'}
+              </button>
+            )}
           </div>
         </div>
       </section>
@@ -595,6 +613,46 @@ export function ContextualTray({
           </span>
         </button>
       </div>
+
+      {/* Physical I/O Port Status (Phase B/E live ECS bridge) */}
+      {(() => {
+        const stationId = LEGACY_MACHINE_TO_STATION[machineId];
+        const ecsMachine = liveFacilityWorld?.machines[stationId];
+        if (!ecsMachine || ecsMachine.level <= 0) return null;
+        const outEntries = Object.entries(ecsMachine.outbound.stacks).filter(([, kg]) => kg > 0.01);
+        return (
+          <div className="mt-2 rounded-xl border border-white/15 bg-slate-900/70 px-2.5 py-2 text-[10px]">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="font-mono font-bold text-emerald-300">
+                IN {ecsMachine.inbound.usedKg.toFixed(1)}/{ecsMachine.inbound.maxKg} kg
+              </span>
+              <span className="font-mono font-bold text-orange-300">
+                OUT {ecsMachine.outbound.usedKg.toFixed(1)}/{ecsMachine.outbound.maxKg} kg
+              </span>
+              {ecsMachine.status === 'OUTPUT_BLOCKED' && (
+                <span className="inline-flex items-center gap-1 rounded bg-amber-500/25 px-1.5 py-0.5 font-black text-amber-300">
+                  <AlertTriangle className="h-3 w-3" />
+                  OUTPUT_BLOCKED
+                </span>
+              )}
+            </div>
+            {outEntries.length > 0 && onPickupPort && (
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {outEntries.map(([matId, kg]) => (
+                  <button
+                    key={matId}
+                    type="button"
+                    onClick={() => onPickupPort(ecsMachine.outbound.portId, matId, kg)}
+                    className="rounded border border-orange-400/40 bg-orange-500/15 px-2 py-0.5 font-bold text-orange-200 transition hover:bg-orange-500/25"
+                  >
+                    {lang === 'id' ? 'Ambil' : 'Take'} {matId} ({kg.toFixed(1)} kg)
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Auto-sell / Washer auto-chain note */}
       <div className="mt-2 flex items-center gap-1.5 text-[10px] text-slate-300">

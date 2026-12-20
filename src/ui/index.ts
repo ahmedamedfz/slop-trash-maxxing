@@ -7,6 +7,12 @@ export { type WasteEncyclopediaProps } from './WasteEncyclopedia';
 export { MetaEffects, type MetaEffectsProps } from './MetaEffects';
 export { ContextualTray, type ContextualTrayProps } from './ContextualTray';
 export {
+  WorkerLogisticsModal,
+  WORKER_HIRE_COST_RP,
+  VEHICLE_UPGRADE_COSTS,
+  type WorkerLogisticsModalProps,
+} from './WorkerLogisticsModal';
+export {
   ToastAndMilestone,
   type ToastAndMilestoneProps,
   type GameToast,
