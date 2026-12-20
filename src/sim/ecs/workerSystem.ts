@@ -40,10 +40,24 @@ const LOADING_DURATION_SEC = 1.2;
 const UNLOADING_DURATION_SEC = 1.0;
 const STAMINA_DRAIN_PER_METER = 0.08;
 
+export const WHISTLE_RADIUS_M = 35;
+export const WHISTLE_BUFF_SEC = 15;
+export const WHISTLE_COOLDOWN_SEC = 30;
+export const WHISTLE_SPEED_MULT = 1.25;
+export const WORKER_DAILY_WAGE_RP = 15_000;
+export const SLACKING_TIMEOUT_SEC = 28;
+export const FLAT_TIRE_TIMEOUT_SEC = 24;
+
 export interface WorkerTransferContext {
   pileStore?: LandfillPileAdapter;
   dailySurgeGroup?: WasteGroup;
   dailySurgeMultiplier?: number;
+  /** Phase G2: Whether Worker PPE is unlocked for Group E B3 routes. */
+  workerPpeUnlocked?: boolean;
+  /** Phase G2: Whether daily wages had a shortfall (increases SLACKING_WARUNG chance). */
+  underpaid?: boolean;
+  /** Phase G3: Speed multiplier for non-motor workers (0.8 during HUJAN_DERAS_BEKASI). */
+  nonMotorSpeedMult?: number;
   /** Mutable accumulators written directly to avoid per-tick object allocations. */
   deltaRupiah: number;
   deltaClearedKg: number;
@@ -100,6 +114,7 @@ export function createWorkerSoAStore(capacity = 256): WorkerSoAStore {
     destNode,
     targetX: new Float32Array(safeCap),
     targetZ: new Float32Array(safeCap),
+    whistleBuffSec: new Float32Array(safeCap),
     dirtyMask: new Uint8Array(safeCap),
   };
 }
@@ -134,6 +149,7 @@ export function spawnWorker(
   store.destNode[idx] = -1;
   store.targetX[idx] = store.x[idx];
   store.targetZ[idx] = store.z[idx];
+  store.whistleBuffSec[idx] = 0;
   store.dirtyMask[idx] = 1;
   store.count += 1;
   return idx;
@@ -161,17 +177,20 @@ export function stepWorkerLocomotion(
   store: WorkerSoAStore,
   navGraph: StaticRoadNavGraph,
   dtSec: number,
+  nonMotorSpeedMult = 1.0,
 ): void {
   if (dtSec <= 0) return;
 
   const count = store.count;
   const alive = store.alive;
   const state = store.state;
+  const tier = store.vehicleTier;
   const xs = store.x;
   const zs = store.z;
   const yaw = store.facingYaw;
   const speed = store.speed;
   const stamina = store.stamina;
+  const whistleBuff = store.whistleBuffSec;
   const curNode = store.curNode;
   const destNode = store.destNode;
   const targetX = store.targetX;
@@ -182,6 +201,10 @@ export function stepWorkerLocomotion(
 
   for (let i = 0; i < count; i++) {
     if (!alive[i]) continue;
+    if (whistleBuff[i] > 0) {
+      const nextBuff = whistleBuff[i] - dtSec;
+      whistleBuff[i] = nextBuff > 0 ? nextBuff : 0;
+    }
     const st = state[i];
     if (
       st !== WorkerStateCode.MOVE_TO_SOURCE &&
@@ -219,7 +242,12 @@ export function stepWorkerLocomotion(
     const dx = wx - xs[i];
     const dz = wz - zs[i];
     const distSq = dx * dx + dz * dz;
-    const stepDist = speed[i] * dtSec;
+    let effSpeed = speed[i];
+    if (whistleBuff[i] > 0) effSpeed *= WHISTLE_SPEED_MULT;
+    if (tier[i] !== WorkerVehicleTier.MOTOR_CART && nonMotorSpeedMult !== 1.0) {
+      effSpeed *= nonMotorSpeedMult;
+    }
+    const stepDist = effSpeed * dtSec;
 
     if (distSq <= ARRIVAL_DIST_SQ || distSq <= stepDist * stepDist) {
       xs[i] = wx;
@@ -289,6 +317,45 @@ export function stepWorkerTransfers(
       timer[i] -= dtSec;
       if (timer[i] <= 0) {
         store.stamina[i] = 100;
+        if (ctx.underpaid) {
+          store.state[i] = WorkerStateCode.SLACKING_WARUNG;
+          timer[i] = SLACKING_TIMEOUT_SEC;
+        } else {
+          store.state[i] = WorkerStateCode.IDLE;
+        }
+        store.dirtyMask[i] = 1;
+      }
+      continue;
+    }
+
+    // 1b. SLACKING_WARUNG (lingering coffee break — woken by Peluit Mandor [V] or timeout)
+    if (st === WorkerStateCode.SLACKING_WARUNG) {
+      timer[i] -= dtSec;
+      if (timer[i] <= 0) {
+        store.stamina[i] = 100;
+        store.state[i] = WorkerStateCode.IDLE;
+        store.dirtyMask[i] = 1;
+      }
+      continue;
+    }
+
+    // 1c. CART_FLAT_TIRE (temporary breakdown — repaired by player [E] or timeout)
+    if (st === WorkerStateCode.CART_FLAT_TIRE) {
+      timer[i] -= dtSec;
+      if (timer[i] <= 0) {
+        store.state[i] =
+          store.carryKg[i] > MASS_EPSILON
+            ? WorkerStateCode.MOVE_TO_DEST
+            : WorkerStateCode.IDLE;
+        store.dirtyMask[i] = 1;
+      }
+      continue;
+    }
+
+    // 1d. HAZMAT_REFUSAL (refuses Group E B3 until Worker PPE is purchased)
+    if (st === WorkerStateCode.HAZMAT_REFUSAL) {
+      if (ctx.workerPpeUnlocked) {
+        store.activeRouteIdx[i] = -1;
         store.state[i] = WorkerStateCode.IDLE;
         store.dirtyMask[i] = 1;
       }
@@ -490,9 +557,132 @@ export function stepWorkerLogistics(
   dtSec: number,
   ctx: WorkerTransferContext,
 ): void {
-  dispatchIdleWorkers(world, workers, routes, navGraph, ctx.pileStore);
-  stepWorkerLocomotion(workers, navGraph, dtSec);
+  dispatchIdleWorkers(world, workers, routes, navGraph, ctx.pileStore, {
+    workerPpeUnlocked: ctx.workerPpeUnlocked,
+    underpaid: ctx.underpaid,
+  });
+  stepWorkerLocomotion(workers, navGraph, dtSec, ctx.nonMotorSpeedMult ?? 1.0);
   stepWorkerTransfers(world, workers, routes, navGraph, dtSec, ctx);
+}
+
+/**
+ * Phase G2: Triggers Peluit Mandor ([V]) centered at `(px, pz)` within `radiusM`.
+ * Instantly wakes SLACKING_WARUNG workers and applies +25% speed buff for `buffSec`.
+ */
+export function triggerMandorWhistle(
+  store: WorkerSoAStore,
+  px: number,
+  pz: number,
+  radiusM = WHISTLE_RADIUS_M,
+  buffSec = WHISTLE_BUFF_SEC,
+): { wokenCount: number; buffedCount: number } {
+  const rSq = radiusM * radiusM;
+  let wokenCount = 0;
+  let buffedCount = 0;
+
+  for (let i = 0; i < store.count; i++) {
+    if (!store.alive[i]) continue;
+    const dx = store.x[i] - px;
+    const dz = store.z[i] - pz;
+    if (dx * dx + dz * dz > rSq) continue;
+
+    store.whistleBuffSec[i] = Math.max(store.whistleBuffSec[i], buffSec);
+    buffedCount += 1;
+
+    if (store.state[i] === WorkerStateCode.SLACKING_WARUNG) {
+      store.stamina[i] = 100;
+      store.actionTimerSec[i] = 0;
+      store.state[i] = WorkerStateCode.IDLE;
+      store.dirtyMask[i] = 1;
+      wokenCount += 1;
+    }
+  }
+
+  return { wokenCount, buffedCount };
+}
+
+/**
+ * Phase G2: Player manually repairs the nearest CART_FLAT_TIRE worker within `radiusM` via [E].
+ * Returns repaired worker index or -1 if none in range.
+ */
+export function repairWorkerFlatTire(
+  store: WorkerSoAStore,
+  px: number,
+  pz: number,
+  radiusM = 7.0,
+): number {
+  const rSq = radiusM * radiusM;
+  let bestIdx = -1;
+  let bestDistSq = rSq;
+
+  for (let i = 0; i < store.count; i++) {
+    if (!store.alive[i] || store.state[i] !== WorkerStateCode.CART_FLAT_TIRE) continue;
+    const dx = store.x[i] - px;
+    const dz = store.z[i] - pz;
+    const dSq = dx * dx + dz * dz;
+    if (dSq <= bestDistSq) {
+      bestDistSq = dSq;
+      bestIdx = i;
+    }
+  }
+
+  if (bestIdx >= 0) {
+    store.actionTimerSec[bestIdx] = 0;
+    store.state[bestIdx] =
+      store.carryKg[bestIdx] > MASS_EPSILON
+        ? WorkerStateCode.MOVE_TO_DEST
+        : WorkerStateCode.IDLE;
+    store.dirtyMask[bestIdx] = 1;
+  }
+
+  return bestIdx;
+}
+
+/**
+ * Phase G2: Deducts daily worker wages & coffee allowance without ever making Rupiah negative.
+ * If balance is insufficient, shortfall=true and idle workers may slack at Warung Kopi.
+ */
+export function applyDailyWorkerWages(
+  rupiah: number,
+  store: WorkerSoAStore,
+  wagePerWorker = WORKER_DAILY_WAGE_RP,
+): { paidRp: number; nextRupiah: number; shortfall: boolean; slackingTriggered: number } {
+  let aliveCount = 0;
+  for (let i = 0; i < store.count; i++) {
+    if (store.alive[i]) aliveCount += 1;
+  }
+  const safeBalance = Math.max(0, Math.round(rupiah));
+  const totalDue = aliveCount * wagePerWorker;
+  if (aliveCount === 0 || totalDue <= 0) {
+    return { paidRp: 0, nextRupiah: safeBalance, shortfall: false, slackingTriggered: 0 };
+  }
+
+  if (safeBalance >= totalDue) {
+    return {
+      paidRp: totalDue,
+      nextRupiah: safeBalance - totalDue,
+      shortfall: false,
+      slackingTriggered: 0,
+    };
+  }
+
+  // Never go negative: pay whatever is left and trigger satirical slacking
+  let slackingTriggered = 0;
+  for (let i = 0; i < store.count; i++) {
+    if (!store.alive[i]) continue;
+    if (store.state[i] === WorkerStateCode.IDLE || store.state[i] === WorkerStateCode.RESTING) {
+      store.state[i] = WorkerStateCode.SLACKING_WARUNG;
+      store.actionTimerSec[i] = SLACKING_TIMEOUT_SEC;
+      store.dirtyMask[i] = 1;
+      slackingTriggered += 1;
+    }
+  }
+  return {
+    paidRp: safeBalance,
+    nextRupiah: 0,
+    shortfall: true,
+    slackingTriggered,
+  };
 }
 
 /** Serializes worker pool & routes into a compact JSON-safe snapshot. */

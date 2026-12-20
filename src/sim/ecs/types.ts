@@ -132,6 +132,9 @@ export const WorkerStateCode = {
   MOVE_TO_DEST: 3,
   UNLOADING: 4,
   RESTING: 5,
+  SLACKING_WARUNG: 6,
+  CART_FLAT_TIRE: 7,
+  HAZMAT_REFUSAL: 8,
 } as const;
 export type WorkerStateCode = (typeof WorkerStateCode)[keyof typeof WorkerStateCode];
 
@@ -183,6 +186,8 @@ export interface WorkerSoAStore {
   destNode: Int16Array;
   targetX: Float32Array;
   targetZ: Float32Array;
+  /** Remaining Peluit Mandor (+25% speed) buff duration in seconds. */
+  whistleBuffSec: Float32Array;
   /** Dirty bitmask for RenderSyncBridge (only update moved InstancedMesh entries). */
   dirtyMask: Uint8Array;
 }
@@ -198,4 +203,8 @@ export interface SerializedWorkerSnapshot {
 export interface SerializedLogisticsState {
   routes: LogisticsRoute[];
   workers: SerializedWorkerSnapshot[];
+  /** Phase G2: Whether Worker PPE (APD Pekerja) is unlocked to allow Group E B3 hauling. */
+  workerPpeUnlocked?: boolean;
+  /** Phase G2: Remaining cooldown on Peluit Mandor ([V]) in seconds. */
+  whistleCooldownSec?: number;
 }

@@ -345,6 +345,13 @@ function tryPickRouteCargo(
   return false;
 }
 
+export interface DispatchWorkersOptions {
+  /** Phase G2: When false, workers assigned Group E B3 refuse via HAZMAT_REFUSAL. */
+  workerPpeUnlocked?: boolean;
+  /** Phase G2: When true (daily wages shortfall), RESTING workers may linger as SLACKING_WARUNG. */
+  underpaid?: boolean;
+}
+
 /**
  * Dispatches IDLE workers to Dedicated Routes or Flexible Pool routes (ordered by priority 1..5).
  * Applies atomic `reservedOutKg` & `reservedInKg` reservations to prevent thundering-herd races.
@@ -355,6 +362,7 @@ export function dispatchIdleWorkers(
   routes: readonly LogisticsRoute[],
   navGraph: StaticRoadNavGraph,
   pileStore?: LandfillPileAdapter,
+  options?: DispatchWorkersOptions,
 ): number {
   let dispatched = 0;
   const count = workers.count;
@@ -413,6 +421,16 @@ export function dispatchIdleWorkers(
     }
 
     const route = routes[chosenRouteIdx];
+    const matDef = chosenMatIdx >= 0 && chosenMatIdx < MATERIAL_LIST.length ? MATERIAL_LIST[chosenMatIdx] : undefined;
+    if (matDef && matDef.group === 'E' && !options?.workerPpeUnlocked) {
+      // Phase G2: Refuse toxic Group E B3 route until Worker PPE is purchased
+      workers.state[i] = WorkerStateCode.HAZMAT_REFUSAL;
+      workers.activeRouteIdx[i] = chosenRouteIdx;
+      workers.actionTimerSec[i] = 10.0;
+      workers.dirtyMask[i] = 1;
+      continue;
+    }
+
     const srcPort = resolvePortBuffer(world, route.source);
     const dstPort = resolvePortBuffer(world, route.destination);
     if (srcPort) srcPort.reservedOutKg += chosenQty;

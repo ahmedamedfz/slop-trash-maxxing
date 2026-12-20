@@ -68,6 +68,7 @@ export class PlayerCharacterMesh {
   private walkPhase = 0;
   private animClock = 0;
   private pickupBobTimer = 0;
+  private nguliPumpTimer = 0;
   private lastX = 0;
   private lastZ = 0;
 
@@ -440,6 +441,10 @@ export class PlayerCharacterMesh {
     this.pickupBobTimer = 0.26;
   }
 
+  public triggerNguliPump(): void {
+    this.nguliPumpTimer = 0.55;
+  }
+
   public getFacingYaw(): number {
     return this.group.rotation.y;
   }
@@ -525,6 +530,15 @@ export class PlayerCharacterMesh {
       this.pickupBobTimer = Math.max(0, this.pickupBobTimer - dt);
       const p = Math.sin((this.pickupBobTimer / 0.26) * Math.PI);
       targetBodyPitch += p * 0.36;
+    }
+
+    if (this.nguliPumpTimer > 0) {
+      this.nguliPumpTimer = Math.max(0, this.nguliPumpTimer - dt);
+      const pump = Math.sin(this.animClock * 26) * 0.65;
+      targetBodyPitch += 0.2 + Math.abs(pump) * 0.14;
+      this.leftArmPivot.rotation.x = -0.9 + pump;
+      this.rightArmPivot.rotation.x = -0.9 - pump;
+      this.bodyRoot.position.y += Math.abs(pump) * 0.05;
     }
 
     if (exhausted && !trapped) {

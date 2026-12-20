@@ -9,6 +9,7 @@ export { ContextualTray, type ContextualTrayProps } from './ContextualTray';
 export {
   WorkerLogisticsModal,
   WORKER_HIRE_COST_RP,
+  WORKER_PPE_COST_RP,
   VEHICLE_UPGRADE_COSTS,
   TIER_25_MIN_STATIONS,
   TIER_25_MIN_CLEARED_KG,
@@ -30,6 +31,8 @@ export {
   playUpgrade,
   playTruckHorn,
   playMilestone,
+  playNguliPump,
+  playMandorWhistle,
   setMuted,
   isMuted,
   unlockAudio,

@@ -11,9 +11,22 @@ import type { FacilityEcsWorld, MachineInstance, PendingOutputStack } from './ty
 
 const MASS_EPSILON = 1e-6;
 
+export const MANUAL_NGULI_BOOST_MULT = 1.6;
+export const RAIN_WASHER_BOOST_MULT = 1.25;
+
+const WASHER_STATION_IDS: ReadonlySet<string> = new Set([
+  'plastic_washer',
+  'glass_cullet_washer',
+]);
+
 export interface StepMachinesOptions {
   dailySurgeGroup?: WasteGroup;
   dailySurgeMultiplier?: number;
+  /** Phase G1: Station receiving manual [E] nguli effort (+60% speed). */
+  manualBoostStationId?: string | null;
+  manualBoostMultiplier?: number;
+  /** Phase G3: Weather speed multiplier applied to washer stations (1.25 during heavy rain). */
+  weatherWasherMultiplier?: number;
 }
 
 export interface StepMachinesResult {
@@ -167,7 +180,18 @@ export function stepMachines(
 
     // 3. Advance active batch processing
     if (machine.status === 'PROCESSING' && safeDt > 0) {
-      machine.progressSec += safeDt;
+      let dtMult = 1;
+      if (options.manualBoostStationId === stationId) {
+        dtMult *= options.manualBoostMultiplier ?? MANUAL_NGULI_BOOST_MULT;
+      }
+      if (
+        options.weatherWasherMultiplier !== undefined &&
+        options.weatherWasherMultiplier !== 1 &&
+        WASHER_STATION_IDS.has(stationId)
+      ) {
+        dtMult *= options.weatherWasherMultiplier;
+      }
+      machine.progressSec += safeDt * dtMult;
       if (machine.progressSec + MASS_EPSILON < machine.totalSec) {
         continue;
       }

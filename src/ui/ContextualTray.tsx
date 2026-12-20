@@ -50,6 +50,9 @@ export interface ContextualTrayProps {
   onDepositInventoryToStation?: (stationId: StationId) => void;
   onSetStationMode?: (stationId: StationId, mode: string) => void;
   onSellCarriedCargo?: () => void;
+  /** Phase G1: Manual [E] nguli effort (+60% speed) on active/processing station. */
+  onNguliBoost?: (stationId: StationId) => void;
+  nguliBoostActive?: boolean;
 }
 
 interface LapakPreview {
@@ -190,6 +193,8 @@ export function ContextualTray({
   onDepositInventoryToStation,
   onSetStationMode,
   onSellCarriedCargo,
+  onNguliBoost,
+  nguliBoostActive,
 }: ContextualTrayProps) {
   // F4: In-world 45-pad I/O card for ALL 22 stations + central staging yard
   if (activeStationPort && liveFacilityWorld) {
@@ -414,6 +419,32 @@ export function ContextualTray({
                   </div>
                 )}
               </div>
+            )}
+
+            {/* Phase G1: Manual [E] Nguli Boost */}
+            {onNguliBoost && (m.status === 'PROCESSING' || m.inbound.usedKg > 0) && (
+              <button
+                type="button"
+                onClick={() => onNguliBoost(stDef.id)}
+                className={`flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-black transition active:scale-95 ${
+                  nguliBoostActive
+                    ? 'bg-amber-300 text-slate-950 ring-2 ring-amber-200'
+                    : 'border border-amber-400/45 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                }`}
+              >
+                <kbd className="rounded bg-slate-950/60 px-1.5 py-0.5 text-[10px] font-black text-amber-300">
+                  E
+                </kbd>
+                <span>
+                  {nguliBoostActive
+                    ? lang === 'id'
+                      ? 'Gas Nguli! (+60% Speed Aktif)'
+                      : 'Nguli Boost! (+60% Speed Active)'
+                    : lang === 'id'
+                      ? 'Bantu Nguli (+60% Speed)'
+                      : 'Manual Assist (+60% Speed)'}
+                </span>
+              </button>
             )}
 
             {/* Upgrade Button */}

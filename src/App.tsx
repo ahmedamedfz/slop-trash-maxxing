@@ -48,8 +48,24 @@ import {
   stepSimulation,
   stepWorkerLogistics,
   upgradeWorkerVehicle,
+  applyDailyWorkerWages,
+  createInitialWeatherState,
+  createOfftakerContract,
+  evaluateDlhSidak,
+  expireOverdueContracts,
+  getWeatherModifiers,
+  recordContractDelivery,
+  repairWorkerFlatTire,
+  stepWeather,
+  triggerMandorWhistle,
+  MANUAL_NGULI_BOOST_MULT,
+  WHISTLE_COOLDOWN_SEC,
   MATERIAL_BY_ID,
   STATION_CATALOG,
+  type OfftakerContract,
+  type StationId,
+  type WeatherKind,
+  type WeatherState,
   type BagId,
   type DispatchableSimAction,
   type FacilityEcsWorld,
@@ -79,12 +95,15 @@ import {
   ToolRackPrompt,
   VEHICLE_UPGRADE_COSTS,
   WORKER_HIRE_COST_RP,
+  WORKER_PPE_COST_RP,
   WarungP3KPrompt,
   WorkerLogisticsModal,
   isTier25Unlocked,
   type CompassTarget,
   isMuted,
+  playMandorWhistle,
   playMilestone,
+  playNguliPump,
   playPickup,
   playReject,
   playSell,
@@ -224,6 +243,30 @@ export default function App() {
     deltaRupiah: 0,
     deltaClearedKg: 0,
   });
+
+  // Phase G state & refs (weather, mandor whistle, worker PPE, contracts, manual [E] boost)
+  const weatherRef = useRef<WeatherState>(createInitialWeatherState());
+  const [weatherKind, setWeatherKind] = useState<WeatherKind>('CERAH');
+  const workerPpeRef = useRef<boolean>(Boolean(stateRef.current.logisticsState?.workerPpeUnlocked));
+  const [workerPpeUnlocked, setWorkerPpeUnlocked] = useState<boolean>(
+    Boolean(stateRef.current.logisticsState?.workerPpeUnlocked),
+  );
+  const whistleCooldownRef = useRef<number>(stateRef.current.logisticsState?.whistleCooldownSec ?? 0);
+  const [whistleCooldownUi, setWhistleCooldownUi] = useState<number>(
+    stateRef.current.logisticsState?.whistleCooldownSec ?? 0,
+  );
+  const underpaidRef = useRef<boolean>(false);
+  const manualBoostStationRef = useRef<StationId | null>(null);
+  const manualBoostTimerRef = useRef<number>(0);
+  const [nguliBoostActive, setNguliBoostActive] = useState<boolean>(false);
+  const lastDayRef = useRef<number>(stateRef.current.clock?.dayNumber ?? 1);
+  const [activeContract, setActiveContract] = useState<OfftakerContract>(() =>
+    createOfftakerContract(stateRef.current.clock?.dayNumber ?? 1, 0),
+  );
+  const activeContractRef = useRef<OfftakerContract>(activeContract);
+  useEffect(() => {
+    activeContractRef.current = activeContract;
+  }, [activeContract]);
 
   useEffect(() => {
     stateRef.current = gameState;
@@ -599,6 +642,39 @@ export default function App() {
       let ecsRp = 0;
       let ecsEnv = 0;
       let ecsClearedKg = 0;
+      // Phase G: Tick weather cycle, whistle cooldown, and manual [E] nguli boost timer
+      const wStep = stepWeather(weatherRef.current, dtSec);
+      weatherRef.current = wStep.next;
+      const wMod = getWeatherModifiers(wStep.next.kind);
+      if (wStep.changed) {
+        setWeatherKind(wStep.next.kind);
+        sceneRef.current?.setWeatherKind(wStep.next.kind);
+        pushToast(
+          langRef.current === 'id'
+            ? wStep.next.kind === 'HUJAN_DERAS_BEKASI'
+              ? 'Hujan Deras Bekasi! Gerobak -20%, Mesin Cuci +25% (Air Gratis!).'
+              : `Cuaca: ${wMod.labelId}`
+            : wStep.next.kind === 'HUJAN_DERAS_BEKASI'
+              ? 'Bekasi Heavy Rain! Carts -20%, Washers +25% (Free Water!).'
+              : `Weather: ${wMod.labelEn}`,
+          'info',
+        );
+      }
+
+      if (whistleCooldownRef.current > 0) {
+        whistleCooldownRef.current = Math.max(0, whistleCooldownRef.current - dtSec);
+        const rounded = Math.ceil(whistleCooldownRef.current);
+        setWhistleCooldownUi((p) => (p === rounded ? p : rounded));
+      }
+
+      if (manualBoostTimerRef.current > 0) {
+        manualBoostTimerRef.current = Math.max(0, manualBoostTimerRef.current - dtSec);
+        if (manualBoostTimerRef.current === 0) {
+          manualBoostStationRef.current = null;
+          setNguliBoostActive(false);
+        }
+      }
+
       if (liveWorkers.count > 0) {
         const ctx = workerCtxRef.current;
         // F3: Wire live PhysicalPileStore -> LandfillPileAdapter so workers excavate real 3D trash!
@@ -607,6 +683,9 @@ export default function App() {
         ctx.deltaClearedKg = 0;
         ctx.dailySurgeGroup = nextRaw.clock?.dailySurgeGroup;
         ctx.dailySurgeMultiplier = nextRaw.clock?.dailySurgeMultiplier;
+        ctx.workerPpeUnlocked = workerPpeRef.current;
+        ctx.underpaid = underpaidRef.current;
+        ctx.nonMotorSpeedMult = wMod.nonMotorWorkerSpeedMult;
         stepWorkerLogistics(liveWorld, liveWorkers, liveRoutes, navGraph, dtSec, ctx);
         ecsRp += ctx.deltaRupiah;
         ecsClearedKg += ctx.deltaClearedKg;
@@ -614,9 +693,55 @@ export default function App() {
       const mRes = stepMachines(liveWorld, dtSec, {
         dailySurgeGroup: nextRaw.clock?.dailySurgeGroup,
         dailySurgeMultiplier: nextRaw.clock?.dailySurgeMultiplier,
+        manualBoostStationId: manualBoostTimerRef.current > 0 ? manualBoostStationRef.current : null,
+        manualBoostMultiplier: MANUAL_NGULI_BOOST_MULT,
+        weatherWasherMultiplier: wMod.washerSpeedMult,
       });
       ecsRp += mRes.deltaRupiah;
       ecsEnv += mRes.deltaEnvironmentScore;
+
+      // Phase G2 & G3: Day rollover -> daily wages/coffee, Sidak DLH (every 3 days), contracts
+      const curDay = nextRaw.clock?.dayNumber ?? 1;
+      if (curDay > lastDayRef.current) {
+        lastDayRef.current = curDay;
+        if (liveWorkers.count > 0) {
+          const wageRes = applyDailyWorkerWages(nextRaw.rupiah + ecsRp, liveWorkers);
+          underpaidRef.current = wageRes.shortfall;
+          ecsRp -= wageRes.paidRp;
+          if (wageRes.shortfall) {
+            pushToast(
+              langRef.current === 'id'
+                ? `Kas menipis! Uang kopi pekerja kurang — ${wageRes.slackingTriggered} pekerja ngopi kelamaan.`
+                : `Low cash! Worker coffee short — ${wageRes.slackingTriggered} workers slacking.`,
+              'warn',
+            );
+          } else if (wageRes.paidRp > 0) {
+            pushToast(
+              langRef.current === 'id'
+                ? `Upah & kopi harian pekerja dibayar (-Rp ${wageRes.paidRp.toLocaleString('id-ID')}).`
+                : `Daily worker wages & coffee paid (-Rp ${wageRes.paidRp.toLocaleString('en-US')}).`,
+              'info',
+            );
+          }
+        }
+        const sidak = evaluateDlhSidak(
+          curDay,
+          nextRaw.environmentScore + ecsEnv,
+          weatherRef.current.lastSidakDay,
+        );
+        if (sidak.triggered) {
+          weatherRef.current = { ...weatherRef.current, lastSidakDay: sidak.nextLastSidakDay };
+          ecsRp += sidak.deltaRupiah;
+          pushToast(
+            langRef.current === 'id' ? sidak.headlineId : sidak.headlineEn,
+            sidak.outcome === 'FINE' ? 'warn' : 'success',
+          );
+        }
+        const expRes = expireOverdueContracts([activeContractRef.current], curDay);
+        if (expRes.expiredCount > 0 || activeContractRef.current.status !== 'ACTIVE') {
+          setActiveContract(createOfftakerContract(curDay, curDay));
+        }
+      }
 
       // F1: Live EnvironmentHazardSystem for stored un-neutralized Group E B3 waste
       const hazard = stepEnvironmentHazard(nextRaw, dtSec, liveWorld);
@@ -1053,6 +1178,75 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [pushToast]);
 
+  // Phase G: [E] Manual Nguli Boost / Flat-Tire Repair & [V] Peluit Mandor
+  useEffect(() => {
+    const onActionKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      const k = e.key.toLowerCase();
+      if (k === 'v') {
+        if (whistleCooldownRef.current > 0 || !workersRef.current) return;
+        whistleCooldownRef.current = WHISTLE_COOLDOWN_SEC;
+        setWhistleCooldownUi(WHISTLE_COOLDOWN_SEC);
+        const res = triggerMandorWhistle(
+          workersRef.current,
+          stateRef.current.player.x,
+          stateRef.current.player.z,
+        );
+        playMandorWhistle();
+        sceneRef.current?.triggerWhistlePulseVisual();
+        pushToast(
+          langRef.current === 'id'
+            ? `Peluit Mandor [V]! ${res.wokenCount} bangun, ${res.buffedCount} +25% speed (15 dtk).`
+            : `Foreman Whistle [V]! ${res.wokenCount} woken, ${res.buffedCount} +25% speed (15s).`,
+          'success',
+        );
+        setLogisticsRevision((r) => r + 1);
+      } else if (k === 'e') {
+        // Priority 1: repair nearby CART_FLAT_TIRE worker
+        if (workersRef.current) {
+          const fixed = repairWorkerFlatTire(
+            workersRef.current,
+            stateRef.current.player.x,
+            stateRef.current.player.z,
+          );
+          if (fixed >= 0) {
+            playNguliPump();
+            sceneRef.current?.triggerNguliPumpVisual();
+            pushToast(
+              langRef.current === 'id'
+                ? `Ban gerobak Pekerja #${fixed + 1} sudah ditambal!`
+                : `Worker #${fixed + 1}'s flat tire repaired!`,
+              'success',
+            );
+            setLogisticsRevision((r) => r + 1);
+            return;
+          }
+        }
+        // Priority 2: boost active/processing station nearby
+        const port = activeStationPort;
+        if (port && port.kind === 'station' && facilityWorldRef.current) {
+          const m = facilityWorldRef.current.machines[port.stationId];
+          if (m && m.level > 0 && (m.status === 'PROCESSING' || m.inbound.usedKg > 0)) {
+            manualBoostStationRef.current = port.stationId;
+            manualBoostTimerRef.current = 2.0;
+            setNguliBoostActive(true);
+            playNguliPump();
+            sceneRef.current?.triggerNguliPumpVisual();
+          }
+        }
+      }
+    };
+    window.addEventListener('keydown', onActionKey);
+    return () => window.removeEventListener('keydown', onActionKey);
+  }, [activeStationPort, pushToast]);
+
   return (
     <div className="relative h-full w-full overflow-hidden bg-sky-200">
       <div ref={canvasHostRef} className="h-full w-full" />
@@ -1104,6 +1298,94 @@ export default function App() {
         onRecenter={() => sceneRef.current?.recenterCamera()}
         onResetSave={() => handleDispatch({ type: 'RESET_SAVE' })}
       />
+
+      {/* Phase G: Compact Weather, Peluit Mandor [V], & Offtaker Contract Strip */}
+      <div className="pointer-events-none fixed left-3 top-20 z-20 flex flex-col gap-1.5">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              if (!debugOpen) return;
+              const nextKind: WeatherKind =
+                weatherRef.current.kind === 'CERAH'
+                  ? 'MENDUNG'
+                  : weatherRef.current.kind === 'MENDUNG'
+                    ? 'HUJAN_DERAS_BEKASI'
+                    : 'CERAH';
+              weatherRef.current = { ...weatherRef.current, kind: nextKind, remainingSec: 60 };
+              setWeatherKind(nextKind);
+              sceneRef.current?.setWeatherKind(nextKind);
+              const mod = getWeatherModifiers(nextKind);
+              pushToast(
+                lang === 'id'
+                  ? nextKind === 'HUJAN_DERAS_BEKASI'
+                    ? 'Hujan Deras Bekasi! Gerobak -20%, Washer +25% (Air Gratis!).'
+                    : `Cuaca: ${mod.labelId}`
+                  : `Weather: ${mod.labelEn}`,
+                'info',
+              );
+            }}
+            className={`rounded-full border px-2.5 py-1 text-[10px] font-black shadow backdrop-blur-sm ${
+              weatherKind === 'HUJAN_DERAS_BEKASI'
+                ? 'border-sky-300/60 bg-slate-800/85 text-sky-200'
+                : weatherKind === 'MENDUNG'
+                  ? 'border-slate-400/50 bg-slate-800/75 text-slate-200'
+                  : 'border-amber-300/50 bg-slate-900/70 text-amber-200'
+            }`}
+          >
+            {lang === 'id'
+              ? getWeatherModifiers(weatherKind).labelId
+              : getWeatherModifiers(weatherKind).labelEn}
+            {weatherKind === 'HUJAN_DERAS_BEKASI' ? ' (+25% Wash)' : ''}
+          </button>
+
+          <button
+            type="button"
+            disabled={whistleCooldownUi > 0}
+            onClick={() => {
+              if (whistleCooldownRef.current > 0 || !workersRef.current) return;
+              whistleCooldownRef.current = WHISTLE_COOLDOWN_SEC;
+              setWhistleCooldownUi(WHISTLE_COOLDOWN_SEC);
+              const res = triggerMandorWhistle(
+                workersRef.current,
+                stateRef.current.player.x,
+                stateRef.current.player.z,
+              );
+              playMandorWhistle();
+              sceneRef.current?.triggerWhistlePulseVisual();
+              pushToast(
+                lang === 'id'
+                  ? `Peluit Mandor [V]! ${res.wokenCount} bangun, ${res.buffedCount} +25% (15 dtk).`
+                  : `Foreman Whistle [V]! ${res.wokenCount} woken, ${res.buffedCount} +25% (15s).`,
+                'success',
+              );
+              setLogisticsRevision((r) => r + 1);
+            }}
+            className="rounded-full border border-amber-400/50 bg-slate-900/75 px-2.5 py-1 text-[10px] font-black text-amber-200 shadow backdrop-blur-sm transition hover:bg-amber-500/20 disabled:opacity-50"
+          >
+            {whistleCooldownUi > 0
+              ? `Peluit [V] ${whistleCooldownUi}s`
+              : lang === 'id'
+                ? 'Peluit [V]'
+                : 'Whistle [V]'}
+          </button>
+        </div>
+
+        {activeContract.status === 'ACTIVE' && (
+          <div className="max-w-[230px] rounded-xl border border-emerald-400/35 bg-slate-900/75 px-2.5 py-1.5 text-[10px] text-emerald-100 shadow backdrop-blur-sm">
+            <div className="truncate font-black text-emerald-300">
+              {lang === 'id' ? activeContract.buyerNameId : activeContract.buyerNameEn}
+            </div>
+            <div className="font-mono text-[10px]">
+              {lang === 'id' ? activeContract.materialLabelId : activeContract.materialLabelEn}:{' '}
+              {activeContract.deliveredKg.toFixed(0)}/{activeContract.targetKg} kg
+            </div>
+            <div className="text-[9px] text-amber-200">
+              Bonus +Rp {activeContract.bonusPayoutRp.toLocaleString('id-ID')} • H-{activeContract.deadlineDay}
+            </div>
+          </div>
+        )}
+      </div>
 
       <SpatialHud
         anchor={playerAnchor}
@@ -1293,13 +1575,48 @@ export default function App() {
           const cargo = stateRef.current.player.carriedCargo;
           if (!cargo) return;
           handleDispatch({ type: 'SELL_AT_OFFTAKER', materialId: cargo.materialId, kg: cargo.kg });
+          const cRes = recordContractDelivery([activeContractRef.current], cargo.materialId, cargo.kg);
+          const bonus = cRes.bonusRp;
+          if (cRes.next[0]) setActiveContract(cRes.next[0]);
+          if (bonus > 0) {
+            playMilestone();
+            pushToast(
+              lang === 'id'
+                ? `Kontrak Offtaker selesai! Bonus +Rp ${bonus.toLocaleString('id-ID')}`
+                : `Offtaker Contract complete! Bonus +Rp ${bonus.toLocaleString('en-US')}`,
+              'success',
+            );
+          }
           const next: GameState = {
             ...stateRef.current,
+            rupiah: stateRef.current.rupiah + bonus,
+            totalEarnedRp: stateRef.current.totalEarnedRp + bonus,
             player: { ...stateRef.current.player, carriedCargo: null },
           };
           stateRef.current = next;
           setGameState(next);
           persistenceRef.current?.save(next);
+        }}
+        nguliBoostActive={
+          nguliBoostActive &&
+          activeStationPort?.kind === 'station' &&
+          manualBoostStationRef.current === activeStationPort.stationId
+        }
+        onNguliBoost={(stationId) => {
+          manualBoostStationRef.current = stationId;
+          manualBoostTimerRef.current = 2.0;
+          setNguliBoostActive(true);
+          sceneRef.current?.triggerNguliPumpVisual();
+          playNguliPump();
+          const curStam = stateRef.current.player.stamina;
+          if (curStam > 2) {
+            const next: GameState = {
+              ...stateRef.current,
+              player: { ...stateRef.current.player, stamina: Math.max(0, curStam - 2) },
+            };
+            stateRef.current = next;
+            setGameState(next);
+          }
         }}
       />
 
@@ -1357,6 +1674,53 @@ export default function App() {
         revision={logisticsRevision}
         onClose={() => setWorkersModalOpen(false)}
         onSetShowRoutes={(visible) => sceneRef.current?.setShowLogisticsRoutes(visible)}
+        workerPpeUnlocked={workerPpeUnlocked}
+        whistleCooldownSec={whistleCooldownUi}
+        onUnlockWorkerPpe={() => {
+          if (workerPpeRef.current || stateRef.current.rupiah < WORKER_PPE_COST_RP) return;
+          workerPpeRef.current = true;
+          setWorkerPpeUnlocked(true);
+          const logisticsState = {
+            ...serializeLogisticsState(workersRef.current!, routesRef.current),
+            workerPpeUnlocked: true,
+            whistleCooldownSec: whistleCooldownRef.current,
+          };
+          const next: GameState = {
+            ...stateRef.current,
+            rupiah: stateRef.current.rupiah - WORKER_PPE_COST_RP,
+            logisticsState,
+          };
+          stateRef.current = next;
+          setGameState(next);
+          persistenceRef.current?.save(next);
+          playUpgrade();
+          pushToast(
+            lang === 'id'
+              ? 'APD Pekerja aktif! Rute B3 Grup E kini diizinkan.'
+              : 'Worker PPE unlocked! Group E hazmat routes are now active.',
+            'success',
+          );
+          setLogisticsRevision((r) => r + 1);
+        }}
+        onTriggerWhistle={() => {
+          if (whistleCooldownRef.current > 0 || !workersRef.current) return;
+          whistleCooldownRef.current = WHISTLE_COOLDOWN_SEC;
+          setWhistleCooldownUi(WHISTLE_COOLDOWN_SEC);
+          const res = triggerMandorWhistle(
+            workersRef.current,
+            stateRef.current.player.x,
+            stateRef.current.player.z,
+          );
+          playMandorWhistle();
+          sceneRef.current?.triggerWhistlePulseVisual();
+          pushToast(
+            lang === 'id'
+              ? `Peluit Mandor [V]! ${res.wokenCount} bangun, ${res.buffedCount} dapat +25% speed (15 dtk).`
+              : `Foreman Whistle [V]! ${res.wokenCount} woken, ${res.buffedCount} buffed +25% (15s).`,
+            'success',
+          );
+          setLogisticsRevision((r) => r + 1);
+        }}
         onHireWorker={() => {
           if (stateRef.current.rupiah < WORKER_HIRE_COST_RP || !workersRef.current) return;
           spawnWorker(workersRef.current, { x: -414, z: 314 });

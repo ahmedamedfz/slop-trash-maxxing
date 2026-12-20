@@ -14,6 +14,7 @@ import { STATION_CATALOG, type StationId } from '../sim/config/stationCatalog';
 import { CENTRAL_STAGING_PILE_ID } from '../sim/ecs/facilityWorld';
 import {
   WORKER_VEHICLE_SPECS,
+  WorkerStateCode,
   WorkerVehicleTier,
   type FacilityEcsWorld,
   type LogisticsRoute,
@@ -25,6 +26,7 @@ import { formatRupiah } from '../i18n';
 import { UI_THEME } from './theme';
 
 export const WORKER_HIRE_COST_RP = 75_000;
+export const WORKER_PPE_COST_RP = 65_000;
 export const TIER_25_MIN_STATIONS = 3;
 export const TIER_25_MIN_CLEARED_KG = 1_000;
 
@@ -74,6 +76,12 @@ export interface WorkerLogisticsModalProps {
   onAdjustRouteWorkers: (routeIdx: number, delta: 1 | -1) => void;
   onApplyPreset: (preset: 'pet_chain' | 'organic_bsf_biofuel') => void;
   onSetShowRoutes: (visible: boolean) => void;
+  /** Phase G2: Worker PPE upgrade (allows hauling Group E B3 without HAZMAT_REFUSAL). */
+  workerPpeUnlocked?: boolean;
+  onUnlockWorkerPpe?: () => void;
+  /** Phase G2: Peluit Mandor ([V]) trigger & remaining cooldown. */
+  whistleCooldownSec?: number;
+  onTriggerWhistle?: () => void;
 }
 
 type ModalTab = 'routes' | 'fleet';
@@ -136,6 +144,10 @@ export function WorkerLogisticsModal({
   onAdjustRouteWorkers,
   onApplyPreset,
   onSetShowRoutes,
+  workerPpeUnlocked = false,
+  onUnlockWorkerPpe,
+  whistleCooldownSec = 0,
+  onTriggerWhistle,
 }: WorkerLogisticsModalProps) {
   const [tab, setTab] = useState<ModalTab>('routes');
   const [newSource, setNewSource] = useState('landfill:0');
@@ -280,7 +292,7 @@ export function WorkerLogisticsModal({
                   <select
                     value={newSource}
                     onChange={(e) => setNewSource(e.target.value)}
-                    className="rounded-lg border border-white/20 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                    className="min-w-0 w-full rounded-lg border border-white/20 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
                   >
                     <option value="landfill:0">
                       {lang === 'id' ? 'Ambil: Gunung ZONA 1' : 'From: Zone 1 Landfill'}
@@ -298,7 +310,7 @@ export function WorkerLogisticsModal({
                   <select
                     value={newDest}
                     onChange={(e) => setNewDest(e.target.value)}
-                    className="rounded-lg border border-white/20 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                    className="min-w-0 w-full rounded-lg border border-white/20 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
                   >
                     <option value="offtaker:pengepul_besar">
                       {lang === 'id' ? 'Jual: Pengepul / Offtaker' : 'Sell: Collector / Offtaker'}
@@ -433,6 +445,63 @@ export function WorkerLogisticsModal({
                 </button>
               </div>
 
+              {/* Phase G2: Worker PPE & Peluit Mandor */}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2">
+                  <div>
+                    <div className="text-[11px] font-black text-rose-200">
+                      {lang === 'id' ? 'APD Pekerja (B3)' : 'Worker PPE (Hazmat)'}
+                    </div>
+                    <div className="text-[10px] text-slate-300">
+                      {workerPpeUnlocked
+                        ? lang === 'id'
+                          ? 'Aktif — B3 aman diangkut'
+                          : 'Active — Hazmat unlocked'
+                        : lang === 'id'
+                          ? 'Cegah HAZMAT_REFUSAL'
+                          : 'Prevents HAZMAT_REFUSAL'}
+                    </div>
+                  </div>
+                  {workerPpeUnlocked ? (
+                    <span className="rounded bg-emerald-500/25 px-2 py-0.5 text-[10px] font-black text-emerald-300">
+                      ON
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={rupiah < WORKER_PPE_COST_RP || !onUnlockWorkerPpe}
+                      onClick={onUnlockWorkerPpe}
+                      className="rounded-lg bg-rose-400 px-2.5 py-1 text-[10px] font-black text-slate-950 transition hover:bg-rose-300 disabled:opacity-40"
+                    >
+                      {formatRupiah(WORKER_PPE_COST_RP)}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2">
+                  <div>
+                    <div className="text-[11px] font-black text-amber-200">
+                      {lang === 'id' ? 'Peluit Mandor [V]' : 'Foreman Whistle [V]'}
+                    </div>
+                    <div className="text-[10px] text-slate-300">
+                      {lang === 'id' ? 'Radius 35m • +25% 15 dtk' : '35m radius • +25% 15s'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={whistleCooldownSec > 0 || !onTriggerWhistle}
+                    onClick={onTriggerWhistle}
+                    className="rounded-lg bg-amber-400 px-2.5 py-1 text-[10px] font-black text-slate-950 transition hover:bg-amber-300 disabled:opacity-40"
+                  >
+                    {whistleCooldownSec > 0
+                      ? `${Math.ceil(whistleCooldownSec)}s`
+                      : lang === 'id'
+                        ? 'Tiup!'
+                        : 'Blow!'}
+                  </button>
+                </div>
+              </div>
+
               {/* Fleet List */}
               <div className="space-y-1.5">
                 {Array.from({ length: workers.count }).map((_, i) => {
@@ -449,9 +518,26 @@ export function WorkerLogisticsModal({
                       className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-900/60 px-3 py-2 text-xs"
                     >
                       <div>
-                        <div className="font-bold text-white">
-                          {lang === 'id' ? `Pekerja #${i + 1}` : `Worker #${i + 1}`} —{' '}
-                          <span className="text-amber-300">{tierLabel(tier, lang)}</span>
+                        <div className="flex flex-wrap items-center gap-1.5 font-bold text-white">
+                          <span>
+                            {lang === 'id' ? `Pekerja #${i + 1}` : `Worker #${i + 1}`} —{' '}
+                            <span className="text-amber-300">{tierLabel(tier, lang)}</span>
+                          </span>
+                          {workers.state[i] === WorkerStateCode.SLACKING_WARUNG && (
+                            <span className="rounded bg-amber-500/25 px-1.5 py-0.5 text-[9px] font-black text-amber-200">
+                              {lang === 'id' ? 'NGOPI LAMA' : 'SLACKING'}
+                            </span>
+                          )}
+                          {workers.state[i] === WorkerStateCode.CART_FLAT_TIRE && (
+                            <span className="rounded bg-orange-500/25 px-1.5 py-0.5 text-[9px] font-black text-orange-200">
+                              {lang === 'id' ? 'BAN KEMPES [E]' : 'FLAT TIRE [E]'}
+                            </span>
+                          )}
+                          {workers.state[i] === WorkerStateCode.HAZMAT_REFUSAL && (
+                            <span className="rounded bg-rose-500/30 px-1.5 py-0.5 text-[9px] font-black text-rose-200">
+                              {lang === 'id' ? 'TOLAK B3!' : 'NO HAZMAT PPE'}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[10px] text-slate-400">
                           {lang === 'id' ? 'Stamina' : 'Stamina'}: {Math.round(workers.stamina[i])}% •{' '}

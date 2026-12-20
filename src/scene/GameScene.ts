@@ -24,6 +24,8 @@ import { createProceduralTextures, type ProceduralTextureSet } from './textures'
 import { TrashInstanceManager, type CullingSettings } from './trashInstances';
 import { OrangeGarbageTruck } from './truck';
 import { WorkerInstancedManager } from './workerInstanced';
+import { RainEffectManager } from './weatherRain';
+import type { WeatherKind } from '../sim/weatherSystem';
 
 export type ActiveStationPort =
   | { kind: 'station'; stationId: StationId; direction: 'in' | 'out'; portId: string }
@@ -284,6 +286,10 @@ export class GameScene {
   private readonly facilities: FacilitiesManager;
   private readonly portProps: PortPropsInstancedManager;
   private readonly workerInstanced: WorkerInstancedManager;
+  private readonly rainEffect: RainEffectManager;
+  private readonly whistleRing: THREE.Mesh;
+  private whistlePulseTimer = 0;
+  private isRaining = false;
   private readonly truck: OrangeGarbageTruck;
   private readonly playerMesh: PlayerCharacterMesh;
   private liveFacilityWorld: FacilityEcsWorld | null = null;
@@ -487,6 +493,24 @@ export class GameScene {
 
     this.workerInstanced = new WorkerInstancedManager();
     this.scene.add(this.workerInstanced.group);
+
+    this.rainEffect = new RainEffectManager();
+    this.scene.add(this.rainEffect.lines);
+
+    const whistleGeo = new THREE.RingGeometry(0.8, 1.15, 32);
+    whistleGeo.rotateX(-Math.PI / 2);
+    const whistleMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0.75,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.envGeometries.push(whistleGeo);
+    this.envMaterials.push(whistleMat);
+    this.whistleRing = new THREE.Mesh(whistleGeo, whistleMat);
+    this.whistleRing.visible = false;
+    this.scene.add(this.whistleRing);
 
     this.truck = new OrangeGarbageTruck();
     this.truck.onStartTipping = this.handleTruckStartTipping;
@@ -1007,6 +1031,16 @@ export class GameScene {
         this.portProps.sync(this.liveFacilityWorld);
       }
       this.workerInstanced.sync(dt, this.liveWorkers, this.liveFacilityWorld, this.liveRoutes);
+      this.rainEffect.update(dt, this.playerX, this.playerY, this.playerZ);
+      if (this.whistlePulseTimer > 0) {
+        this.whistlePulseTimer = Math.max(0, this.whistlePulseTimer - dt);
+        const progress = 1 - this.whistlePulseTimer / 0.85;
+        const radius = 1.5 + progress * 33.5;
+        this.whistleRing.position.set(this.playerX, this.playerY + 0.25, this.playerZ);
+        this.whistleRing.scale.set(radius, 1, radius);
+        (this.whistleRing.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (1 - progress) * 0.8);
+        this.whistleRing.visible = this.whistlePulseTimer > 0;
+      }
       this.truck.update(
         this.latestState.truck,
         this.handleTruckDumpBurst,
@@ -1476,6 +1510,37 @@ export class GameScene {
     this.workerInstanced.setShowLogisticsRoutes(visible);
   }
 
+  public setWeatherKind(kind: WeatherKind): void {
+    const rain = kind === 'HUJAN_DERAS_BEKASI';
+    this.isRaining = rain;
+    this.rainEffect.setActive(rain);
+    if (kind === 'HUJAN_DERAS_BEKASI') {
+      this.scene.background = new THREE.Color('#64748b');
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.scene.fog.color.set('#6b7b8f');
+      }
+    } else if (kind === 'MENDUNG') {
+      this.scene.background = new THREE.Color('#8a9bb0');
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.scene.fog.color.set('#96a8bc');
+      }
+    } else if (this.isRaining === false && this.scene.background instanceof THREE.Color) {
+      this.scene.background.set('#87ceeb');
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.scene.fog.color.set('#c8e6f7');
+      }
+    }
+  }
+
+  public triggerNguliPumpVisual(): void {
+    this.playerMesh.triggerNguliPump();
+  }
+
+  public triggerWhistlePulseVisual(): void {
+    this.whistlePulseTimer = 0.85;
+    this.whistleRing.visible = true;
+  }
+
   public setDebugSpeedMultiplier(mult: number): void {
     this.debugSpeedMult = Math.max(0.5, Math.min(12, Number.isFinite(mult) ? mult : 1));
   }
@@ -1522,6 +1587,7 @@ export class GameScene {
     this.facilities.dispose();
     this.portProps.dispose();
     this.workerInstanced.dispose();
+    this.rainEffect.dispose();
     this.truck.dispose();
     this.playerMesh.dispose();
     this.textures.dispose();

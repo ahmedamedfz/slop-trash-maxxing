@@ -145,6 +145,19 @@ export class GameAudio {
       this.playTone(freq, freq * 1.01, 0.32, 'triangle', 0.13, idx * 0.08);
     });
   }
+
+  /** Comedic squeak-pump foley for manual [E] nguli effort on active stations. */
+  public playNguliPump(): void {
+    this.playTone(180, 340, 0.09, 'sawtooth', 0.09, 0);
+    this.playTone(260, 145, 0.11, 'triangle', 0.08, 0.08);
+  }
+
+  /** Sharp double-pea Mandor whistle ([V]) to wake slacking workers & boost speed. */
+  public playMandorWhistle(): void {
+    this.playTone(2480, 2720, 0.14, 'sine', 0.14, 0);
+    this.playTone(2640, 2420, 0.12, 'triangle', 0.09, 0.04);
+    this.playTone(2520, 2860, 0.22, 'sine', 0.15, 0.18);
+  }
 }
 
 export const gameAudio = new GameAudio();
@@ -155,6 +168,8 @@ export const playReject = () => gameAudio.playReject();
 export const playUpgrade = () => gameAudio.playUpgrade();
 export const playTruckHorn = () => gameAudio.playTruckHorn();
 export const playMilestone = () => gameAudio.playMilestone();
+export const playNguliPump = () => gameAudio.playNguliPump();
+export const playMandorWhistle = () => gameAudio.playMandorWhistle();
 export const setMuted = (muted: boolean) => gameAudio.setMuted(muted);
 export const isMuted = () => gameAudio.isMuted();
 export const unlockAudio = () => gameAudio.unlock();
