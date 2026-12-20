@@ -15,7 +15,7 @@ import { createInitialState, dispatchAction, stepSimulation } from '../engine';
 describe('Phase B: Facility ECS Core & Physical Machine I/O (B1-B4)', () => {
   it('initializes all 22 stations and central staging yard with atomic mass helpers', () => {
     const world = createInitialFacilityWorld();
-    expect(Object.keys(world.machines)).toHaveLength(22);
+    expect(Object.keys(world.machines)).toHaveLength(27);
     expect(world.stagingPiles[CENTRAL_STAGING_PILE_ID]).toBeDefined();
 
     const washer = world.machines.plastic_washer;

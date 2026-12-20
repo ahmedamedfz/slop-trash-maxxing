@@ -18,6 +18,7 @@ export * from './ecs/workerSystem';
 export * from './nguliCargo';
 export * from './weatherSystem';
 export * from './offtakerContracts';
+export * from './impactTelemetry';
 export * from './tagEngine';
 export * from './worldLayout';
 export * from './heightfield';

@@ -36,6 +36,10 @@ import type {
   WasteTag,
   WasteTagDef,
 } from '../sim/types';
+import {
+  createInitialImpactTelemetry,
+  estimateCarbonCreditValueRp,
+} from '../sim/impactTelemetry';
 import { formatRupiah, formatTag, formatWeight, getTranslations } from '../i18n';
 import { UI_THEME } from './theme';
 
@@ -47,7 +51,7 @@ export interface WasteEncyclopediaProps {
   onClose: () => void;
 }
 
-type JournalTab = 'tags' | 'infographic' | WasteGroup;
+type JournalTab = 'tags' | 'infographic' | 'climate' | WasteGroup;
 
 interface CompositionSlice {
   id: string;
@@ -389,7 +393,7 @@ export function WasteEncyclopedia({
   }, [config.wasteTags]);
 
   const groupItems = useMemo(() => {
-    if (activeTab === 'tags' || activeTab === 'infographic') return [];
+    if (activeTab === 'tags' || activeTab === 'infographic' || activeTab === 'climate') return [];
     return config.wasteItems
       .filter((item) => item.group === activeTab)
       .sort((a, b) => a.catalogNumber - b.catalogNumber);
@@ -484,6 +488,21 @@ export function WasteEncyclopedia({
             </span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setActiveTab('climate')}
+            className={`shrink-0 cursor-pointer rounded-t-xl border-x border-t px-3 py-1.5 text-xs font-extrabold transition ${
+              activeTab === 'climate'
+                ? `border-[#c8b698] ${UI_THEME.journalPaper} -mb-px pb-2 shadow-sm`
+                : 'border-transparent bg-[#d6c29f]/70 text-[#5a4531] hover:bg-[#e0cfa9]'
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-sm bg-[#10b981] ring-1 ring-black/15" />
+              {lang === 'id' ? 'Teknologi & Iklim' : 'Tech & Climate'}
+            </span>
+          </button>
+
           {GROUP_TABS.map((tab) => {
             const isActive = activeTab === tab.id;
             const label = lang === 'id' ? tab.labelId : tab.labelEn;
@@ -512,7 +531,118 @@ export function WasteEncyclopedia({
 
         {/* Scrollable Ruled Journal Pages */}
         <div className="min-h-0 flex-1 overflow-y-auto p-3.5 sm:p-5">
-          {activeTab === 'infographic' ? (
+          {activeTab === 'climate' ? (
+            (() => {
+              const t = state.impactTelemetry ?? createInitialImpactTelemetry();
+              const creditRp = estimateCarbonCreditValueRp(t);
+              return (
+                <div className="space-y-4">
+                  <section className="rounded-xl border-2 border-emerald-700/25 bg-[#f4fbf6] p-4 shadow-sm">
+                    <div className="mb-3 flex items-center gap-2">
+                      <Leaf className="h-5 w-5 text-emerald-700" />
+                      <h3 className="text-base font-black text-[#1f3d2b]">
+                        {lang === 'id'
+                          ? 'Dashboard Dampak Iklim (Live)'
+                          : 'Live Climate Impact Dashboard'}
+                      </h3>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                      <div className="rounded-lg border border-emerald-700/20 bg-white p-2.5">
+                        <div className="text-[10px] font-bold uppercase text-emerald-700">
+                          CO₂e {lang === 'id' ? 'Dihindari' : 'Avoided'}
+                        </div>
+                        <div className="mt-1 font-mono text-lg font-black text-[#183524]">
+                          {t.co2eAvoidedKg.toFixed(1)} kg
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-sky-700/20 bg-white p-2.5">
+                        <div className="text-[10px] font-bold uppercase text-sky-700">
+                          {lang === 'id' ? 'Kredit Karbon' : 'Carbon Credits'}
+                        </div>
+                        <div className="mt-1 font-mono text-lg font-black text-[#143247]">
+                          {t.carbonCreditsEarned.toFixed(3)} tCO₂e
+                        </div>
+                        <div className="text-[10px] font-semibold text-sky-800/80">
+                          ≈ {formatRupiah(creditRp, lang)}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-amber-700/20 bg-white p-2.5">
+                        <div className="text-[10px] font-bold uppercase text-amber-700">
+                          {lang === 'id' ? 'Volume TPA Hemat' : 'Landfill Saved'}
+                        </div>
+                        <div className="mt-1 font-mono text-lg font-black text-[#473014]">
+                          {t.landfillVolumeSavedM3.toFixed(2)} m³
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-purple-700/20 bg-white p-2.5">
+                        <div className="text-[10px] font-bold uppercase text-purple-700">
+                          {lang === 'id' ? 'Sertifikat EPR' : 'EPR Certificates'}
+                        </div>
+                        <div className="mt-1 font-mono text-lg font-black text-[#381a4e]">
+                          {t.eprCertificates.toFixed(1)}
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <div className="rounded-xl border border-[#c8b698] bg-[#fbf6ea] p-3.5">
+                      <div className="mb-1 flex items-center gap-1.5 text-xs font-black text-[#1e4a5f]">
+                        <FlaskConical className="h-4 w-4 text-cyan-700" />
+                        {lang === 'id'
+                          ? 'Mekanis vs Enzim PETase/MHETase'
+                          : 'Mechanical vs PETase/MHETase Enzymes'}
+                      </div>
+                      <p className="text-xs leading-relaxed text-[#4b3c2b]">
+                        {lang === 'id'
+                          ? 'Daur ulang mekanis menurunkan mutu serat plastik tiap siklus. Bioreaktor enzim PETase/MHETase mendepolimerisasi PET & poliester menjadi monomer rPET setara virgin dengan emisi -92% CO₂ dibanding plastik fosil baru.'
+                          : 'Mechanical recycling degrades polymer quality each cycle. PETase/MHETase bioreactors depolymerize PET & polyester into virgin-grade rPET monomer with -92% CO₂ emissions vs fossil PET.'}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[#c8b698] bg-[#fbf6ea] p-3.5">
+                      <div className="mb-1 flex items-center gap-1.5 text-xs font-black text-[#264b21]">
+                        <Leaf className="h-4 w-4 text-lime-700" />
+                        {lang === 'id'
+                          ? 'Kompos Biasa vs HTC Biochar'
+                          : 'Standard Compost vs HTC Biochar'}
+                      </div>
+                      <p className="text-xs leading-relaxed text-[#4b3c2b]">
+                        {lang === 'id'
+                          ? 'Kompos melepaskan kembali sebagian CO₂ saat terurai. Karbonisasi Hidrotermal (HTC) mengubah biomassa basah menjadi biochar stabil yang mengunci karbon di tanah ratusan tahun & memenuhi syarat Kredit Karbon (tCO₂e).'
+                          : 'Standard compost gradually releases CO₂ back to the atmosphere. Hydrothermal Carbonization (HTC) locks wet biomass into permanent biochar for centuries and earns verified tCO₂e Carbon Credits.'}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[#c8b698] bg-[#fbf6ea] p-3.5">
+                      <div className="mb-1 flex items-center gap-1.5 text-xs font-black text-[#7c3d12]">
+                        <Flame className="h-4 w-4 text-amber-700" />
+                        {lang === 'id'
+                          ? 'Pirolisis Katalitik & Wajib Scrubber Sulfur'
+                          : 'Catalytic Pyrolysis & Sulfur Scrubber'}
+                      </div>
+                      <p className="text-xs leading-relaxed text-[#4b3c2b]">
+                        {lang === 'id'
+                          ? 'Sachet berlapis sulit didaur ulang mekanis. Pirolisis mengubahnya menjadi BBM Syncrude. Mode tanpa scrubber sedikit lebih cepat namun memicu penalti emisi sulfur (-3,5 skor lingkungan); scrubber menjaga udara tetap patuh baku mutu.'
+                          : 'Multi-layer sachets resist mechanical recycling. Pyrolysis turns them into syncrude fuel. Bypassing the sulfur scrubber is faster but triggers a -3.5 environmental penalty; scrubbed mode stays compliant.'}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[#c8b698] bg-[#fbf6ea] p-3.5">
+                      <div className="mb-1 flex items-center gap-1.5 text-xs font-black text-[#4c1d6b]">
+                        <Gem className="h-4 w-4 text-purple-700" />
+                        {lang === 'id'
+                          ? 'Urban Mining Bioleaching E-Waste'
+                          : 'Bioleaching Urban Mining (E-Waste)'}
+                      </div>
+                      <p className="text-xs leading-relaxed text-[#4b3c2b]">
+                        {lang === 'id'
+                          ? 'Menggunakan bakteri Acidithiobacillus tanpa sianida untuk mengekstrak emas, tembaga, & kobalt dari PCB/baterai bekas — menghemat hingga 8,5 kg CO₂e per kg logam dibanding tambang bijih primer.'
+                          : 'Uses cyanide-free Acidithiobacillus bacteria to leach gold, copper & cobalt from spent PCBs/batteries — avoiding ~8.5 kg CO₂e per kg of metal versus primary ore mining.'}
+                      </p>
+                    </div>
+                  </section>
+                </div>
+              );
+            })()
+          ) : activeTab === 'infographic' ? (
             <div className="space-y-4">
               {/* Pasted Newspaper / Field Clipping Container */}
               <section className="relative rounded-xl border-2 border-dashed border-[#b9a37e] bg-[#fbf6ea] p-3.5 shadow-[0_6px_18px_rgba(74,52,30,0.12)] sm:p-5">

@@ -19,6 +19,7 @@ const CLUSTER_IDS: readonly StationClusterId[] = [
   'paper_textile',
   'metal_glass',
   'hazmat_ewaste',
+  'green_tech_lab',
 ];
 
 const CLUSTER_SHORT_LABELS: Readonly<Record<StationClusterId, string>> = {
@@ -27,6 +28,7 @@ const CLUSTER_SHORT_LABELS: Readonly<Record<StationClusterId, string>> = {
   paper_textile: '3. KERTAS & TEKSTIL',
   metal_glass: '4. LOGAM & KACA',
   hazmat_ewaste: '5. HAZMAT B3 & E-WASTE',
+  green_tech_lab: '6. LAB TEKNOLOGI HIJAU',
 };
 
 function createOpenFrontBayGeometry(): THREE.BufferGeometry {

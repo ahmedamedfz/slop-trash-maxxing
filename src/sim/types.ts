@@ -4,6 +4,7 @@ import type {
   SerializedFacilityWorld,
   SerializedLogisticsState,
 } from './ecs/types';
+import type { ImpactTelemetry } from './impactTelemetry';
 
 export type WasteTag =
   | 'Organic'
@@ -371,6 +372,8 @@ export interface GameState {
   facilityWorld?: SerializedFacilityWorld;
   /** Compact snapshot of Phase C worker pool & logistics routes. */
   logisticsState?: SerializedLogisticsState;
+  /** Phase I2: Cumulative climate impact metrics from waste-tech processing. */
+  impactTelemetry?: ImpactTelemetry;
   /** Action delta log ready for Phase 2 Cloudflare Workers batched sync. */
   actionBatch: ActionBatchEntry[];
 }

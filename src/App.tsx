@@ -48,7 +48,9 @@ import {
   stepSimulation,
   stepWorkerLogistics,
   upgradeWorkerVehicle,
+  applyBatchImpact,
   applyDailyWorkerWages,
+  createInitialImpactTelemetry,
   createInitialWeatherState,
   createOfftakerContract,
   evaluateDlhSidak,
@@ -700,6 +702,15 @@ export default function App() {
       ecsRp += mRes.deltaRupiah;
       ecsEnv += mRes.deltaEnvironmentScore;
 
+      // Phase I2: Track cumulative climate impact telemetry per completed station batch
+      let nextImpact = nextRaw.impactTelemetry ?? createInitialImpactTelemetry();
+      for (let i = 0; i < mRes.events.length; i++) {
+        const ev = mRes.events[i];
+        if (ev.type === 'STATION_BATCH_COMPLETED') {
+          nextImpact = applyBatchImpact(nextImpact, ev.stationId, ev.outputs).next;
+        }
+      }
+
       // Phase G2 & G3: Day rollover -> daily wages/coffee, Sidak DLH (every 3 days), contracts
       const curDay = nextRaw.clock?.dayNumber ?? 1;
       if (curDay > lastDayRef.current) {
@@ -764,6 +775,7 @@ export default function App() {
         totalEarnedRp: nextRaw.totalEarnedRp + Math.max(0, ecsRp),
         totalClearedKg: nextRaw.totalClearedKg + ecsClearedKg,
         environmentScore: Math.max(0, Math.min(100, nextRaw.environmentScore + ecsEnv)),
+        impactTelemetry: nextImpact,
         ...(pile ? { mountainRemainingKg: Math.round(pile.totalWeightKg) } : {}),
       };
       stateRef.current = next;

@@ -5,7 +5,8 @@ export type StationClusterId =
   | 'plastic_upcycling'
   | 'paper_textile'
   | 'metal_glass'
-  | 'hazmat_ewaste';
+  | 'hazmat_ewaste'
+  | 'green_tech_lab';
 
 export type StationId =
   // Cluster 1: Organic & Biofuel Hub (7)
@@ -34,7 +35,13 @@ export type StationId =
   // Cluster 5: Hazmat B3 & E-Waste Lab (3)
   | 'hazmat_neutralizer'
   | 'ewaste_extractor'
-  | 'rotary_incinerator';
+  | 'rotary_incinerator'
+  // Cluster 6: Lab Teknologi Hijau (5 — Tier 2.5 Pinnacle 2025-2026 Tech)
+  | 'nir_optical_table'
+  | 'petase_bioreactor'
+  | 'catalytic_pyrolysis'
+  | 'htc_biochar_reactor'
+  | 'bioleaching_lab';
 
 export interface StationClusterDef {
   id: StationClusterId;
@@ -138,6 +145,15 @@ export const STATION_CLUSTERS: Record<StationClusterId, StationClusterDef> = {
     centerZ: 282,
     radius: 16,
     accentHex: '#eab308',
+  },
+  green_tech_lab: {
+    id: 'green_tech_lab',
+    nameId: 'Lab Teknologi Hijau',
+    nameEn: 'Green Tech Lab',
+    centerX: -388,
+    centerZ: 326,
+    radius: 18,
+    accentHex: '#10b981',
   },
 };
 
@@ -623,6 +639,113 @@ export const STATION_CATALOG: readonly StationDef[] = [
     upgradeCostsRp: [185_000, 410_000, 900_000, 1_950_000, 4_200_000],
     maxLevel: 5,
     accentHex: '#be123c',
+  },
+  // ==================== CLUSTER 6: LAB TEKNOLOGI HIJAU (center -388, 326) ====================
+  {
+    id: 'nir_optical_table',
+    clusterId: 'green_tech_lab',
+    tier: 2.5,
+    nameId: 'Meja Sortasi Optik NIR AI',
+    nameEn: 'NIR Optical AI Sorting Table',
+    descId: 'Memindai spektrum inframerah-dekat untuk memisahkan polimer PET Grade-A secara presisi dengan susut minimal.',
+    descEn: 'Near-infrared AI vision sorts Grade-A PET polymer cleanly with minimal yield loss.',
+    x: -396,
+    z: 316,
+    facingYaw: Math.PI / 2,
+    inboundAnchor: DEFAULT_IN_OFFSET,
+    outboundAnchor: DEFAULT_OUT_OFFSET,
+    inMaxKgLv1: 80,
+    outMaxKgLv1: 80,
+    inMaxKgPerLevel: 30,
+    outMaxKgPerLevel: 30,
+    upgradeCostsRp: [180_000, 260_000, 380_000, 540_000, 760_000],
+    maxLevel: 5,
+    accentHex: '#10b981',
+  },
+  {
+    id: 'petase_bioreactor',
+    clusterId: 'green_tech_lab',
+    tier: 2.5,
+    nameId: 'Bioreaktor Enzim PETase',
+    nameEn: 'PETase/MHETase Bioreactor',
+    descId: 'Depolimerisasi enzimatik rPET kualitas virgin (-92% CO₂ dibanding PET fosil baru).',
+    descEn: 'Enzymatic depolymerization into virgin-grade rPET monomer (-92% CO₂ vs fossil PET).',
+    x: -396,
+    z: 326,
+    facingYaw: Math.PI / 2,
+    inboundAnchor: DEFAULT_IN_OFFSET,
+    outboundAnchor: DEFAULT_OUT_OFFSET,
+    inMaxKgLv1: 75,
+    outMaxKgLv1: 75,
+    inMaxKgPerLevel: 25,
+    outMaxKgPerLevel: 25,
+    upgradeCostsRp: [280_000, 420_000, 620_000, 880_000, 1_200_000],
+    maxLevel: 5,
+    accentHex: '#06b6d4',
+  },
+  {
+    id: 'catalytic_pyrolysis',
+    clusterId: 'green_tech_lab',
+    tier: 2.5,
+    nameId: 'Reaktor Pirolisis Katalitik',
+    nameEn: 'Catalytic Pyrolysis Reactor',
+    descId: 'Mengolah sachet/residu plastik menjadi BBM Syncrude. Wajib mode scrubber agar bebas emisi sulfur!',
+    descEn: 'Converts residual plastics into syncrude fuel. Enable scrubber mode to prevent sulfur penalty!',
+    x: -396,
+    z: 336,
+    facingYaw: Math.PI / 2,
+    inboundAnchor: DEFAULT_IN_OFFSET,
+    outboundAnchor: DEFAULT_OUT_OFFSET,
+    modes: ['pyrolysis_scrubbed', 'pyrolysis_raw'],
+    inMaxKgLv1: 90,
+    outMaxKgLv1: 90,
+    inMaxKgPerLevel: 30,
+    outMaxKgPerLevel: 30,
+    upgradeCostsRp: [240_000, 360_000, 520_000, 740_000, 1_050_000],
+    maxLevel: 5,
+    accentHex: '#f59e0b',
+  },
+  {
+    id: 'htc_biochar_reactor',
+    clusterId: 'green_tech_lab',
+    tier: 2.5,
+    nameId: 'Reaktor HTC Biochar',
+    nameEn: 'HTC Biochar Reactor',
+    descId: 'Karbonisasi hidrotermal biomassa basah menjadi biochar permanen + Kredit Karbon tCO₂e.',
+    descEn: 'Hydrothermal carbonization turns wet biomass into permanent biochar + tCO₂e carbon credits.',
+    x: -380,
+    z: 320,
+    facingYaw: -Math.PI / 2,
+    inboundAnchor: DEFAULT_IN_OFFSET,
+    outboundAnchor: DEFAULT_OUT_OFFSET,
+    inMaxKgLv1: 100,
+    outMaxKgLv1: 100,
+    inMaxKgPerLevel: 35,
+    outMaxKgPerLevel: 35,
+    upgradeCostsRp: [220_000, 330_000, 480_000, 680_000, 950_000],
+    maxLevel: 5,
+    accentHex: '#84cc16',
+  },
+  {
+    id: 'bioleaching_lab',
+    clusterId: 'green_tech_lab',
+    tier: 2.5,
+    nameId: 'Lab Bioleaching Urban Mining',
+    nameEn: 'Bioleaching Urban Mining Lab',
+    descId: 'Ekstraksi logam kritis (emas/tembaga/kobalt) dari e-waste & baterai dengan bakteri Acidithiobacillus.',
+    descEn: 'Eco-friendly extraction of critical metals from e-waste/batteries via Acidithiobacillus bacteria.',
+    x: -380,
+    z: 332,
+    facingYaw: -Math.PI / 2,
+    inboundAnchor: DEFAULT_IN_OFFSET,
+    outboundAnchor: DEFAULT_OUT_OFFSET,
+    inMaxKgLv1: 60,
+    outMaxKgLv1: 60,
+    inMaxKgPerLevel: 20,
+    outMaxKgPerLevel: 20,
+    upgradeCostsRp: [320_000, 480_000, 700_000, 980_000, 1_350_000],
+    maxLevel: 5,
+    accentHex: '#a855f7',
   },
 ];
 

@@ -33,7 +33,7 @@ export const OFFTAKER_CONTRACT_TEMPLATES: readonly ContractTemplate[] = [
     id: 'cikarang_textile_pet',
     buyerNameId: 'Pabrik Tekstil Cikarang',
     buyerNameEn: 'Cikarang Textile Mill',
-    materialId: 'mat_pet_flakes_clean',
+    materialId: 'mat_pet_flakes',
     materialLabelId: 'Flakes PET Bersih',
     materialLabelEn: 'Clean PET Flakes',
     targetKg: 80,

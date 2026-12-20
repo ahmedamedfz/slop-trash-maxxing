@@ -117,6 +117,7 @@ export function buildStaticNavGraph(): StaticRoadNavGraph {
     'paper_textile',
     'metal_glass',
     'hazmat_ewaste',
+    'green_tech_lab',
   ];
   for (let i = 0; i < clusterIds.length; i++) {
     const cid = clusterIds[i];

@@ -46,6 +46,7 @@ const TELEPORTS: ReadonlyArray<{ label: string; x: number; z: number }> = [
   { label: 'C3 Kertas', x: STATION_CLUSTERS.paper_textile.centerX + 6, z: STATION_CLUSTERS.paper_textile.centerZ },
   { label: 'C4 Logam', x: STATION_CLUSTERS.metal_glass.centerX + 6, z: STATION_CLUSTERS.metal_glass.centerZ },
   { label: 'C5 B3', x: STATION_CLUSTERS.hazmat_ewaste.centerX + 6, z: STATION_CLUSTERS.hazmat_ewaste.centerZ },
+  { label: 'C6 Lab Hijau', x: STATION_CLUSTERS.green_tech_lab.centerX + 6, z: STATION_CLUSTERS.green_tech_lab.centerZ },
   { label: 'Staging', x: -414, z: 314 },
 ];
 
@@ -76,7 +77,7 @@ export function DebugOverlay({
       <button
         type="button"
         onClick={() => setMinimized(false)}
-        className="pointer-events-auto fixed top-24 left-3 z-50 inline-flex items-center gap-1.5 rounded-full border border-fuchsia-400/60 bg-slate-950/90 px-3 py-1 text-[11px] font-black text-fuchsia-200 shadow-lg backdrop-blur-md"
+        className="pointer-events-auto fixed top-28 left-3 z-50 inline-flex items-center gap-1.5 rounded-full border border-fuchsia-400/60 bg-slate-950/90 px-3 py-1 text-[11px] font-black text-fuchsia-200 shadow-lg backdrop-blur-md"
       >
         <Bug className="h-3.5 w-3.5 text-fuchsia-400" />
         <span>DEBUG</span>
@@ -86,7 +87,7 @@ export function DebugOverlay({
 
   return (
     <aside
-      className={`pointer-events-auto fixed top-24 left-3 z-50 w-72 max-h-[75vh] overflow-y-auto rounded-2xl border border-fuchsia-400/50 p-3 shadow-2xl ${UI_THEME.cardSurface}`}
+      className={`pointer-events-auto fixed top-28 left-3 z-50 w-72 max-h-[72vh] overflow-y-auto rounded-2xl border border-fuchsia-400/50 p-3 shadow-2xl ${UI_THEME.cardSurface}`}
     >
       <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-2">
         <div className="flex items-center gap-1.5 text-xs font-black text-fuchsia-300">
@@ -211,7 +212,7 @@ export function DebugOverlay({
             className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-500/25 py-1.5 font-bold text-emerald-200 hover:bg-emerald-500/35"
           >
             <Unlock className="h-3 w-3" />
-            22 Stations
+            27 Stations
           </button>
           <button
             type="button"

@@ -143,7 +143,7 @@ describe('Phase A: Value-Chain Catalogs (A1-A4)', () => {
   });
 
   it('maps all 5 legacy MachineIds validly and keeps all stations & ports inside world bounds', () => {
-    expect(STATION_CATALOG.length).toBe(22);
+    expect(STATION_CATALOG.length).toBe(27);
 
     for (const legacyId of MACHINE_IDS) {
       const stationId = LEGACY_MACHINE_TO_STATION[legacyId];
