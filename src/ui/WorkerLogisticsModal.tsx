@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { STATION_CATALOG, type StationId } from '../sim/config/stationCatalog';
 import { CENTRAL_STAGING_PILE_ID } from '../sim/ecs/facilityWorld';
+import { LANDFILL_ZONE_EXCAVATION_SPECS } from '../sim/ecs/logisticsSystem';
 import {
   WORKER_VEHICLE_SPECS,
   WorkerStateCode,
@@ -87,7 +88,7 @@ export interface WorkerLogisticsModalProps {
 type ModalTab = 'routes' | 'fleet';
 
 function encodePortRef(ref: PortRef): string {
-  if (ref.kind === 'landfill_zone') return 'landfill:0';
+  if (ref.kind === 'landfill_zone') return `landfill:${ref.zoneIdx}`;
   if (ref.kind === 'staging_pile') return `staging:${ref.pileId}`;
   if (ref.kind === 'offtaker') return `offtaker:${ref.buyerId}`;
   return `${ref.kind}:${ref.stationId}`;
@@ -96,10 +97,12 @@ function encodePortRef(ref: PortRef): string {
 function decodePortRef(encoded: string, isSource: boolean): PortRef {
   const [kind, id] = encoded.split(':');
   if (kind === 'landfill') {
+    const zIdx = Number(id) || 0;
+    const spec = LANDFILL_ZONE_EXCAVATION_SPECS[zIdx] ?? LANDFILL_ZONE_EXCAVATION_SPECS[0];
     return {
       kind: 'landfill_zone',
-      zoneIdx: 0,
-      targetItemIds: ['plastic_pet_dirty', 'plastic_pet_clear', 'organic_veg'],
+      zoneIdx: spec.zoneIdx,
+      targetItemIds: spec.targetItemIds,
     };
   }
   if (kind === 'staging') {
@@ -118,7 +121,10 @@ function decodePortRef(encoded: string, isSource: boolean): PortRef {
 }
 
 function describePortRef(ref: PortRef, lang: Language): string {
-  if (ref.kind === 'landfill_zone') return lang === 'id' ? 'Gunung ZONA 1' : 'Zone 1 Landfill';
+  if (ref.kind === 'landfill_zone') {
+    const z = LANDFILL_ZONE_EXCAVATION_SPECS[ref.zoneIdx] ?? LANDFILL_ZONE_EXCAVATION_SPECS[0];
+    return lang === 'id' ? z.labelId : z.labelEn;
+  }
   if (ref.kind === 'staging_pile') return lang === 'id' ? 'Gudang Antara Pusat' : 'Central Staging Yard';
   if (ref.kind === 'offtaker') return lang === 'id' ? 'Pengepul / Offtaker' : 'Collector / Offtaker';
   const def = STATION_CATALOG.find((s) => s.id === ref.stationId);
@@ -294,9 +300,13 @@ export function WorkerLogisticsModal({
                     onChange={(e) => setNewSource(e.target.value)}
                     className="min-w-0 w-full rounded-lg border border-white/20 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
                   >
-                    <option value="landfill:0">
-                      {lang === 'id' ? 'Ambil: Gunung ZONA 1' : 'From: Zone 1 Landfill'}
-                    </option>
+                    {LANDFILL_ZONE_EXCAVATION_SPECS.map((z) => (
+                      <option key={`src_z${z.zoneIdx}`} value={`landfill:${z.zoneIdx}`}>
+                        {lang === 'id'
+                          ? `Ambil: ${z.labelId} (${z.strataLabelId})`
+                          : `From: ${z.labelEn} (${z.strataLabelEn})`}
+                      </option>
+                    ))}
                     <option value={`staging:${CENTRAL_STAGING_PILE_ID}`}>
                       {lang === 'id' ? 'Ambil: Gudang Antara Pusat' : 'From: Central Staging Yard'}
                     </option>

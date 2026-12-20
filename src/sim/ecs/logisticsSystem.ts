@@ -26,6 +26,81 @@ export const LANDFILL_ZONA1_POS_X = -446;
 export const LANDFILL_ZONA1_POS_Z = -44;
 export const WORKER_REST_STAMINA_THRESHOLD = 15;
 
+export interface LandfillZoneExcavationSpec {
+  zoneIdx: number;
+  labelId: string;
+  labelEn: string;
+  strataLabelId: string;
+  strataLabelEn: string;
+  anchorX: number;
+  anchorZ: number;
+  navNodeId: string;
+  targetItemIds: readonly string[];
+}
+
+export const LANDFILL_ZONE_EXCAVATION_SPECS: readonly LandfillZoneExcavationSpec[] = [
+  {
+    zoneIdx: 0,
+    labelId: 'Gunung ZONA 1',
+    labelEn: 'Zone 1 Landfill',
+    strataLabelId: 'Campuran Umum',
+    strataLabelEn: 'Mixed General',
+    anchorX: -446,
+    anchorZ: -44,
+    navNodeId: LANDMARK_NODE_IDS.landfillZona1,
+    targetItemIds: ['plastic_pet_dirty', 'organic_veg', 'paper_cardboard'],
+  },
+  {
+    zoneIdx: 1,
+    labelId: 'Gunung ZONA 2',
+    labelEn: 'Zone 2 Landfill',
+    strataLabelId: 'Kaya Plastik',
+    strataLabelEn: 'Plastic-Rich',
+    anchorX: -230,
+    anchorZ: 128,
+    navNodeId: 'landmark:landfill_zona_2',
+    targetItemIds: ['plastic_pet_dirty', 'plastic_hdpe', 'plastic_sachet', 'plastic_styrofoam'],
+  },
+  {
+    zoneIdx: 2,
+    labelId: 'Gunung ZONA 3',
+    labelEn: 'Zone 3 Landfill',
+    strataLabelId: 'Kaya Organik',
+    strataLabelEn: 'Organic-Rich',
+    anchorX: 52,
+    anchorZ: -110,
+    navNodeId: 'landmark:landfill_zona_3',
+    targetItemIds: ['organic_veg', 'organic_leaves', 'paper_cardboard'],
+  },
+  {
+    zoneIdx: 3,
+    labelId: 'Gunung ZONA 4',
+    labelEn: 'Zone 4 Landfill',
+    strataLabelId: 'Logam & Kaca',
+    strataLabelEn: 'Metal & Glass',
+    anchorX: 135,
+    anchorZ: 195,
+    navNodeId: 'landmark:landfill_zona_4',
+    targetItemIds: ['metal_aluminum', 'metal_iron', 'glass_bottle'],
+  },
+  {
+    zoneIdx: 4,
+    labelId: 'Gunung ZONA 5',
+    labelEn: 'Zone 5 Landfill',
+    strataLabelId: 'Deep E-Waste & B3',
+    strataLabelEn: 'Deep E-Waste & Hazmat',
+    anchorX: 435,
+    anchorZ: -75,
+    navNodeId: 'landmark:landfill_zona_5',
+    targetItemIds: ['hazmat_ewaste', 'hazmat_battery', 'hazmat_medical', 'hazmat_neon'],
+  },
+];
+
+export function getLandfillZoneSpec(zoneIdx: number): LandfillZoneExcavationSpec {
+  const safeIdx = Math.max(0, Math.min(LANDFILL_ZONE_EXCAVATION_SPECS.length - 1, Math.floor(zoneIdx)));
+  return LANDFILL_ZONE_EXCAVATION_SPECS[safeIdx];
+}
+
 /** Minimal interface so logisticsSystem stays decoupled from PhysicalPileStore internals. */
 export interface LandfillPileAdapter {
   queryNearbyIndices(x: number, z: number, radius: number, outIndices: number[]): number;
@@ -88,8 +163,10 @@ export function resolvePortAnchor(
     }
     case 'offtaker':
       return { x: OFFTAKER_POS_X, z: OFFTAKER_POS_Z };
-    case 'landfill_zone':
-      return { x: LANDFILL_ZONA1_POS_X, z: LANDFILL_ZONA1_POS_Z };
+    case 'landfill_zone': {
+      const zSpec = getLandfillZoneSpec(ref.zoneIdx);
+      return { x: zSpec.anchorX, z: zSpec.anchorZ };
+    }
   }
 }
 
@@ -102,8 +179,10 @@ export function resolvePortNavNode(navGraph: StaticRoadNavGraph, ref: PortRef): 
       return navGraph.nodeIndexById[LANDMARK_NODE_IDS.staging] ?? 0;
     case 'offtaker':
       return navGraph.nodeIndexById[LANDMARK_NODE_IDS.offtaker] ?? 0;
-    case 'landfill_zone':
-      return navGraph.nodeIndexById[LANDMARK_NODE_IDS.landfillZona1] ?? 0;
+    case 'landfill_zone': {
+      const zSpec = getLandfillZoneSpec(ref.zoneIdx);
+      return navGraph.nodeIndexById[zSpec.navNodeId] ?? navGraph.nodeIndexById[LANDMARK_NODE_IDS.landfillZona1] ?? 0;
+    }
   }
 }
 

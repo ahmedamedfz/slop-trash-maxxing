@@ -100,9 +100,9 @@ export function SpatialHud({
   const arcLeft = clamp(anchor.x - 86, 8, viewport.w - 56);
   const arcTop = clamp(anchor.y - 64, 52, viewport.h - 84);
 
-  // 2. Diegetic Near-Full Floating Pill (above character head)
+  // 2. Diegetic Near-Full Floating Pill (above character head, strictly above [F] list)
   const badgeLeft = clamp(anchor.x, 84, viewport.w - 84);
-  const badgeTop = clamp(anchor.y - 84, 54, viewport.h - 48);
+  const badgeTop = clamp(anchor.y - 108, 54, viewport.h - 48);
 
   // 3. Terjeblos Struggle QTE Spatial Prompt (right beside character)
   const sinkTrap = state.player.sinkTrap?.active ? state.player.sinkTrap : null;
@@ -246,7 +246,7 @@ export function SpatialHud({
       {/* Diegetic Near-Full Floating Pill above character head */}
       {nearFullBagLabel && !sinkTrap && (
         <div
-          className="pointer-events-none absolute -translate-x-1/2"
+          className="pointer-events-none absolute z-40 -translate-x-1/2"
           style={{ left: badgeLeft, top: badgeTop }}
         >
           <div className="flex animate-pulse items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-300/60 bg-slate-950/85 px-2.5 py-1 text-[11px] font-extrabold text-amber-200 shadow-lg backdrop-blur-md">

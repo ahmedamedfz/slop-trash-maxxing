@@ -182,7 +182,7 @@ export const ROAD_POLYLINES: readonly RoadPolylineDef[] = [
     pts: [
       [286, 26],
       [403, -104],
-      [429, -234],
+      [396, -216], // J2: Clean setback clear of North-East perimeter canal corner [416, -240.5]
     ],
     halfWidth: 5.0,
   },
@@ -196,7 +196,7 @@ export const ROAD_POLYLINES: readonly RoadPolylineDef[] = [
       [-438, 228],
       [-418, 270],
       [-386, 304],
-      [-170, 338],
+      [-192, 334], // J2: Clean setback clear of South-West canal end [-162.5, 338]
     ],
     halfWidth: 5.0,
   },

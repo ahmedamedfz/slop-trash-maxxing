@@ -105,11 +105,16 @@ export function buildStaticNavGraph(): StaticRoadNavGraph {
     return idx;
   };
 
-  // 2. Attach key landmarks & all 5 compound clusters
+  // 2. Attach key landmarks & all 6 compound clusters
   addLandmark(LANDMARK_NODE_IDS.offtaker, -502, 54, 'offtaker');
   addLandmark(LANDMARK_NODE_IDS.warung, -514, 22, 'warung');
   addLandmark(LANDMARK_NODE_IDS.staging, -414, 314, 'staging');
   addLandmark(LANDMARK_NODE_IDS.landfillZona1, -446, -44, 'landfill');
+  // J1: Attach ZONA 2-5 excavation front-toe nodes
+  addLandmark('landmark:landfill_zona_2', -230, 128, 'landfill');
+  addLandmark('landmark:landfill_zona_3', 52, -110, 'landfill');
+  addLandmark('landmark:landfill_zona_4', 135, 195, 'landfill');
+  addLandmark('landmark:landfill_zona_5', 435, -75, 'landfill');
 
   const clusterIds: readonly StationClusterId[] = [
     'organic_biofuel',

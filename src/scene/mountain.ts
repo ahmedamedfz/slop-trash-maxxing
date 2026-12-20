@@ -644,8 +644,8 @@ export class LandfillZoneBackdrop {
     placeGateBox(2.0, 3.8, 5.8, 0.65, 7.6, 0.65, '#0284c7'); // South gantry leg
     placeGateBox(2.0, 0.4, -5.8, 1.25, 0.8, 1.25, '#cbd5e1');
     placeGateBox(2.0, 0.4, 5.8, 1.25, 0.8, 1.25, '#cbd5e1');
-    placeGateBox(2.0, 7.5, 0, 0.65, 0.58, 12.6, '#f97316'); // Top orange truss beam
-    placeGateBox(2.0, 6.4, 0, 0.4, 0.28, 11.8, '#facc15'); // Lower cross brace
+    placeGateBox(2.0, 8.25, 0, 0.65, 0.52, 12.6, '#f97316'); // Top orange truss beam (above signboard)
+    placeGateBox(2.0, 5.65, 0, 0.4, 0.28, 11.8, '#facc15'); // Lower cross brace (below signboard)
 
     // --- BOTH IPL Leachate Pond Complexes (South IPL & East IPL concrete aprons + raised rims) ---
     for (let c = 0; c < IPL_COMPLEXES.length; c++) {
@@ -737,7 +737,7 @@ export class LandfillZoneBackdrop {
     tex.colorSpace = THREE.SRGBColorSpace;
     this.texturesToDispose.push(tex);
 
-    const signGeo = this.trackGeo(new THREE.PlaneGeometry(10.8, 2.3));
+    const signGeo = this.trackGeo(new THREE.PlaneGeometry(10.8, 2.1));
     const signMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         map: tex,
@@ -749,8 +749,8 @@ export class LandfillZoneBackdrop {
       }),
     );
     const signMesh = new THREE.Mesh(signGeo, signMat);
-    const [sx, sz] = localToWorld(-520.0, 45.5, 0.4636, 2.0, 0);
-    signMesh.position.set(sx, 7.0, sz);
+    const [sx, sz] = localToWorld(-520.0, 45.5, 0.4636, 2.4, 0);
+    signMesh.position.set(sx, 6.95, sz);
     // Face West/East along the entrance road
     signMesh.rotation.y = Math.PI / 2 + 0.4636;
     signMesh.name = 'GantrySignboard';
