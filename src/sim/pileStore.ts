@@ -185,7 +185,7 @@ const FRONT_TOE_INV_RX = 1 / ZONA1_FRONT_TOE.rx;
 const FRONT_TOE_INV_RZ = 1 / ZONA1_FRONT_TOE.rz;
 
 const DEFAULT_INITIAL_CAPACITY = 16384;
-const DEFAULT_POPULATE_COUNT = 550_000;
+const DEFAULT_POPULATE_COUNT = 12_000;
 const DEFAULT_DUMP_RATE_KG_PER_SEC = 2100;
 const DEFAULT_CELL_SIZE = 1.6; // Fine collision/pickup spatial grid cell size
 const DEFAULT_VERLET_SUBSTEPS = 4;
@@ -209,10 +209,8 @@ const MAX_SUBSTEP_DT = 0.05;
 const MAX_STEP_DISPLACEMENT = 0.45;
 const MAX_PUSH_PER_SUBSTEP = 0.06;
 const SEPARATION_RELAX = 0.35;
-const MAX_WALKABLE_PILE_OFFSET = 2.4;
+const MAX_WALKABLE_PILE_OFFSET = 8.5;
 const MAX_NEIGHBOR_CHECKS = 256;
-const OCCLUSION_SHELL_DEPTH = 1.0;
-const MAX_LOCAL_STACK_H = 0.75;
 const UNOCCLUDE_HORIZ_MARGIN = 1.8;
 
 // True 1:1 scale 1.6 km × 1.1 km playable landfill bounds
@@ -1190,30 +1188,20 @@ export class PhysicalPileStore {
 
     this.resetForBulkPopulate(targetCount);
 
-    const localStackH = new Float32Array(HF_NX * HF_NZ);
-    const maxCellY = new Float32Array(HF_NX * HF_NZ);
+    // ZONA 1 active real Verlet pile centered right in front of player spawn (-460, -20)
+    // Pure flat-ground (y = 0) stacking — 0 fake hill, 0 occluded, 100% drawn 1:1!
+    const pileCenterX = -444;
+    const pileCenterZ = -48;
+    const pileRx = 26;
+    const pileRz = 22;
 
-    // 45% on ZONA 1 (+ front active spill toe), 55% across ZONA 2..5 proportional to areaHa
-    const zona1Target = Math.round(targetCount * 0.45);
-    const remTarget = targetCount - zona1Target;
-    const outerHaSum =
-      FIVE_ZONES_1600M[1].areaHa +
-      FIVE_ZONES_1600M[2].areaHa +
-      FIVE_ZONES_1600M[3].areaHa +
-      FIVE_ZONES_1600M[4].areaHa;
-
-    const zoneTargets = [
-      zona1Target,
-      Math.floor(remTarget * (FIVE_ZONES_1600M[1].areaHa / outerHaSum)),
-      Math.floor(remTarget * (FIVE_ZONES_1600M[2].areaHa / outerHaSum)),
-      Math.floor(remTarget * (FIVE_ZONES_1600M[3].areaHa / outerHaSum)),
-      Math.floor(remTarget * (FIVE_ZONES_1600M[4].areaHa / outerHaSum)),
-    ];
-    let assigned = 0;
-    for (let z = 0; z < zoneTargets.length; z++) assigned += zoneTargets[z];
-    zoneTargets[0] += targetCount - assigned;
-
-    const stackDh = 0.28;
+    const stackCellSize = 1.0;
+    const stackInv = 1 / stackCellSize;
+    const stackNx = 64;
+    const stackNz = 64;
+    const stackMinX = pileCenterX - 32;
+    const stackMinZ = pileCenterZ - 32;
+    const stackH = new Float32Array(stackNx * stackNz);
 
     const xArr = this.x;
     const yArr = this.y;
@@ -1231,171 +1219,97 @@ export class PhysicalPileStore {
     const pCellArr = this.particleCell;
     const cPrevArr = this.cellPrev;
     const cNextArr = this.cellNext;
+    const uidListArr = this.uidList;
+    const uidMap = this.uidToIndex;
+    const chunkHeadArr = this.chunkHead;
+    const chunkNextArr = this.chunkNext;
+    const chunkDirtyArr = this.chunkDirty;
 
     const sizeMin = this.sizeScaleMin;
     const sizeSpan = this.sizeScaleMax - sizeMin;
     const varCount = this.variantCount;
     const twoPi = Math.PI * 2;
-    const tiltSpan = Math.PI * 1.25;
+    const tiltSpan = Math.PI * 1.1;
 
     let idx = 0;
     let totalWeight = 0;
 
-    // Pass 1: Place all targetCount objects strictly ON TOP of sampleZoneElevation(px, pz)
-    for (let zIdx = 0; zIdx < FIVE_ZONES_1600M.length; zIdx++) {
-      const zone = FIVE_ZONES_1600M[zIdx];
-      const zCount = zoneTargets[zIdx];
-      if (zCount <= 0) continue;
+    for (let n = 0; n < targetCount; n++) {
+      // Bottom-up cone distribution: inner core piles higher (~6-7m), outer toe tapers cleanly to y = 0
+      const angle = rng() * twoPi;
+      const radial = Math.pow(rng(), 0.72); // denser toward center for a steep realistic garbage mountain
+      const px = pileCenterX + Math.cos(angle) * pileRx * radial;
+      const pz = pileCenterZ + Math.sin(angle) * pileRz * radial;
 
-      const isZona1 = zIdx === 0;
-      const frontToeCount = isZona1 ? Math.floor(zCount * 0.3) : 0;
-      const cosR = ZONE_COS_ROT[zIdx];
-      const sinR = ZONE_SIN_ROT[zIdx];
+      const scx = clamp(((px - stackMinX) * stackInv) | 0, 1, stackNx - 2);
+      const scz = clamp(((pz - stackMinZ) * stackInv) | 0, 1, stackNz - 2);
+      const sIdx = scz * stackNx + scx;
 
-      for (let n = 0; n < zCount; n++) {
-        const useFrontToe = isZona1 && n < frontToeCount;
-        let px = useFrontToe ? ZONA1_FRONT_TOE.cx : zone.cx;
-        let pz = useFrontToe ? ZONA1_FRONT_TOE.cz : zone.cz;
-        let baseH = 0;
+      // Extra clear PET bottles near front toe facing player spawn so starter gameplay is immediately playable
+      const isFrontToe = pz > -36 && px < -440;
+      const tIdx =
+        isFrontToe && rng() < 0.34
+          ? PET_CLEAR_TYPE_IDX
+          : TYPE_LUT[(rng() * 256) | 0];
 
-        for (let attempt = 0; attempt < 6; attempt++) {
-          const angle = rng() * twoPi;
-          const u = rng();
-          const radFrac = Math.sqrt(u) * (0.35 + 0.65 * Math.sqrt(rng()));
+      const uSize = rng();
+      const sizeMultVal = sizeMin + uSize * uSize * Math.sqrt(uSize) * sizeSpan;
+      const typeBaseR = TYPE_RADIUS[tIdx];
+      const radiusVal = clamp(typeBaseR * Math.sqrt(sizeMultVal), 0.22, MAX_PARTICLE_RADIUS);
 
-          let candX: number;
-          let candZ: number;
-          if (useFrontToe) {
-            if (rng() < 0.2) {
-              // Extra dense starter spill right at (-452, -32) facing player spawn (-460, -20)
-              const leadR = Math.sqrt(rng()) * 14.0;
-              candX = -450 + Math.cos(angle) * leadR;
-              candZ = -34 + Math.sin(angle) * (leadR * 0.85);
-            } else {
-              candX = ZONA1_FRONT_TOE.cx + Math.cos(angle) * ZONA1_FRONT_TOE.rx * 0.96 * radFrac;
-              candZ = ZONA1_FRONT_TOE.cz + Math.sin(angle) * ZONA1_FRONT_TOE.rz * 0.96 * radFrac;
-            }
-          } else {
-            const lx = Math.cos(angle) * zone.rx * 0.96 * radFrac;
-            const lz = Math.sin(angle) * zone.rz * 0.96 * radFrac;
-            // Rotate from local ellipse coords to world coords by +rotY
-            candX = zone.cx + lx * cosR - lz * sinR;
-            candZ = zone.cz + lx * sinR + lz * cosR;
-          }
+      // Gentle neighbor relaxation (angle of repose) so no single needle spike forms
+      const nAvg =
+        (stackH[sIdx - 1] +
+          stackH[sIdx + 1] +
+          stackH[sIdx - stackNx] +
+          stackH[sIdx + stackNx]) *
+        0.25;
+      const curBase = stackH[sIdx] > nAvg + 0.65 ? nAvg + 0.65 : stackH[sIdx];
+      const py = curBase + radiusVal * VERTICAL_SQUASH;
+      const nextH = curBase + radiusVal * 0.56;
+      stackH[sIdx] = nextH;
 
-          candX = clamp(candX, LANDFILL_MIN_X + 0.5, LANDFILL_MAX_X - 0.5);
-          candZ = clamp(candZ, LANDFILL_MIN_Z + 0.5, LANDFILL_MAX_Z - 0.5);
+      xArr[idx] = px;
+      yArr[idx] = py;
+      zArr[idx] = pz;
+      rotXArr[idx] = (rng() - 0.5) * tiltSpan;
+      rotYArr[idx] = rng() * twoPi;
+      rotZArr[idx] = (rng() - 0.5) * tiltSpan;
+      sizeMultArr[idx] = sizeMultVal;
+      radArr[idx] = radiusVal;
+      typeArr[idx] = tIdx;
+      varArr[idx] = ((rng() * varCount) | 0) % varCount;
+      aliveArr[idx] = 1;
+      asleepArr[idx] = 1;
+      occArr[idx] = 0; // ZERO occlusion — every single object is 100% visible & pickable!
+      pCellArr[idx] = -1;
+      cPrevArr[idx] = -1;
+      cNextArr[idx] = -1;
 
-          const elev = sampleZoneElevation(candX, candZ);
-          if (elev.height > 0.05) {
-            px = candX;
-            pz = candZ;
-            baseH = elev.height;
-            break;
-          }
+      const uid = `pile_${this.uidCounter++}`;
+      uidListArr[idx] = uid;
+      uidMap.set(uid, idx);
+      this.gridInsert(idx);
 
-          if (attempt === 5) {
-            px = (useFrontToe ? ZONA1_FRONT_TOE.cx : zone.cx) + (rng() - 0.5) * 4.0;
-            pz = (useFrontToe ? ZONA1_FRONT_TOE.cz : zone.cz) + (rng() - 0.5) * 4.0;
-            baseH = sampleZoneElevation(px, pz).height;
-          }
-        }
-
-        const hcx = clamp(((px - GRID_MIN_X) * HF_INV_CELL_SIZE) | 0, 0, HF_NX - 1);
-        const hcz = clamp(((pz - GRID_MIN_Z) * HF_INV_CELL_SIZE) | 0, 0, HF_NZ - 1);
-        const hfIdx = hcz * HF_NX + hcx;
-
-        // Front-edge clear PET bias on ZONA 1 front toe so bare-hands starter gameplay always has PET within reach
-        const tIdx =
-          isZona1 && pz >= -55 && rng() < 0.32
-            ? PET_CLEAR_TYPE_IDX
-            : TYPE_LUT[(rng() * 256) | 0];
-
-        const uSize = rng();
-        const sizeMultVal = sizeMin + uSize * uSize * Math.sqrt(uSize) * sizeSpan;
-        const typeBaseR = TYPE_RADIUS[tIdx];
-        const radiusVal = clamp(typeBaseR * Math.sqrt(sizeMultVal), 0.22, MAX_PARTICLE_RADIUS);
-
-        const curStack = localStackH[hfIdx];
-        // Strictly ON TOP of topographic elevation + local stack -> 0 floating objects!
-        const py = baseH + curStack + radiusVal * VERTICAL_SQUASH;
-
-        const nextStack = curStack + stackDh * (radiusVal * 3.125);
-        localStackH[hfIdx] = nextStack > MAX_LOCAL_STACK_H ? MAX_LOCAL_STACK_H : nextStack;
-
-        if (py > maxCellY[hfIdx]) {
-          maxCellY[hfIdx] = py;
-        }
-
-        xArr[idx] = px;
-        yArr[idx] = py;
-        zArr[idx] = pz;
-        rotXArr[idx] = (rng() - 0.5) * tiltSpan;
-        rotYArr[idx] = rng() * twoPi;
-        rotZArr[idx] = (rng() - 0.5) * tiltSpan;
-        sizeMultArr[idx] = sizeMultVal;
-        radArr[idx] = radiusVal;
-        typeArr[idx] = tIdx;
-        varArr[idx] = ((rng() * varCount) | 0) % varCount;
-        aliveArr[idx] = 1;
-        asleepArr[idx] = 1;
-        occArr[idx] = 0;
-        pCellArr[idx] = -1;
-        cPrevArr[idx] = -1;
-        cNextArr[idx] = -1;
-
-        totalWeight += TYPE_WEIGHT_KG[tIdx] * sizeMultVal;
-        idx++;
+      const ccx = clamp(((px - GRID_MIN_X) * INV_CHUNK_SIZE) | 0, 0, CHUNK_NX - 1);
+      const ccz = clamp(((pz - GRID_MIN_Z) * INV_CHUNK_SIZE) | 0, 0, CHUNK_NZ - 1);
+      const cid = ccz * CHUNK_NX + ccx;
+      chunkNextArr[idx] = chunkHeadArr[cid];
+      chunkHeadArr[cid] = idx;
+      if (chunkDirtyArr[cid] === 0) {
+        chunkDirtyArr[cid] = 1;
+        this.dirtyChunkCount++;
       }
+
+      totalWeight += TYPE_WEIGHT_KG[tIdx] * sizeMultVal;
+      idx++;
     }
 
     this.count = idx;
     this.aliveCount = idx;
+    this.surfaceCount = idx;
     this.totalWeightKg = totalWeight;
 
-    // Pass 2: Occlusion culling (y < maxCellY - OCCLUSION_SHELL_DEPTH -> occluded = 1),
-    // 28m × 28m chunk assignment (all alive), and fine 1.6m spatial hash insertion (surface only!)
-    const chunkHeadArr = this.chunkHead;
-    const chunkNextArr = this.chunkNext;
-    const chunkDirtyArr = this.chunkDirty;
-    const uidListArr = this.uidList;
-    const uidMap = this.uidToIndex;
-    let surfaceCount = 0;
-
-    for (let i = 0; i < idx; i++) {
-      const px = xArr[i];
-      const py = yArr[i];
-      const pz = zArr[i];
-
-      const hcx = clamp(((px - GRID_MIN_X) * HF_INV_CELL_SIZE) | 0, 0, HF_NX - 1);
-      const hcz = clamp(((pz - GRID_MIN_Z) * HF_INV_CELL_SIZE) | 0, 0, HF_NZ - 1);
-      const cellTop = maxCellY[hcz * HF_NX + hcx];
-
-      // Link into 28m × 28m chunk list
-      const ccx = clamp(((px - GRID_MIN_X) * INV_CHUNK_SIZE) | 0, 0, CHUNK_NX - 1);
-      const ccz = clamp(((pz - GRID_MIN_Z) * INV_CHUNK_SIZE) | 0, 0, CHUNK_NZ - 1);
-      const cid = ccz * CHUNK_NX + ccx;
-      chunkNextArr[i] = chunkHeadArr[cid];
-      chunkHeadArr[cid] = i;
-
-      if (py < cellTop - OCCLUSION_SHELL_DEPTH) {
-        occArr[i] = 1;
-        uidListArr[i] = '';
-      } else {
-        occArr[i] = 0;
-        surfaceCount++;
-        const uid = `pile_${this.uidCounter++}`;
-        uidListArr[i] = uid;
-        uidMap.set(uid, i);
-        this.gridInsert(i);
-        if (chunkDirtyArr[cid] === 0) {
-          chunkDirtyArr[cid] = 1;
-          this.dirtyChunkCount++;
-        }
-      }
-    }
-
-    this.surfaceCount = surfaceCount;
     this.rebuildDirtyChunks();
     this.markAllDirty();
   }
@@ -1549,7 +1463,9 @@ export class PhysicalPileStore {
       }
     }
 
-    this.wakeRadius(rx, rz, 1.35, Math.max(0, ry - 0.25));
+    // True vertical-cone Verlet avalanche: picking an object wakes everything above it in a widening cone!
+    this.wakeRadius(rx, rz, 1.85, Math.max(0, ry - 0.15));
+    this.wakeRadius(rx, rz, 2.8, Math.max(0, ry + 1.2));
     this.version++;
 
     return {
@@ -1630,7 +1546,8 @@ export class PhysicalPileStore {
     const minCz = this.worldToCellZ(wz - 1.1);
     const maxCz = this.worldToCellZ(wz + 1.1);
 
-    const terrainY = sampleZoneElevation(wx, wz).height;
+    const elev = sampleZoneElevation(wx, wz);
+    const terrainY = elev.zoneIdx === 0 ? 0 : elev.height;
     let maxSurfaceY = terrainY;
     const maxWalkableY = terrainY + MAX_WALKABLE_PILE_OFFSET;
     let hasSharp = false;
@@ -1719,7 +1636,8 @@ export class PhysicalPileStore {
           LANDFILL_MIN_Z + 0.5,
           LANDFILL_MAX_Z - 0.5,
         );
-        const terrainY = sampleZoneElevation(sx, sz).height;
+        const dElev = sampleZoneElevation(sx, sz);
+        const terrainY = dElev.zoneIdx === 0 ? 0 : dElev.height;
         const sy = terrainY + 4.4 + this.rng() * 0.9;
 
         const speed = 0.22 + this.rng() * 0.55;
@@ -1746,7 +1664,8 @@ export class PhysicalPileStore {
       }
 
       if (spawnedThisStep > 0) {
-        const dumpTerrainY = sampleZoneElevation(this.dumpX, this.dumpZ).height;
+        const dwElev = sampleZoneElevation(this.dumpX, this.dumpZ);
+        const dumpTerrainY = dwElev.zoneIdx === 0 ? 0 : dwElev.height;
         this.wakeRadius(this.dumpX, this.dumpZ, 1.8, Math.max(0, dumpTerrainY + 0.5));
       }
     }
@@ -1963,7 +1882,8 @@ export class PhysicalPileStore {
           const i = activeParticles[a];
           const s = activeSlots[a];
           const r = radArr[i];
-          const terrainY = sampleZoneElevation(xArr[i], zArr[i]).height;
+          const pElev = sampleZoneElevation(xArr[i], zArr[i]);
+          const terrainY = pElev.zoneIdx === 0 ? 0 : pElev.height;
           const minY = terrainY + r * FLOOR_Y_MULT;
 
           if (yArr[i] < minY) {
@@ -2088,11 +2008,12 @@ export class PhysicalPileStore {
           sleepTimerPool[slot] = 0;
         }
 
-        // Force-sleep wedged or oscillating particles after 3.0s if below 0.85 m/s
+        // Force-sleep wedged or oscillating particles after 3.0s if below 0.85 m/s,
+        // and unconditionally settle at 3.8s so no particle can ever spin/jitter forever.
         if (
           !shouldSleep &&
-          awakeAgePool[slot] >= FORCE_SLEEP_AGE_SEC &&
-          netSpeed < FORCE_SLEEP_MAX_SPEED
+          ((awakeAgePool[slot] >= FORCE_SLEEP_AGE_SEC && netSpeed < FORCE_SLEEP_MAX_SPEED) ||
+            awakeAgePool[slot] >= 3.8)
         ) {
           shouldSleep = true;
         }

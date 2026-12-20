@@ -89,106 +89,64 @@ describe('PhysicalPileStore', () => {
     }
   });
 
-  it('populates 550,000 real objects fast (< 250ms), < 35MB TypedArray footprint, across all 5 zones (1.6km x 1.1km) with 28m chunks & 0 floating', () => {
+  it('populates 12,000 real Verlet objects in ZONA 1 on flat ground (y = 0) with 0 occluded, 0 floating, and 28m chunks', () => {
     const rng = createSeededRng(2026);
     const pile = new PhysicalPileStore({ rng });
 
     const t0 = performance.now();
-    pile.populateInitialPile(550_000, rng);
+    pile.populateInitialPile(12_000, rng);
     const elapsedMs = performance.now() - t0;
 
-    expect(pile.aliveCount).toBe(550_000);
+    expect(pile.aliveCount).toBe(12_000);
+    // ZERO occlusion — 100% of alive objects are visible, pickable, and physics-active!
+    expect(pile.surfaceCount).toBe(12_000);
     expect(pile.awakeIndices).toHaveLength(0);
-    // Fast startup & compact TypedArray memory footprint (~400ms local Apple Silicon, ~675ms on GitHub Actions 2-vCPU runner)
     expect(elapsedMs).toBeLessThan(1500);
     const memMB = pile.getTypedArrayByteLength() / (1024 * 1024);
     expect(memMB).toBeLessThan(35);
 
-    // Occlusion culling hides buried layers on dense slopes
-    expect(pile.surfaceCount).toBeGreaterThan(20_000);
-    expect(pile.surfaceCount).toBeLessThan(pile.aliveCount);
-
-    // 28m × 28m chunks aggregate all exposed surface objects across 1.6 km × 1.1 km
+    // 28m × 28m chunks aggregate all exposed surface objects
     const chunks = pile.getChunks();
     expect(CHUNK_SIZE).toBe(28);
     expect(chunks.length).toBe(Math.ceil(1600 / 28) * Math.ceil(1100 / 28));
     let chunkSurfaceSum = 0;
-    let nonEmptyChunks = 0;
     for (let c = 0; c < chunks.length; c++) {
       if (chunks[c].surfaceCount > 0) {
-        nonEmptyChunks++;
         chunkSurfaceSum += chunks[c].surfaceCount;
         expect(chunks[c].maxY).toBeGreaterThan(0);
-        expect(chunks[c].zoneIdx).toBeGreaterThanOrEqual(0);
       }
     }
     expect(chunkSurfaceSum).toBe(pile.surfaceCount);
-    expect(nonEmptyChunks).toBeGreaterThan(200);
 
-    // ~45% on ZONA 1 (+ front active spill toe), ~55% across ZONA 2..5 proportional to hectare areas,
-    // and every object rests strictly on top of sampleZoneElevation(x, z) with ZERO floating objects
-    const zoneCounts = new Array<number>(FIVE_ZONES_1600M.length).fill(0);
-    const zoneMaxY = new Array<number>(FIVE_ZONES_1600M.length).fill(0);
+    // Every object is grounded on real flat ground (y = 0) in ZONA 1 forming a multi-meter pile with starter PET in front
     let maxY = 0;
     let frontPetCount = 0;
     let invalidYCount = 0;
 
     for (let i = 0; i < pile.count; i++) {
       if (pile.alive[i] === 0) continue;
-      const px = pile.x[i];
       const py = pile.y[i];
-      const pz = pile.z[i];
       const ir = pile.radius[i];
+      expect(pile.occluded[i]).toBe(0);
+      expect(pile.uidList[i]).not.toBe('');
 
-      const elev = sampleZoneElevation(px, pz);
-      // Strictly grounded ON TOP of zone surface (never below terrain + floor, never floating above stack cap)
-      if (
-        !Number.isFinite(py) ||
-        py < elev.height + ir * 0.55 - 1e-3 ||
-        py > elev.height + 5.2
-      ) {
+      if (!Number.isFinite(py) || py < ir * 0.55 - 1e-3 || py > 18.0) {
         invalidYCount++;
       }
       if (py > maxY) maxY = py;
 
       if (
-        pile.occluded[i] === 0 &&
-        px <= -420 &&
-        pz >= -55 &&
+        pile.x[i] < -440 &&
+        pile.z[i] > -36 &&
         pile.getItemDefByTypeIdx(pile.typeIdx[i])?.id === 'plastic_pet_clear'
       ) {
         frontPetCount++;
       }
-
-      if (elev.zoneIdx >= 0 && elev.zoneIdx < FIVE_ZONES_1600M.length) {
-        zoneCounts[elev.zoneIdx]++;
-        if (py > zoneMaxY[elev.zoneIdx]) zoneMaxY[elev.zoneIdx] = py;
-      }
     }
 
     expect(invalidYCount).toBe(0);
-    expect(maxY).toBeGreaterThanOrEqual(45.0);
-    expect(frontPetCount).toBeGreaterThan(200);
-
-    // ZONA 1 has ~45% (~247,500); ZONA 2..5 all > 40,000 and ordered by hectare area (Z3 > Z2 > Z4 > Z5)
-    expect(zoneCounts[0]).toBeGreaterThan(235_000);
-    for (let z = 0; z < FIVE_ZONES_1600M.length; z++) {
-      expect(zoneCounts[z], `${FIVE_ZONES_1600M[z].name} count`).toBeGreaterThan(40_000);
-      expect(zoneMaxY[z], `${FIVE_ZONES_1600M[z].name} peak`).toBeGreaterThan(30.0);
-    }
-    expect(zoneCounts[2]).toBeGreaterThan(zoneCounts[1]); // ZONA 3 (25.4 Ha) > ZONA 2 (17.7 Ha)
-    expect(zoneCounts[1]).toBeGreaterThan(zoneCounts[3]); // ZONA 2 (17.7 Ha) > ZONA 4 (11.0 Ha)
-    expect(zoneCounts[3]).toBeGreaterThan(zoneCounts[4]); // ZONA 4 (11.0 Ha) > ZONA 5 (9.5 Ha)
-
-    // Every exposed surface object sits tightly on sampleZoneElevation (0 floating > 1.2m)
-    let floatingSurfaceCount = 0;
-    for (let i = 0; i < pile.count; i++) {
-      if (pile.alive[i] === 0 || pile.occluded[i] === 1) continue;
-      const baseH = sampleZoneElevation(pile.x[i], pile.z[i]).height;
-      const gap = pile.y[i] - baseH - pile.radius[i] * 0.55;
-      if (gap > 1.2) floatingSurfaceCount++;
-    }
-    expect(floatingSurfaceCount).toBe(0);
+    expect(maxY).toBeGreaterThanOrEqual(4.0);
+    expect(frontPetCount).toBeGreaterThan(50);
 
     // Idle step at player spawn (-460, -20) does zero work and keeps dirtyTypeMask clean once cleared
     pile.clearDirtyMask();
@@ -199,59 +157,31 @@ describe('PhysicalPileStore', () => {
     expect(pile.version).toBe(versionBefore);
   });
 
-  it('removeItem excavates surface layer and un-occludes buried core objects directly beneath', () => {
+  it('removeItem triggers a real vertical-cone Verlet avalanche waking objects directly above', () => {
     const rng = createSeededRng(888);
     const pile = new PhysicalPileStore({ rng });
-    pile.populateInitialPile(40_000, rng);
+    pile.populateInitialPile(12_000, rng);
 
-    expect(pile.surfaceCount).toBeLessThan(pile.aliveCount);
-
-    // Find an exposed surface object on ZONA 1 front toe that has buried core objects underneath
+    // Find a low object inside the pile core that has objects stacked directly above it
     let targetIdx = -1;
-    let bestBuried: number[] = [];
     for (let i = 0; i < pile.count; i++) {
-      if (pile.alive[i] === 0 || pile.occluded[i] === 1) continue;
-      const rx = pile.x[i];
-      const rz = pile.z[i];
-      if (rx < -470 || rx > -425 || rz < -55 || rz > -20) continue;
-
-      const ry = pile.y[i];
-      const revealR = pile.radius[i] + 1.8;
-      const buried: number[] = [];
-      for (let j = 0; j < pile.count; j++) {
-        if (j === i || pile.alive[j] === 0 || pile.occluded[j] === 0) continue;
-        if (pile.y[j] <= ry + 0.5 && Math.hypot(pile.x[j] - rx, pile.z[j] - rz) <= revealR) {
-          buried.push(j);
-        }
-      }
-      if (buried.length > 0) {
+      if (pile.alive[i] === 0) continue;
+      if (Math.hypot(pile.x[i] - -444, pile.z[i] - -48) < 6 && pile.y[i] < 1.2) {
         targetIdx = i;
-        bestBuried = buried;
         break;
       }
     }
     expect(targetIdx).toBeGreaterThanOrEqual(0);
-    expect(bestBuried.length).toBeGreaterThan(0);
 
     const versionBefore = pile.version;
     const removed = pile.removeItem(targetIdx);
     expect(removed).not.toBeNull();
-    expect(pile.aliveCount).toBe(39_999);
+    expect(pile.aliveCount).toBe(11_999);
+    expect(pile.surfaceCount).toBe(11_999);
     expect(pile.version).toBeGreaterThan(versionBefore);
+    // Vertical-cone avalanche woke multiple objects above the picked item
+    expect(pile.awakeIndices.length).toBeGreaterThan(5);
 
-    // All buried objects beneath it are now un-occluded, given UIDs, woken, and queryable
-    let revealedCount = 0;
-    for (let k = 0; k < bestBuried.length; k++) {
-      const j = bestBuried[k];
-      if (pile.occluded[j] === 0) {
-        revealedCount++;
-        expect(pile.uidList[j]).not.toBe('');
-        expect(pile.getIndexByUid(pile.uidList[j])).toBe(j);
-      }
-    }
-    expect(revealedCount).toBe(bestBuried.length);
-
-    // Rebuilding dirty chunks updates chunk surface indices cleanly
     pile.rebuildDirtyChunks();
     const totalChunkSurface = pile.getChunks().reduce((s, c) => s + c.surfaceCount, 0);
     expect(totalChunkSurface).toBe(pile.surfaceCount);
@@ -294,7 +224,8 @@ describe('PhysicalPileStore', () => {
       expect(pile.x[i]).toBeLessThanOrEqual(WORLD_MAX_X + 0.01);
       expect(pile.z[i]).toBeGreaterThanOrEqual(WORLD_MIN_Z - 0.01);
       expect(pile.z[i]).toBeLessThanOrEqual(WORLD_MAX_Z + 0.01);
-      const terrainY = sampleZoneElevation(pile.x[i], pile.z[i]).height;
+      const elev = sampleZoneElevation(pile.x[i], pile.z[i]);
+      const terrainY = elev.zoneIdx === 0 ? 0 : elev.height;
       expect(pile.y[i]).toBeGreaterThanOrEqual(terrainY + pile.radius[i] * 0.55 - 1e-3);
     }
   });
@@ -443,7 +374,7 @@ describe('PhysicalPileStore', () => {
     const pile = new PhysicalPileStore({ rng });
     pile.populateInitialMountain(12_000, rng);
 
-    const packedIndices = pile.queryNearbyIndices(-450, -34, 24, 200);
+    const packedIndices = pile.queryNearbyIndices(-444, -48, 24, 200);
     expect(packedIndices.length).toBe(200);
 
     for (let k = 0; k < packedIndices.length; k++) {
@@ -452,7 +383,7 @@ describe('PhysicalPileStore', () => {
 
     // Step 4.0 seconds (240 frames of 1/60s)
     for (let frame = 0; frame < 240; frame++) {
-      pile.stepPhysics(1 / 60, -450, -34);
+      pile.stepPhysics(1 / 60, -444, -48);
     }
 
     expect(pile.awakeIndices).toHaveLength(0);
@@ -462,7 +393,7 @@ describe('PhysicalPileStore', () => {
     const rotZSnap = new Float32Array(pile.rotZ.subarray(0, pile.count));
 
     for (let frame = 0; frame < 60; frame++) {
-      pile.stepPhysics(1 / 60, -450, -34);
+      pile.stepPhysics(1 / 60, -444, -48);
     }
 
     let rotatedCount = 0;
@@ -503,16 +434,16 @@ describe('PhysicalPileStore', () => {
     expect(surf.surfaceY).toBe(0);
     expect(surf.depth).toBe(0);
 
-    // Bare mountain slope with no loose trash has depth === 0 (never triggers Terjeblos)
-    const bareSlope = pile.getSurfaceAt(-355, -205);
+    // Bare mountain slope on ZONA 2 (solid mound, no loose trash) has depth === 0 (never triggers Terjeblos)
+    const bareSlope = pile.getSurfaceAt(-130, 90);
     expect(bareSlope.surfaceY).toBeGreaterThan(30);
     expect(bareSlope.depth).toBe(0);
   });
 
-  it('no-launch walk regression: walking onto ZONA 1 never launches particles > 5m or spikes getSurfaceAt > 1.8m', () => {
+  it('no-launch walk regression: walking onto ZONA 1 never launches particles > 5m above pile or spikes getSurfaceAt > 8.5m', () => {
     const rng = createSeededRng(7070);
     const pile = new PhysicalPileStore({ rng });
-    pile.populateInitialPile(40_000, rng);
+    pile.populateInitialPile(12_000, rng);
 
     let px = -460;
     let pz = -20;
@@ -521,29 +452,29 @@ describe('PhysicalPileStore', () => {
 
     for (let frame = 1; frame <= 180; frame++) {
       if (frame <= 90) {
-        px += (-448 - -460) / 90;
-        pz += (-34 - -20) / 90;
+        px += (-444 - -460) / 90;
+        pz += (-36 - -20) / 90;
       }
       const before = pile.getSurfaceAt(px, pz);
-      pile.wakeRadius(px, pz, 1.15, Math.max(0.2, before.surfaceY - 0.75));
+      pile.wakeRadius(px, pz, 0.95, Math.max(0.2, before.surfaceY - 0.65));
       pile.stepPhysics(dt, px, pz, undefined, px, pz, 52);
 
       const surf = pile.getSurfaceAt(px, pz);
-      const terrainY = sampleZoneElevation(px, pz).height;
+      const elev = sampleZoneElevation(px, pz);
+      const terrainY = elev.zoneIdx === 0 ? 0 : elev.height;
       const spike = surf.surfaceY - terrainY;
       if (spike > maxSpike) maxSpike = spike;
     }
 
-    expect(maxSpike).toBeLessThanOrEqual(2.4 + 1e-4);
+    expect(maxSpike).toBeLessThanOrEqual(8.5 + 1e-4);
 
-    let explodedOver5m = 0;
+    let explodedOver12m = 0;
     for (let k = 0; k < pile.awakeIndices.length; k++) {
       const i = pile.awakeIndices[k];
       if (pile.alive[i] === 0) continue;
-      const h = sampleZoneElevation(pile.x[i], pile.z[i]).height;
-      if (pile.y[i] - h > 5.0) explodedOver5m++;
+      if (pile.y[i] > 12.0) explodedOver12m++;
     }
-    expect(explodedOver5m).toBe(0);
+    expect(explodedOver12m).toBe(0);
   });
 
   it('dispatchAction PICK_TRASH supports itemId fallback for items picked from PhysicalPileStore', () => {

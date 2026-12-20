@@ -7,14 +7,9 @@ import type { ProceduralTextureSet } from './textures';
 /** 4 distinct procedural silhouettes per waste type (10 types × 4 variants = 40 InstancedMeshes). */
 const VARIANTS_PER_TYPE = 4;
 /** Fixed cap per variant pool (40 × 1,200 = up to 48,000 locked instances, 40 draw calls). */
-const MAX_INSTANCES_PER_POOL = 1200;
+const MAX_INSTANCES_PER_POOL = 2000;
 
-// Default far distance culling radius (meters)
-const FAR_DIST_SQ = 160 * 160;
 
-// Camera tick-throttling thresholds
-const CAM_MOVE_THRESH_SQ = 0.6 * 0.6;
-const CAM_ROT_THRESH_RAD = 0.04;
 
 // Preallocated scratch objects for zero-allocation syncFromPile()
 const _pos = new THREE.Vector3();
@@ -23,9 +18,6 @@ const _scale = new THREE.Vector3();
 const _euler = new THREE.Euler();
 const _mat = new THREE.Matrix4();
 const _tmpColor = new THREE.Color();
-const _frustum = new THREE.Frustum();
-const _projScreenMatrix = new THREE.Matrix4();
-const _chunkBox = new THREE.Box3();
 
 export interface CullingSettings {
   enableFrustumCulling: boolean;
@@ -51,7 +43,6 @@ const DEFAULT_CULLING_SETTINGS: CullingSettings = {
   hlodProxyRadius: 500,
 };
 
-const FRUSTUM_AABB_PADDING = 2.5;
 
 export interface PileChunkLike {
   id: number;
@@ -651,18 +642,8 @@ export class TrashInstanceManager {
   private lastPileVersion = -1;
   private readonly lastCamPos = new THREE.Vector3(Infinity, Infinity, Infinity);
   private readonly lastCamQuat = new THREE.Quaternion();
-  private lastAerialMode: boolean | null = null;
-  private lastEnableHlod: boolean | null = null;
-  private lastHlodDetailRadius = -1;
-  private lastHlodProxyRadius = -1;
-  private lastEnableFrustum: boolean | null = null;
-  private lastEnableDistance: boolean | null = null;
-  private lastEnableOcclusion: boolean | null = null;
-  private lastDistanceRadius = -1;
 
   // Preallocated chunk visibility buffers for zero-allocation multi-pass chunk & HLOD culling
-  private visibleChunkIndices = new Int32Array(256);
-  private midChunkIndices = new Int32Array(256);
 
   // Selection highlight beacon for the currently selected [F] scroll list item
   private readonly highlightGroup = new THREE.Group();
@@ -810,7 +791,7 @@ export class TrashInstanceManager {
   public syncFromPile(
     pile: PhysicalPileStore,
     camera: THREE.Camera,
-    isAerialMode: boolean,
+    _isAerialMode: boolean,
     timeSec = 0,
     culling: CullingSettings = DEFAULT_CULLING_SETTINGS,
   ): void {
@@ -818,98 +799,34 @@ export class TrashInstanceManager {
     this.setBackfaceCulling(culling.enableBackfaceCulling);
 
     const chunkedPile = pile as ChunkedPileStore;
-    if (typeof chunkedPile.rebuildDirtyChunks === 'function') {
+    if (typeof chunkedPile.rebuildDirtyChunks === "function") {
       chunkedPile.rebuildDirtyChunks();
     }
 
     const pileDirty = pile.dirtyTypeMask !== 0;
     const currentVersion =
-      typeof chunkedPile.version === 'number'
+      typeof chunkedPile.version === "number"
         ? chunkedPile.version
         : pileDirty
           ? this.lastPileVersion + 1
           : this.lastPileVersion;
 
-    const settingsChanged =
-      culling.enableHlod !== this.lastEnableHlod ||
-      culling.hlodDetailRadius !== this.lastHlodDetailRadius ||
-      culling.hlodProxyRadius !== this.lastHlodProxyRadius ||
-      culling.enableFrustumCulling !== this.lastEnableFrustum ||
-      culling.enableDistanceCulling !== this.lastEnableDistance ||
-      culling.enableOcclusionCulling !== this.lastEnableOcclusion ||
-      culling.distanceCullRadius !== this.lastDistanceRadius;
-
-    const needsCameraTracking =
-      culling.enableFrustumCulling || culling.enableDistanceCulling || culling.enableHlod;
-    const camMovedSq = camera.position.distanceToSquared(this.lastCamPos);
-    const quatDot = Math.min(1, Math.abs(camera.quaternion.dot(this.lastCamQuat)));
-    const camRotRad = 2 * Math.acos(quatDot);
-
-    if (
-      !pileDirty &&
-      !settingsChanged &&
-      currentVersion === this.lastPileVersion &&
-      isAerialMode === this.lastAerialMode
-    ) {
-      // If no camera-dependent culling/HLOD is active, camera movement never changes visible instances -> skip upload!
-      if (!needsCameraTracking) {
-        return;
-      }
-      // In aerial HLOD mode, 0 small objects are drawn regardless of camera motion
-      if (isAerialMode && culling.enableHlod) {
-        return;
-      }
-      const moveThreshSq = culling.enableTickThrottling ? CAM_MOVE_THRESH_SQ : 0.01;
-      const rotThreshRad = culling.enableTickThrottling ? CAM_ROT_THRESH_RAD : 0.002;
-      // Strictly camera-rotation-independent when Frustum Culling is OFF (zero 360° spin popping!)
-      const rotChanged = culling.enableFrustumCulling && camRotRad > rotThreshRad;
-      if (camMovedSq <= moveThreshSq && !rotChanged) {
-        return;
-      }
+    // 1:1 EXACT RENDER: NO culling, NO stride, NO occlusion, NO HLOD skipping!
+    // Every alive object in pile is drawn in 3D at its exact physics transform.
+    if (!pileDirty && currentVersion === this.lastPileVersion) {
+      return;
     }
 
     this.lastPileVersion = currentVersion;
     this.lastCamPos.copy(camera.position);
     this.lastCamQuat.copy(camera.quaternion);
-    this.lastAerialMode = isAerialMode;
-    this.lastEnableHlod = culling.enableHlod;
-    this.lastHlodDetailRadius = culling.hlodDetailRadius;
-    this.lastHlodProxyRadius = culling.hlodProxyRadius;
-    this.lastEnableFrustum = culling.enableFrustumCulling;
-    this.lastEnableDistance = culling.enableDistanceCulling;
-    this.lastEnableOcclusion = culling.enableOcclusionCulling;
-    this.lastDistanceRadius = culling.distanceCullRadius;
 
-    // Reset active instance counts across all 40 pools
     for (let p = 0; p < this.pools.length; p++) {
       this.pools[p].activeCount = 0;
     }
 
-    // Aerial HLOD mode: draw 0 small 3D objects — the 5 HLOD Zone Proxy Meshes render the entire 1.6 km map at 60fps!
-    if (culling.enableHlod && isAerialMode) {
-      for (let p = 0; p < this.pools.length; p++) {
-        const pool = this.pools[p];
-        if (pool.mesh.count !== 0) {
-          pool.mesh.count = 0;
-          pool.mesh.instanceMatrix.needsUpdate = true;
-        }
-      }
-      if (pileDirty) {
-        pile.clearDirtyMask();
-      }
-      return;
-    }
-
-    // Build camera frustum only when Frustum Culling is enabled
-    if (culling.enableFrustumCulling && !isAerialMode) {
-      camera.updateMatrixWorld();
-      _projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-      _frustum.setFromProjectionMatrix(_projScreenMatrix);
-    }
-
     const typeCount = this.typeCount;
     const aliveArr = pile.alive;
-    const occludedArr = culling.enableOcclusionCulling ? chunkedPile.occluded : undefined;
     const typeArr = pile.typeIdx;
     const variantArr = pile.variantIdx;
     const sizeMultArr = pile.sizeMult;
@@ -920,224 +837,31 @@ export class TrashInstanceManager {
     const rotYArr = pile.rotY;
     const rotZArr = pile.rotZ;
     const uidList = pile.uidList;
+    const totalSlots = pile.count;
 
-    const camX = camera.position.x;
-    const camZ = camera.position.z;
-    const maxDistSq =
-      culling.distanceCullRadius > 0
-        ? culling.distanceCullRadius * culling.distanceCullRadius
-        : FAR_DIST_SQ;
-    const hlodDetailRad = culling.hlodDetailRadius > 0 ? culling.hlodDetailRadius : 200;
-    const hlodProxyRad = Math.max(hlodDetailRad + 1, culling.hlodProxyRadius > 0 ? culling.hlodProxyRadius : 500);
-    const hlodDetailSq = hlodDetailRad * hlodDetailRad;
-    const hlodProxySq = hlodProxyRad * hlodProxyRad;
+    for (let i = 0; i < totalSlots; i++) {
+      if (aliveArr[i] === 0) continue;
+      const t = typeArr[i];
+      if (t >= typeCount) continue;
+      const v = variantArr ? variantArr[i] & 3 : i & 3;
+      const pool = this.pools[t * VARIANTS_PER_TYPE + v];
+      const idx = pool.activeCount;
+      if (idx >= MAX_INSTANCES_PER_POOL) continue;
 
-    if (typeof chunkedPile.getChunks === 'function') {
-      const chunks = chunkedPile.getChunks();
-      const chunkCount = chunks.length;
-      if (chunkCount > this.visibleChunkIndices.length) {
-        this.visibleChunkIndices = new Int32Array(chunkCount);
-      }
-      if (chunkCount > this.midChunkIndices.length) {
-        this.midChunkIndices = new Int32Array(chunkCount);
-      }
+      pool.activeCount = idx + 1;
+      pool.instanceUids[idx] = uidList[i] ?? "";
 
-      let nearCount = 0;
-      let midCount = 0;
-      let totalNearSurface = 0;
+      const sizeMult = sizeMultArr ? sizeMultArr[i] || 1 : 1;
+      const s = Math.pow(sizeMult, 0.48) * 1.15;
 
-      for (let cIdx = 0; cIdx < chunkCount; cIdx++) {
-        const chunk = chunks[cIdx];
-        if (chunk.surfaceCount <= 0) continue;
-
-        const dx = chunk.centerX - camX;
-        const dz = chunk.centerZ - camZ;
-        const distSq = dx * dx + dz * dz;
-
-        // HLOD hard cutoff: beyond hlodProxyRadius (500m), skip chunk completely (0 small 3D objects drawn!)
-        if (culling.enableHlod && !isAerialMode && distSq > hlodProxySq) {
-          continue;
-        }
-
-        if (!isAerialMode && culling.enableDistanceCulling && distSq > maxDistSq) {
-          continue;
-        }
-
-        if (!isAerialMode && culling.enableFrustumCulling) {
-          _chunkBox.min.set(
-            chunk.minX - FRUSTUM_AABB_PADDING,
-            chunk.minY - FRUSTUM_AABB_PADDING,
-            chunk.minZ - FRUSTUM_AABB_PADDING,
-          );
-          _chunkBox.max.set(
-            chunk.maxX + FRUSTUM_AABB_PADDING,
-            chunk.maxY + FRUSTUM_AABB_PADDING,
-            chunk.maxZ + FRUSTUM_AABB_PADDING,
-          );
-          if (!_frustum.intersectsBox(_chunkBox)) continue;
-        }
-
-        if (culling.enableHlod && !isAerialMode && distSq > hlodDetailSq) {
-          this.midChunkIndices[midCount++] = cIdx;
-        } else {
-          this.visibleChunkIndices[nearCount++] = cIdx;
-          totalNearSurface += chunk.surfaceCount;
-        }
-      }
-
-      // When HLOD, frustum, and distance culling are ALL off, use a strictly FIXED particle-index
-      // filter (never depends on camera position or totalNearSurface) so walking 10km or spinning 360°
-      // causes LITERALLY ZERO object swapping!
-      if (!culling.enableHlod && !culling.enableFrustumCulling && !culling.enableDistanceCulling) {
-        const fixedStride = Math.max(1, Math.ceil(totalNearSurface / 36000));
-        const fixedScaleBoost = fixedStride > 1 ? Math.min(1.22, Math.sqrt(fixedStride) * 0.65) : 1.0;
-        for (let vc = 0; vc < nearCount; vc++) {
-          const chunk = chunks[this.visibleChunkIndices[vc]];
-          const indices = chunk.surfaceIndices;
-          const sCount = chunk.surfaceCount;
-          for (let k = 0; k < sCount; k++) {
-            const i = indices[k];
-            if (fixedStride > 1 && i % fixedStride !== 0) continue;
-            if (aliveArr[i] === 0) continue;
-            if (occludedArr && occludedArr[i] !== 0) continue;
-            const t = typeArr[i];
-            if (t >= typeCount) continue;
-            const v = variantArr ? variantArr[i] & 3 : i & 3;
-            const pool = this.pools[t * VARIANTS_PER_TYPE + v];
-            const idx = pool.activeCount;
-            if (idx >= MAX_INSTANCES_PER_POOL) continue;
-
-            pool.activeCount = idx + 1;
-            pool.instanceUids[idx] = uidList[i] ?? '';
-
-            const sizeMult = sizeMultArr ? sizeMultArr[i] || 1 : 1;
-            const s = Math.pow(sizeMult, 0.48) * 1.15 * fixedScaleBoost;
-
-            _pos.set(xArr[i], yArr[i], zArr[i]);
-            _euler.set(rotXArr ? rotXArr[i] : 0, rotYArr[i], rotZArr ? rotZArr[i] : 0);
-            _quat.setFromEuler(_euler);
-            _scale.set(s, s, s);
-            _mat.compose(_pos, _quat, _scale);
-            pool.mesh.setMatrixAt(idx, _mat);
-          }
-        }
-      } else {
-        // Stable deterministic stride when HLOD/culling is explicitly toggled ON in Admin Panel
-        const nearStride = culling.enableHlod
-          ? Math.max(1, Math.ceil(totalNearSurface / 22000))
-          : 2;
-        const nearScaleBoost =
-          nearStride > 1 ? Math.min(1.18, Math.sqrt(nearStride) * 0.65) : 1.0;
-
-        // Pass 1: Detailed near chunks (0..hlodDetailRadius) get highest pool priority
-        for (let vc = 0; vc < nearCount; vc++) {
-          const chunk = chunks[this.visibleChunkIndices[vc]];
-          const indices = chunk.surfaceIndices;
-          const sCount = chunk.surfaceCount;
-          for (let k = 0; k < sCount; k += nearStride) {
-            const i = indices[k];
-            if (aliveArr[i] === 0) continue;
-            if (occludedArr && occludedArr[i] !== 0) continue;
-            const t = typeArr[i];
-            if (t >= typeCount) continue;
-            const v = variantArr ? variantArr[i] & 3 : i & 3;
-            const pool = this.pools[t * VARIANTS_PER_TYPE + v];
-            const idx = pool.activeCount;
-            if (idx >= MAX_INSTANCES_PER_POOL) continue;
-
-            pool.activeCount = idx + 1;
-            pool.instanceUids[idx] = uidList[i] ?? '';
-
-            const sizeMult = sizeMultArr ? sizeMultArr[i] || 1 : 1;
-            const s = Math.pow(sizeMult, 0.48) * 1.15 * nearScaleBoost;
-
-            _pos.set(xArr[i], yArr[i], zArr[i]);
-            _euler.set(rotXArr ? rotXArr[i] : 0, rotYArr[i], rotZArr ? rotZArr[i] : 0);
-            _quat.setFromEuler(_euler);
-            _scale.set(s, s, s);
-            _mat.compose(_pos, _quat, _scale);
-            pool.mesh.setMatrixAt(idx, _mat);
-          }
-        }
-      }
-
-      // Pass 2: HLOD mid-distance transition chunks (hlodDetailRadius..hlodProxyRadius, 200..500m) with coarse stride 4
-      if (midCount > 0) {
-        const midStride = 4;
-        const midScaleBoost = 1.35;
-        for (let mc = 0; mc < midCount; mc++) {
-          const chunk = chunks[this.midChunkIndices[mc]];
-          const indices = chunk.surfaceIndices;
-          const sCount = chunk.surfaceCount;
-          for (let k = 0; k < sCount; k += midStride) {
-            const i = indices[k];
-            if (aliveArr[i] === 0) continue;
-            if (occludedArr && occludedArr[i] !== 0) continue;
-            const t = typeArr[i];
-            if (t >= typeCount) continue;
-            const v = variantArr ? variantArr[i] & 3 : i & 3;
-            const pool = this.pools[t * VARIANTS_PER_TYPE + v];
-            const idx = pool.activeCount;
-            if (idx >= MAX_INSTANCES_PER_POOL) continue;
-
-            pool.activeCount = idx + 1;
-            pool.instanceUids[idx] = uidList[i] ?? '';
-
-            const sizeMult = sizeMultArr ? sizeMultArr[i] || 1 : 1;
-            const s = Math.pow(sizeMult, 0.48) * 1.15 * midScaleBoost;
-
-            _pos.set(xArr[i], yArr[i], zArr[i]);
-            _euler.set(rotXArr ? rotXArr[i] : 0, rotYArr[i], rotZArr ? rotZArr[i] : 0);
-            _quat.setFromEuler(_euler);
-            _scale.set(s, s, s);
-            _mat.compose(_pos, _quat, _scale);
-            pool.mesh.setMatrixAt(idx, _mat);
-          }
-        }
-      }
-    } else {
-      // Safe fallback when PhysicalPileStore does not yet expose getChunks()
-      const totalSlots = pile.count;
-      const stride = isAerialMode
-        ? Math.max(1, Math.ceil(totalSlots / 22000))
-        : totalSlots > 48000
-          ? Math.max(1, Math.ceil(totalSlots / 36000))
-          : 1;
-      const cutoffSq = culling.enableHlod ? hlodProxySq : FAR_DIST_SQ;
-
-      for (let i = 0; i < totalSlots; i += stride) {
-        if (aliveArr[i] === 0) continue;
-        if (occludedArr && occludedArr[i] !== 0) continue;
-        const px = xArr[i];
-        const pz = zArr[i];
-        if (!isAerialMode) {
-          const dx = px - camX;
-          const dz = pz - camZ;
-          if (dx * dx + dz * dz > cutoffSq) continue;
-        }
-        const t = typeArr[i];
-        if (t >= typeCount) continue;
-        const v = variantArr ? variantArr[i] & 3 : i & 3;
-        const pool = this.pools[t * VARIANTS_PER_TYPE + v];
-        const idx = pool.activeCount;
-        if (idx >= MAX_INSTANCES_PER_POOL) continue;
-
-        pool.activeCount = idx + 1;
-        pool.instanceUids[idx] = uidList[i] ?? '';
-
-        const sizeMult = sizeMultArr ? sizeMultArr[i] || 1 : 1;
-        const s = Math.pow(sizeMult, 0.48) * 1.15;
-
-        _pos.set(px, yArr[i], pz);
-        _euler.set(rotXArr ? rotXArr[i] : 0, rotYArr[i], rotZArr ? rotZArr[i] : 0);
-        _quat.setFromEuler(_euler);
-        _scale.set(s, s, s);
-        _mat.compose(_pos, _quat, _scale);
-        pool.mesh.setMatrixAt(idx, _mat);
-      }
+      _pos.set(xArr[i], yArr[i], zArr[i]);
+      _euler.set(rotXArr ? rotXArr[i] : 0, rotYArr[i], rotZArr ? rotZArr[i] : 0);
+      _quat.setFromEuler(_euler);
+      _scale.set(s, s, s);
+      _mat.compose(_pos, _quat, _scale);
+      pool.mesh.setMatrixAt(idx, _mat);
     }
 
-    // Commit counts & GPU matrix uploads across all 40 pools
     for (let p = 0; p < this.pools.length; p++) {
       const pool = this.pools[p];
       pool.mesh.count = pool.activeCount;

@@ -5,7 +5,6 @@ import type { ProceduralTextureSet } from './textures';
 const GRID_SEGS = 32;
 const ELLIPSE_PAD = 1.18;
 const SKIRT_Y = -0.5;
-const RECESSED_CORE_Y = -0.2;
 
 interface ZoneProxyEntry {
   mesh: THREE.Mesh;
@@ -190,41 +189,23 @@ export class HlodZoneProxyManager {
    * Updates visibility and vertical core recess for all 5 HLOD zone proxies. Zero per-frame allocations.
    */
   public update(
-    camX: number,
-    camZ: number,
-    enableHlod: boolean,
-    detailRadius: number,
-    proxyRadius: number,
-    isAerialMode: boolean,
+    _camX: number,
+    _camZ: number,
+    _enableHlod: boolean,
+    _detailRadius: number,
+    _proxyRadius: number,
+    _isAerialMode: boolean,
   ): void {
-    const safeProxyRad = Math.max(detailRadius + 1, proxyRadius);
-    const invTransitionSpan = 1 / Math.max(1, safeProxyRad - detailRadius);
-
     for (let i = 0; i < this.entries.length; i++) {
       const entry = this.entries[i];
-      if (!enableHlod) {
+      // ZONA 1 (i === 0) is now 100% pure real 3D Verlet trash objects on flat ground (y = 0) — NEVER show a fake mound under it!
+      if (i === 0) {
         entry.mesh.visible = false;
         continue;
       }
-
+      // ZONA 2, 3, 4, 5 stay visible as solid static compressed-trash mounds (0 small items for now)
       entry.mesh.visible = true;
-      if (isAerialMode) {
-        entry.mesh.position.y = 0;
-        continue;
-      }
-
-      const centerDist = Math.hypot(entry.cx - camX, entry.cz - camZ);
-      const edgeDist = Math.max(0, centerDist - entry.avgRadius);
-
-      if (edgeDist > safeProxyRad) {
-        entry.mesh.position.y = 0;
-      } else if (edgeDist <= detailRadius) {
-        entry.mesh.position.y = RECESSED_CORE_Y;
-      } else {
-        // Smoothly lift recessed core from -0.2m at detailRadius to 0m at proxyRadius
-        const t = (edgeDist - detailRadius) * invTransitionSpan;
-        entry.mesh.position.y = RECESSED_CORE_Y * (1 - t);
-      }
+      entry.mesh.position.y = 0;
     }
   }
 
