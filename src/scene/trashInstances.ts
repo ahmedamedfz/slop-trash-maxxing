@@ -6,8 +6,8 @@ import type { ProceduralTextureSet } from './textures';
 
 /** 4 distinct procedural silhouettes per waste type (10 types × 4 variants = 40 InstancedMeshes). */
 const VARIANTS_PER_TYPE = 4;
-/** Fixed cap per variant pool (40 × 650 = up to 26,000 visible instances, 40 draw calls, 60fps). */
-const MAX_INSTANCES_PER_POOL = 650;
+/** Fixed cap per variant pool (40 × 1,200 = up to 48,000 locked instances, 40 draw calls). */
+const MAX_INSTANCES_PER_POOL = 1200;
 
 // Default far distance culling radius (meters)
 const FAR_DIST_SQ = 160 * 160;
@@ -985,47 +985,79 @@ export class TrashInstanceManager {
         }
       }
 
-      // Deterministic, camera-rotation-stable stride (never fluctuates when turning camera!)
-      const nearStride = culling.enableHlod
-        ? Math.max(1, Math.ceil(totalNearSurface / 22000))
-        : culling.enableDistanceCulling && !isAerialMode
-          ? 2
-          : Math.max(1, Math.ceil(totalNearSurface / 20000));
-      const nearScaleBoost =
-        culling.enableHlod && nearStride === 1
-          ? 1.0
-          : nearStride > 1
-            ? Math.min(1.18, Math.sqrt(nearStride) * 0.65)
-            : 1.0;
+      // When HLOD, frustum, and distance culling are ALL off, use a strictly FIXED particle-index
+      // filter (never depends on camera position or totalNearSurface) so walking 10km or spinning 360°
+      // causes LITERALLY ZERO object swapping!
+      if (!culling.enableHlod && !culling.enableFrustumCulling && !culling.enableDistanceCulling) {
+        const fixedStride = Math.max(1, Math.ceil(totalNearSurface / 36000));
+        const fixedScaleBoost = fixedStride > 1 ? Math.min(1.22, Math.sqrt(fixedStride) * 0.65) : 1.0;
+        for (let vc = 0; vc < nearCount; vc++) {
+          const chunk = chunks[this.visibleChunkIndices[vc]];
+          const indices = chunk.surfaceIndices;
+          const sCount = chunk.surfaceCount;
+          for (let k = 0; k < sCount; k++) {
+            const i = indices[k];
+            if (fixedStride > 1 && i % fixedStride !== 0) continue;
+            if (aliveArr[i] === 0) continue;
+            if (occludedArr && occludedArr[i] !== 0) continue;
+            const t = typeArr[i];
+            if (t >= typeCount) continue;
+            const v = variantArr ? variantArr[i] & 3 : i & 3;
+            const pool = this.pools[t * VARIANTS_PER_TYPE + v];
+            const idx = pool.activeCount;
+            if (idx >= MAX_INSTANCES_PER_POOL) continue;
 
-      // Pass 1: Detailed near chunks (0..hlodDetailRadius) get highest pool priority at 1.0x scale
-      for (let vc = 0; vc < nearCount; vc++) {
-        const chunk = chunks[this.visibleChunkIndices[vc]];
-        const indices = chunk.surfaceIndices;
-        const sCount = chunk.surfaceCount;
-        for (let k = 0; k < sCount; k += nearStride) {
-          const i = indices[k];
-          if (aliveArr[i] === 0) continue;
-          if (occludedArr && occludedArr[i] !== 0) continue;
-          const t = typeArr[i];
-          if (t >= typeCount) continue;
-          const v = variantArr ? variantArr[i] & 3 : i & 3;
-          const pool = this.pools[t * VARIANTS_PER_TYPE + v];
-          const idx = pool.activeCount;
-          if (idx >= MAX_INSTANCES_PER_POOL) continue;
+            pool.activeCount = idx + 1;
+            pool.instanceUids[idx] = uidList[i] ?? '';
 
-          pool.activeCount = idx + 1;
-          pool.instanceUids[idx] = uidList[i] ?? '';
+            const sizeMult = sizeMultArr ? sizeMultArr[i] || 1 : 1;
+            const s = Math.pow(sizeMult, 0.48) * 1.15 * fixedScaleBoost;
 
-          const sizeMult = sizeMultArr ? sizeMultArr[i] || 1 : 1;
-          const s = Math.pow(sizeMult, 0.48) * 1.15 * nearScaleBoost;
+            _pos.set(xArr[i], yArr[i], zArr[i]);
+            _euler.set(rotXArr ? rotXArr[i] : 0, rotYArr[i], rotZArr ? rotZArr[i] : 0);
+            _quat.setFromEuler(_euler);
+            _scale.set(s, s, s);
+            _mat.compose(_pos, _quat, _scale);
+            pool.mesh.setMatrixAt(idx, _mat);
+          }
+        }
+      } else {
+        // Stable deterministic stride when HLOD/culling is explicitly toggled ON in Admin Panel
+        const nearStride = culling.enableHlod
+          ? Math.max(1, Math.ceil(totalNearSurface / 22000))
+          : 2;
+        const nearScaleBoost =
+          nearStride > 1 ? Math.min(1.18, Math.sqrt(nearStride) * 0.65) : 1.0;
 
-          _pos.set(xArr[i], yArr[i], zArr[i]);
-          _euler.set(rotXArr ? rotXArr[i] : 0, rotYArr[i], rotZArr ? rotZArr[i] : 0);
-          _quat.setFromEuler(_euler);
-          _scale.set(s, s, s);
-          _mat.compose(_pos, _quat, _scale);
-          pool.mesh.setMatrixAt(idx, _mat);
+        // Pass 1: Detailed near chunks (0..hlodDetailRadius) get highest pool priority
+        for (let vc = 0; vc < nearCount; vc++) {
+          const chunk = chunks[this.visibleChunkIndices[vc]];
+          const indices = chunk.surfaceIndices;
+          const sCount = chunk.surfaceCount;
+          for (let k = 0; k < sCount; k += nearStride) {
+            const i = indices[k];
+            if (aliveArr[i] === 0) continue;
+            if (occludedArr && occludedArr[i] !== 0) continue;
+            const t = typeArr[i];
+            if (t >= typeCount) continue;
+            const v = variantArr ? variantArr[i] & 3 : i & 3;
+            const pool = this.pools[t * VARIANTS_PER_TYPE + v];
+            const idx = pool.activeCount;
+            if (idx >= MAX_INSTANCES_PER_POOL) continue;
+
+            pool.activeCount = idx + 1;
+            pool.instanceUids[idx] = uidList[i] ?? '';
+
+            const sizeMult = sizeMultArr ? sizeMultArr[i] || 1 : 1;
+            const s = Math.pow(sizeMult, 0.48) * 1.15 * nearScaleBoost;
+
+            _pos.set(xArr[i], yArr[i], zArr[i]);
+            _euler.set(rotXArr ? rotXArr[i] : 0, rotYArr[i], rotZArr ? rotZArr[i] : 0);
+            _quat.setFromEuler(_euler);
+            _scale.set(s, s, s);
+            _mat.compose(_pos, _quat, _scale);
+            pool.mesh.setMatrixAt(idx, _mat);
+          }
         }
       }
 
