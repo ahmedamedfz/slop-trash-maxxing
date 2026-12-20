@@ -31,7 +31,7 @@ export const DEFAULT_WORLD_TUNING: WorldTuningConfig = {
   verletSubsteps: 2,
   particleRadius: 0.36,
   sleepVelocityThreshold: 0.045,
-  activePileTargetCount: 12000,
+  activePileTargetCount: 550000,
   enableFrustumCulling: false,
   enableOcclusionCulling: false,
   enableDistanceCulling: false,

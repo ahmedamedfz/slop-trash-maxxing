@@ -6,8 +6,8 @@ import type { ProceduralTextureSet } from './textures';
 
 /** 4 distinct procedural silhouettes per waste type (10 types × 4 variants = 40 InstancedMeshes). */
 const VARIANTS_PER_TYPE = 4;
-/** Fixed cap per variant pool (40 × 1,200 = up to 48,000 locked instances, 40 draw calls). */
-const MAX_INSTANCES_PER_POOL = 2000;
+/** Pool cap per variant (40 × 15,000 = up to 600,000 real objects drawn 1:1 — fits all 550,000 items in ZONA 1). */
+const MAX_INSTANCES_PER_POOL = 15000;
 
 
 

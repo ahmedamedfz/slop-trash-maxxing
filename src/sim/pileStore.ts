@@ -185,7 +185,7 @@ const FRONT_TOE_INV_RX = 1 / ZONA1_FRONT_TOE.rx;
 const FRONT_TOE_INV_RZ = 1 / ZONA1_FRONT_TOE.rz;
 
 const DEFAULT_INITIAL_CAPACITY = 16384;
-const DEFAULT_POPULATE_COUNT = 12_000;
+const DEFAULT_POPULATE_COUNT = 550_000;
 const DEFAULT_DUMP_RATE_KG_PER_SEC = 2100;
 const DEFAULT_CELL_SIZE = 1.6; // Fine collision/pickup spatial grid cell size
 const DEFAULT_VERLET_SUBSTEPS = 4;
@@ -209,7 +209,7 @@ const MAX_SUBSTEP_DT = 0.05;
 const MAX_STEP_DISPLACEMENT = 0.45;
 const MAX_PUSH_PER_SUBSTEP = 0.06;
 const SEPARATION_RELAX = 0.35;
-const MAX_WALKABLE_PILE_OFFSET = 8.5;
+const MAX_WALKABLE_PILE_OFFSET = 28.0;
 const MAX_NEIGHBOR_CHECKS = 256;
 const UNOCCLUDE_HORIZ_MARGIN = 1.8;
 
@@ -1188,19 +1188,20 @@ export class PhysicalPileStore {
 
     this.resetForBulkPopulate(targetCount);
 
-    // ZONA 1 active real Verlet pile centered right in front of player spawn (-460, -20)
-    // Pure flat-ground (y = 0) stacking — 0 fake hill, 0 occluded, 100% drawn 1:1!
-    const pileCenterX = -444;
-    const pileCenterZ = -48;
-    const pileRx = 26;
-    const pileRz = 22;
+    // ZONA 1 active real Verlet pile covering its 18.3 Ha footprint on flat ground (y = 0),
+    // front edge reaching (-452, -32) right in front of player spawn (-460, -20).
+    // ZERO fake hill, ZERO occlusion, 100% real 550,000 items drawn 1:1!
+    const pileCenterX = -388;
+    const pileCenterZ = -112;
+    const pileRx = 92;
+    const pileRz = 94;
 
-    const stackCellSize = 1.0;
+    const stackCellSize = 2.0;
     const stackInv = 1 / stackCellSize;
-    const stackNx = 64;
-    const stackNz = 64;
-    const stackMinX = pileCenterX - 32;
-    const stackMinZ = pileCenterZ - 32;
+    const stackNx = 112;
+    const stackNz = 112;
+    const stackMinX = pileCenterX - 112;
+    const stackMinZ = pileCenterZ - 112;
     const stackH = new Float32Array(stackNx * stackNz);
 
     const xArr = this.x;
@@ -1235,18 +1236,26 @@ export class PhysicalPileStore {
     let totalWeight = 0;
 
     for (let n = 0; n < targetCount; n++) {
-      // Bottom-up cone distribution: inner core piles higher (~6-7m), outer toe tapers cleanly to y = 0
+      // Bottom-up cone distribution across full ZONA 1 footprint; ~15% spills densely onto the front toe at (-450, -34)
       const angle = rng() * twoPi;
-      const radial = Math.pow(rng(), 0.72); // denser toward center for a steep realistic garbage mountain
-      const px = pileCenterX + Math.cos(angle) * pileRx * radial;
-      const pz = pileCenterZ + Math.sin(angle) * pileRz * radial;
+      let px: number;
+      let pz: number;
+      if (rng() < 0.15) {
+        const toeR = Math.pow(rng(), 0.72) * 26;
+        px = -446 + Math.cos(angle) * toeR;
+        pz = -44 + Math.sin(angle) * (toeR * 0.85);
+      } else {
+        const radial = Math.pow(rng(), 0.7);
+        px = pileCenterX + Math.cos(angle) * pileRx * radial;
+        pz = pileCenterZ + Math.sin(angle) * pileRz * radial;
+      }
 
       const scx = clamp(((px - stackMinX) * stackInv) | 0, 1, stackNx - 2);
       const scz = clamp(((pz - stackMinZ) * stackInv) | 0, 1, stackNz - 2);
       const sIdx = scz * stackNx + scx;
 
       // Extra clear PET bottles near front toe facing player spawn so starter gameplay is immediately playable
-      const isFrontToe = pz > -36 && px < -440;
+      const isFrontToe = pz > -65 && px < -420;
       const tIdx =
         isFrontToe && rng() < 0.34
           ? PET_CLEAR_TYPE_IDX
@@ -1257,16 +1266,16 @@ export class PhysicalPileStore {
       const typeBaseR = TYPE_RADIUS[tIdx];
       const radiusVal = clamp(typeBaseR * Math.sqrt(sizeMultVal), 0.22, MAX_PARTICLE_RADIUS);
 
-      // Gentle neighbor relaxation (angle of repose) so no single needle spike forms
+      // Gentle neighbor relaxation (angle of repose) so 550k items form a smooth towering mountain (~14-26m)
       const nAvg =
         (stackH[sIdx - 1] +
           stackH[sIdx + 1] +
           stackH[sIdx - stackNx] +
           stackH[sIdx + stackNx]) *
         0.25;
-      const curBase = stackH[sIdx] > nAvg + 0.65 ? nAvg + 0.65 : stackH[sIdx];
+      const curBase = stackH[sIdx] > nAvg + 0.9 ? nAvg + 0.9 : stackH[sIdx];
       const py = curBase + radiusVal * VERTICAL_SQUASH;
-      const nextH = curBase + radiusVal * 0.56;
+      const nextH = curBase + radiusVal * 0.16;
       stackH[sIdx] = nextH;
 
       xArr[idx] = px;
@@ -1566,9 +1575,9 @@ export class PhysicalPileStore {
                 const s = Math.pow(this.sizeMult[idx] || 1, 0.48) * 1.15;
                 const visHalfH = Math.max(this.radius[idx] * 0.72, 0.24 * s);
                 const topY = this.y[idx] + visHalfH;
-                // Ignore airborne/launched awake particles above the walkable envelope
-                // so the player can never ride a falling or exploding particle into the sky.
-                const isStableOrLow = this.asleep[idx] === 1 || topY <= maxWalkableY;
+                // Ignore airborne/falling awake particles above 2.0m over terrain so the player
+                // can climb the full resting pile (up to 28m) yet never ride a falling/launched particle.
+                const isStableOrLow = this.asleep[idx] === 1 || topY <= terrainY + 2.0;
                 if (isStableOrLow && topY <= maxWalkableY && topY > maxSurfaceY) {
                   maxSurfaceY = topY;
                 }
