@@ -20,8 +20,8 @@ describe('Phase I — Cutting-Edge Waste-Tech Showcase (27 Stations, 84 Material
     expect(MATERIAL_CATALOG).toHaveLength(84);
     expect(RECIPE_CATALOG).toHaveLength(70);
     expect(STATION_CLUSTERS.green_tech_lab).toBeDefined();
-    expect(STATION_CLUSTERS.green_tech_lab.centerX).toBe(-388);
-    expect(STATION_CLUSTERS.green_tech_lab.centerZ).toBe(326);
+    expect(STATION_CLUSTERS.green_tech_lab.centerX).toBe(-320);
+    expect(STATION_CLUSTERS.green_tech_lab.centerZ).toBe(286);
   });
 
   it('I2: all 10 new cutting-edge recipes conserve mass and maintain positive margin', () => {

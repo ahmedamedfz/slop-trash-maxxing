@@ -502,7 +502,7 @@ export const OJEK_PANGKALAN_STOPS: readonly OjekPangkalanStop[] = [
     id: 'ojek_klaster6',
     nameId: 'Pangkalan Ojek Klaster 6 Lab Hijau',
     nameEn: 'Green Tech Lab Ojek Post',
-    x: -380,
-    z: 300,
+    x: -348,
+    z: 304,
   },
 ] as const;

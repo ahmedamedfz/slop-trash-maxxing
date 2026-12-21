@@ -129,8 +129,8 @@ describe('Phase M1 — Post-Playtest Overhaul (M1.1–M1.4)', () => {
     }
     expect(activeCount).toBe(4);
 
-    // Step 80s so all 4 workers complete haul -> plastic_washer inbound
-    for (let t = 0; t < 800; t++) {
+    // Step 110s so all 4 workers complete haul -> relocated plastic_washer (-436, 147) inbound
+    for (let t = 0; t < 1100; t++) {
       stepWorkerLogistics(world, workers, routes, nav, 0.1, ctx);
     }
     expect(world.machines.plastic_washer.inbound.usedKg).toBeGreaterThan(0);
