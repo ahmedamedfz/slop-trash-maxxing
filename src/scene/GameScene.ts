@@ -4,8 +4,10 @@ import { DEFAULT_WORLD_TUNING } from '../sim/config/gameConfig';
 import {
   STATION_CATALOG,
   getStationPortWorldPos,
+  type StationClusterId,
   type StationId,
 } from '../sim/config/stationCatalog';
+import { CLUSTER_KIOSK_DEFS, POS_MANDOR_BOOTH_DEF } from '../sim/ecs/productionDag';
 import type { FacilityEcsWorld, LogisticsRoute, WorkerSoAStore } from '../sim/ecs/types';
 import { computeNguliEncumbrance } from '../sim/nguliCargo';
 import { PhysicalPileStore } from '../sim/pileStore';
@@ -37,6 +39,10 @@ export type ActiveStationPort =
   | { kind: 'station'; stationId: StationId; direction: 'in' | 'out'; portId: string }
   | { kind: 'staging'; pileId: 'staging_yard_central'; portId: string };
 
+export type ActiveMandorHub =
+  | { kind: 'pos_mandor'; id: 'pos_mandor_booth' }
+  | { kind: 'cluster_kiosk'; id: string; clusterId: StationClusterId };
+
 export interface GameSceneCallbacks {
   /** Kept optional for backwards compatibility; walk-over auto-pickup is strictly disabled. */
   onRequestPickTrash?: (uid: string) => void;
@@ -45,6 +51,7 @@ export interface GameSceneCallbacks {
   onActiveStationPortChange?: (port: ActiveStationPort | null) => void;
   onActiveOjekStopChange?: (stop: OjekPangkalanStop | null) => void;
   onNearbyWorkerChange?: (workerIdx: number | null) => void;
+  onActiveMandorHubChange?: (hub: ActiveMandorHub | null) => void;
   onInspectDepthTeaser: () => void;
   onTriggerSinkTrap?: (hasSharpInCell: boolean, depthMeters: number) => void;
 }
@@ -338,6 +345,7 @@ export class GameScene {
   private activeStationPortId: string | null = null;
   private activeOjekStopId: string | null = null;
   private nearbyWorkerIdx: number | null = null;
+  private activeMandorHubId: string | null = null;
 
   // Input state
   private readonly keysDown = new Set<string>();
@@ -1363,6 +1371,31 @@ export class GameScene {
       if (foundWorkerIdx !== this.nearbyWorkerIdx) {
         this.nearbyWorkerIdx = foundWorkerIdx;
         this.callbacks.onNearbyWorkerChange(foundWorkerIdx);
+      }
+    }
+
+    // M3.1: Check proximity to Pos Mandor Utama Booth & 6 Cluster Gate Kiosks
+    if (this.callbacks.onActiveMandorHubChange) {
+      let foundHub: ActiveMandorHub | null = null;
+      const mdx = this.playerX - POS_MANDOR_BOOTH_DEF.x;
+      const mdz = this.playerZ - POS_MANDOR_BOOTH_DEF.z;
+      if (mdx * mdx + mdz * mdz <= POS_MANDOR_BOOTH_DEF.radius * POS_MANDOR_BOOTH_DEF.radius) {
+        foundHub = { kind: 'pos_mandor', id: 'pos_mandor_booth' };
+      } else {
+        for (let i = 0; i < CLUSTER_KIOSK_DEFS.length; i++) {
+          const k = CLUSTER_KIOSK_DEFS[i];
+          const kdx = this.playerX - k.x;
+          const kdz = this.playerZ - k.z;
+          if (kdx * kdx + kdz * kdz <= k.radius * k.radius) {
+            foundHub = { kind: 'cluster_kiosk', id: k.id, clusterId: k.clusterId };
+            break;
+          }
+        }
+      }
+      const nextHubId = foundHub ? foundHub.id : null;
+      if (nextHubId !== this.activeMandorHubId) {
+        this.activeMandorHubId = nextHubId;
+        this.callbacks.onActiveMandorHubChange(foundHub);
       }
     }
   }

@@ -21,10 +21,12 @@ import { MATERIAL_BY_ID } from '../sim/config/materialCatalog';
 import { RECIPES_BY_STATION_ID } from '../sim/config/recipeCatalog';
 import {
   STATION_BY_ID,
+  STATION_CLUSTERS,
+  type StationClusterId,
   type StationId,
 } from '../sim/config/stationCatalog';
 import { WASTE_BY_ID } from '../sim/config/wasteCatalog';
-import type { ActiveStationPort } from '../scene/GameScene';
+import type { ActiveMandorHub, ActiveStationPort } from '../scene/GameScene';
 import {
   WORKER_VEHICLE_SPECS,
   WorkerStateCode,
@@ -52,10 +54,11 @@ export interface ContextualTrayProps {
   activePad: PadId | null;
   activeStationPort?: ActiveStationPort | null;
   activeOjekStop?: OjekPangkalanStop | null;
+  activeMandorHub?: ActiveMandorHub | null;
   nearbyWorkerIdx?: number | null;
   onDispatch: (action: SimAction) => void;
   onOpenEncyclopedia?: () => void;
-  onOpenWorkers?: () => void;
+  onOpenWorkers?: (clusterFilter?: StationClusterId | 'all') => void;
   liveFacilityWorld?: FacilityEcsWorld | null;
   liveWorkers?: WorkerSoAStore | null;
   liveRoutes?: readonly LogisticsRoute[] | null;
@@ -168,6 +171,7 @@ export function ContextualTray({
   activePad,
   activeStationPort,
   activeOjekStop,
+  activeMandorHub,
   nearbyWorkerIdx,
   onDispatch,
   onOpenEncyclopedia,
@@ -489,6 +493,60 @@ export function ContextualTray({
       </section>
     );
   }
+  // M3.1: Pos Mandor Utama & 6 Cluster Gate Kiosks [F] Semi-Diegetic Hub Card
+  if (activeMandorHub && onOpenWorkers) {
+    const isMain = activeMandorHub.kind === 'pos_mandor';
+    const cluster = !isMain ? STATION_CLUSTERS[activeMandorHub.clusterId] : null;
+    return (
+      <section
+        className={`pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl border border-sky-400/50 p-3.5 sm:bottom-5 ${UI_THEME.cardSurface}`}
+      >
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/25 text-sky-300 ring-1 ring-sky-400/40">
+            <Bot className="h-4 w-4" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h3 className="truncate text-sm font-extrabold text-white">
+              {isMain
+                ? lang === 'id'
+                  ? 'Pos Mandor Utama // Logistik'
+                  : 'Main Foreman Booth // Logistics'
+                : lang === 'id'
+                  ? `Kios Terminal · ${cluster?.nameId}`
+                  : `Terminal Kiosk · ${cluster?.nameEn}`}
+            </h3>
+            <p className="text-[11px] text-slate-300">
+              {isMain
+                ? lang === 'id'
+                  ? 'Buka Interactive Production DAG Studio & Manajemen Armada Pekerja.'
+                  : 'Open Interactive Production DAG Studio & Worker Fleet Manager.'
+                : lang === 'id'
+                  ? 'Lihat DAG Produksi, buffer IN/OUT, & upgrade stasiun klaster ini.'
+                  : 'Inspect Production DAG, IN/OUT buffers, & upgrade stations in this cluster.'}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => onOpenWorkers(isMain ? 'all' : activeMandorHub.clusterId)}
+          className="mt-2.5 flex min-h-[40px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-sky-300 to-sky-500 px-3 py-2 text-xs font-black text-slate-950 shadow transition hover:from-sky-200 hover:to-sky-400 active:scale-95"
+        >
+          <Keycap />
+          <Bot className="h-4 w-4" />
+          <span>
+            {lang === 'id'
+              ? isMain
+                ? 'Buka DAG Studio & Armada'
+                : 'Buka DAG Klaster Ini'
+              : isMain
+                ? 'Open DAG Studio & Fleet'
+                : 'Open Cluster DAG'}
+          </span>
+        </button>
+      </section>
+    );
+  }
+
   // M1.4: 3D Worker Proximity [F] Interaction Card
   if (
     nearbyWorkerIdx !== null &&
@@ -792,7 +850,7 @@ export function ContextualTray({
             {onOpenWorkers && (
               <button
                 type="button"
-                onClick={onOpenWorkers}
+                onClick={() => onOpenWorkers()}
                 className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3 py-1.5 text-xs font-black text-slate-950 shadow transition hover:bg-amber-300 active:scale-95"
               >
                 <Bot className="h-3.5 w-3.5" />

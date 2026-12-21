@@ -10,6 +10,7 @@ import {
 import {
   GameScene,
   registerAssetOverride,
+  type ActiveMandorHub,
   type ActiveStationPort,
   type PlayerScreenAnchor,
 } from './scene';
@@ -19,6 +20,7 @@ import {
   DEFAULT_GAME_CONFIG,
   MILESTONES,
   PHASE1_ACTIVE_WASTE,
+  POS_MANDOR_BOOTH_DEF,
   RECIPES_BY_STATION_ID,
   STATION_BY_ID,
   WASTE_BY_ID,
@@ -73,6 +75,7 @@ import {
   STATION_CATALOG,
   type OjekPangkalanStop,
   type OfftakerContract,
+  type StationClusterId,
   type StationId,
   type WeatherKind,
   type WeatherState,
@@ -194,6 +197,8 @@ export default function App() {
   const [logisticsRevision, setLogisticsRevision] = useState<number>(0);
   const [activeStationPort, setActiveStationPort] = useState<ActiveStationPort | null>(null);
   const [activeOjekStop, setActiveOjekStop] = useState<OjekPangkalanStop | null>(null);
+  const [activeMandorHub, setActiveMandorHub] = useState<ActiveMandorHub | null>(null);
+  const [dagClusterFilter, setDagClusterFilter] = useState<StationClusterId | 'all'>('all');
   const [nearbyWorkerIdx, setNearbyWorkerIdx] = useState<number | null>(null);
   const [debugOpen, setDebugOpen] = useState<boolean>(false);
   const [debugUnlimitedMoney, setDebugUnlimitedMoney] = useState<boolean>(false);
@@ -577,6 +582,9 @@ export default function App() {
       },
       onActiveOjekStopChange: (stop) => {
         setActiveOjekStop(stop);
+      },
+      onActiveMandorHubChange: (hub) => {
+        setActiveMandorHub(hub);
       },
       onNearbyWorkerChange: (idx) => {
         setNearbyWorkerIdx(idx);
@@ -1014,6 +1022,15 @@ export default function App() {
       return;
     }
 
+    // 4b. M3.1: Pos Mandor Utama & 6 Cluster Gate Kiosks [F] Semi-Diegetic Hub
+    if (activeMandorHub) {
+      setDagClusterFilter(
+        activeMandorHub.kind === 'cluster_kiosk' ? activeMandorHub.clusterId : 'all',
+      );
+      setWorkersModalOpen(true);
+      return;
+    }
+
     // 5. Nearby 3D Worker [F] Quick Action (Patch Flat Tire or Give Coffee)
     if (
       nearbyWorkerIdx !== null &&
@@ -1213,6 +1230,7 @@ export default function App() {
   }, [
     activePad,
     activeRackId,
+    activeMandorHub,
     activeStationPort,
     clampedPickupIdx,
     clampedRackIdx,
@@ -1631,12 +1649,21 @@ export default function App() {
         activePad={activePad}
         activeStationPort={activeStationPort}
         activeOjekStop={activeOjekStop}
+        activeMandorHub={activeMandorHub}
         nearbyWorkerIdx={nearbyWorkerIdx}
         onDispatch={handleDispatch}
         onOpenEncyclopedia={() => setEncyclopediaOpen(true)}
-        onOpenWorkers={() => {
-          if (isTier25Unlocked(facilityWorldRef.current, gameState.totalClearedKg)) {
+        onOpenWorkers={(clusterFilter = 'all') => {
+          if (activeMandorHub || debugOpen || debugUnlimitedRef.current) {
+            setDagClusterFilter(clusterFilter);
             setWorkersModalOpen(true);
+          } else if (isTier25Unlocked(facilityWorldRef.current, gameState.totalClearedKg)) {
+            pushToast(
+              lang === 'id'
+                ? 'Datangi Pos Mandor atau Kios Gerbang Klaster [F] untuk membuka DAG & Manajemen Pekerja!'
+                : 'Visit the Foreman Booth or a Cluster Gate Kiosk [F] to open DAG & Worker Manager!',
+              'info',
+            );
           } else {
             pushToast(
               lang === 'id'
@@ -1963,12 +1990,28 @@ export default function App() {
       {/* Compact Worker Hub pill trigger (F0d: gated until Tier 2.5!) */}
       {(() => {
         const unlocked25 = isTier25Unlocked(facilityWorldRef.current, gameState.totalClearedKg);
-  return (
+        const distMandor = Math.round(
+          Math.hypot(
+            gameState.player.x - POS_MANDOR_BOOTH_DEF.x,
+            gameState.player.z - POS_MANDOR_BOOTH_DEF.z,
+          ),
+        );
+        return (
           <button
             type="button"
             onClick={() => {
-              if (unlocked25) {
+              if (activeMandorHub || debugOpen || debugUnlimitedRef.current) {
+                setDagClusterFilter(
+                  activeMandorHub?.kind === 'cluster_kiosk' ? activeMandorHub.clusterId : 'all',
+                );
                 setWorkersModalOpen(true);
+              } else if (unlocked25) {
+                pushToast(
+                  lang === 'id'
+                    ? `Datangi Pos Mandor (${distMandor}m) atau Kios Gerbang Klaster [F] untuk membuka DAG & Manajemen Pekerja!`
+                    : `Visit Foreman Booth (${distMandor}m) or a Cluster Gate Kiosk [F] to open DAG & Worker Manager!`,
+                  'info',
+                );
               } else {
                 pushToast(
                   lang === 'id'
@@ -1987,8 +2030,8 @@ export default function App() {
             <span>
               {unlocked25
                 ? lang === 'id'
-                  ? 'Pekerja'
-                  : 'Workers'
+                  ? `Pos Mandor · ${distMandor}m`
+                  : `Foreman · ${distMandor}m`
                 : lang === 'id'
                   ? 'Pekerja (Tier 2.5)'
                   : 'Workers (Tier 2.5)'}
@@ -2012,8 +2055,51 @@ export default function App() {
         workers={workersRef.current!}
         routes={routesRef.current}
         revision={logisticsRevision}
+        initialClusterFilter={dagClusterFilter}
         onClose={() => setWorkersModalOpen(false)}
         onSetShowRoutes={(visible) => sceneRef.current?.setShowLogisticsRoutes(visible)}
+        onUnlockOrUpgradeStation={(stationId) => {
+          if (facilityWorldRef.current) {
+            stateRef.current = {
+              ...stateRef.current,
+              facilityWorld: serializeFacilityWorld(facilityWorldRef.current),
+            };
+          }
+          handleDispatch({ type: 'BUY_STATION_UPGRADE', stationId });
+          const nextW = hydrateFacilityWorld(stateRef.current.facilityWorld);
+          facilityWorldRef.current = nextW;
+          sceneRef.current?.setFacilityRuntime(nextW, workersRef.current, routesRef.current);
+          setLogisticsRevision((r) => r + 1);
+        }}
+        onSetStationMode={(stationId, mode) => {
+          if (facilityWorldRef.current) {
+            facilityWorldRef.current.machines[stationId].activeMode = mode;
+            stateRef.current = {
+              ...stateRef.current,
+              facilityWorld: serializeFacilityWorld(facilityWorldRef.current),
+            };
+            setLogisticsRevision((r) => r + 1);
+          }
+        }}
+        onRetrievePort={(portId, materialId, kg) => {
+          if (facilityWorldRef.current) {
+            stateRef.current = {
+              ...stateRef.current,
+              facilityWorld: serializeFacilityWorld(facilityWorldRef.current),
+            };
+          }
+          const res = dispatchAction(stateRef.current, { type: 'RETRIEVE_PORT', portId, materialId, kg });
+          const evt = res.events.find((e) => e.type === 'PORT_PICKED_UP');
+          const pickedKg = evt && 'kg' in evt ? evt.kg : 0;
+          if (pickedKg <= 0) return;
+          stateRef.current = res.state;
+          setGameState(res.state);
+          const nextW = hydrateFacilityWorld(res.state.facilityWorld);
+          facilityWorldRef.current = nextW;
+          playPickup();
+          sceneRef.current?.setFacilityRuntime(nextW, workersRef.current, routesRef.current);
+          setLogisticsRevision((r) => r + 1);
+        }}
         workerPpeUnlocked={workerPpeUnlocked}
         whistleCooldownSec={whistleCooldownUi}
         onUpgradeWorkerPpe={(wIdx) => {

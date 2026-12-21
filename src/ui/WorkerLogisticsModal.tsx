@@ -1,18 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowRight,
   Plus,
   Route,
-  Sparkles,
-  Trash2,
   Truck,
   Users,
   X,
 } from 'lucide-react';
-import { STATION_CATALOG, type StationId } from '../sim/config/stationCatalog';
-import { CENTRAL_STAGING_PILE_ID } from '../sim/ecs/facilityWorld';
-import { LANDFILL_ZONE_EXCAVATION_SPECS } from '../sim/ecs/logisticsSystem';
+import { STATION_CATALOG, type StationClusterId, type StationId } from '../sim/config/stationCatalog';
+import { ProductionDagStudio } from './ProductionDagStudio';
 import {
   WORKER_VEHICLE_SPECS,
   WorkerStateCode,
@@ -20,7 +16,6 @@ import {
   WorkerVehicleTier,
   type FacilityEcsWorld,
   type LogisticsRoute,
-  type PortRef,
   type WorkerSoAStore,
 } from '../sim/ecs/types';
 import { WORKER_PPE_COSTS, getWorkerDisplayName } from '../sim/ecs/workerSystem';
@@ -91,56 +86,14 @@ export interface WorkerLogisticsModalProps {
   /** Phase G2: Peluit Mandor ([V]) trigger & remaining cooldown. */
   whistleCooldownSec?: number;
   onTriggerWhistle?: () => void;
+  /** M3.1 & M3.2: Cluster filter when opened from a Cluster Kiosk + Node Inspector handlers. */
+  initialClusterFilter?: StationClusterId | 'all';
+  onUnlockOrUpgradeStation?: (stationId: StationId) => void;
+  onSetStationMode?: (stationId: StationId, mode: string) => void;
+  onRetrievePort?: (portId: string, materialId: string, kg: number) => void;
 }
 
 type ModalTab = 'routes' | 'fleet';
-
-function encodePortRef(ref: PortRef): string {
-  if (ref.kind === 'landfill_zone') return `landfill:${ref.zoneIdx}`;
-  if (ref.kind === 'staging_pile') return `staging:${ref.pileId}`;
-  if (ref.kind === 'offtaker') return `offtaker:${ref.buyerId}`;
-  return `${ref.kind}:${ref.stationId}`;
-}
-
-function decodePortRef(encoded: string, isSource: boolean): PortRef {
-  const [kind, id] = encoded.split(':');
-  if (kind === 'landfill') {
-    const zIdx = Number(id) || 0;
-    const spec = LANDFILL_ZONE_EXCAVATION_SPECS[zIdx] ?? LANDFILL_ZONE_EXCAVATION_SPECS[0];
-    return {
-      kind: 'landfill_zone',
-      zoneIdx: spec.zoneIdx,
-      targetItemIds: spec.targetItemIds,
-    };
-  }
-  if (kind === 'staging') {
-    return { kind: 'staging_pile', pileId: id || CENTRAL_STAGING_PILE_ID };
-  }
-  if (kind === 'offtaker') {
-    return {
-      kind: 'offtaker',
-      buyerId: (id as 'lapak_loak' | 'pengepul_besar' | 'pabrik_offtaker' | 'pemda_b3') || 'pengepul_besar',
-    };
-  }
-  if (isSource) {
-    return { kind: 'machine_out', stationId: id as StationId };
-  }
-  return { kind: 'machine_in', stationId: id as StationId };
-}
-
-function describePortRef(ref: PortRef, lang: Language): string {
-  if (ref.kind === 'landfill_zone') {
-    const z = LANDFILL_ZONE_EXCAVATION_SPECS[ref.zoneIdx] ?? LANDFILL_ZONE_EXCAVATION_SPECS[0];
-    return lang === 'id' ? z.labelId : z.labelEn;
-  }
-  if (ref.kind === 'staging_pile') return lang === 'id' ? 'Gudang Antara Pusat' : 'Central Staging Yard';
-  if (ref.kind === 'offtaker') return lang === 'id' ? 'Pengepul / Offtaker' : 'Collector / Offtaker';
-  const def = STATION_CATALOG.find((s) => s.id === ref.stationId);
-  const name = def ? (lang === 'id' ? def.nameId : def.nameEn) : ref.stationId;
-  return ref.kind === 'machine_in'
-    ? `${name} (${lang === 'id' ? 'In' : 'In'})`
-    : `${name} (${lang === 'id' ? 'Out' : 'Out'})`;
-}
 
 export function WorkerLogisticsModal({
   open,
@@ -164,10 +117,12 @@ export function WorkerLogisticsModal({
   onUpgradeAllWorkersPpe,
   whistleCooldownSec = 0,
   onTriggerWhistle,
+  initialClusterFilter = 'all',
+  onUnlockOrUpgradeStation,
+  onSetStationMode,
+  onRetrievePort,
 }: WorkerLogisticsModalProps) {
   const [tab, setTab] = useState<ModalTab>('routes');
-  const [newSource, setNewSource] = useState('landfill:0');
-  const [newDest, setNewDest] = useState('machine_in:plastic_washer');
 
   useEffect(() => {
     if (!open) return;
@@ -194,39 +149,15 @@ export function WorkerLogisticsModal({
     (st) => world.machines[st.id]?.status === 'OUTPUT_BLOCKED',
   );
 
-  const countAssigned = (routeIdx: number): number => {
-    let n = 0;
-    for (let i = 0; i < workers.count; i++) {
-      if (workers.alive[i] && workers.assignedRouteIdx[i] === routeIdx) n++;
-    }
-    return n;
-  };
-
   let flexPoolCount = 0;
   for (let i = 0; i < workers.count; i++) {
     if (workers.alive[i] && workers.assignedRouteIdx[i] === -1) flexPoolCount++;
   }
 
-  const handleCreateRoute = () => {
-    const src = decodePortRef(newSource, true);
-    const dst = decodePortRef(newDest, false);
-    if (encodePortRef(src) === encodePortRef(dst)) return;
-    onAddRoute({
-      routeId: `route_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-      label: `${describePortRef(src, lang)} → ${describePortRef(dst, lang)}`,
-      source: src,
-      destination: dst,
-      materialFilter: [],
-      priority: 2,
-      minDispatchKg: 5,
-      enabled: true,
-    });
-  };
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-3 backdrop-blur-sm">
       <div
-        className={`flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl ${UI_THEME.cardBorder} ${UI_THEME.cardSurface}`}
+        className={`flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl ${UI_THEME.cardBorder} ${UI_THEME.cardSurface}`}
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/15 px-4 py-3">
@@ -235,8 +166,8 @@ export function WorkerLogisticsModal({
             <div>
               <h2 className="text-sm font-black tracking-wide text-white">
                 {lang === 'id'
-                  ? 'Pos Pekerja & Logistik (Tanpa Conveyor)'
-                  : 'Worker Hub & Logistics (No Conveyor)'}
+                  ? 'Pos Mandor · Production DAG & Armada Pekerja'
+                  : 'Foreman Hub · Production DAG & Worker Fleet'}
               </h2>
               <p className="text-[11px] text-slate-300">
                 {lang === 'id'
@@ -279,7 +210,7 @@ export function WorkerLogisticsModal({
             }`}
           >
             <Route className="h-3.5 w-3.5" />
-            {lang === 'id' ? `Rute Logistik (${routes.length})` : `Logistics Routes (${routes.length})`}
+            {lang === 'id' ? `Production DAG (${routes.length})` : `Production DAG (${routes.length})`}
           </button>
           <button
             type="button"
@@ -298,148 +229,21 @@ export function WorkerLogisticsModal({
         {/* Body */}
         <div className="flex-1 space-y-3 overflow-y-auto p-4">
           {tab === 'routes' ? (
-            <>
-              {/* 3-Click Route Creator */}
-              <div className="rounded-xl border border-white/15 bg-slate-900/70 p-3">
-                <div className="mb-2 text-[11px] font-black uppercase tracking-wider text-emerald-300">
-                  {lang === 'id' ? 'Buat Rute Baru (3-Klik)' : 'Create Route (3-Click)'}
-                </div>
-                <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[1fr_auto_1fr_auto]">
-                  <select
-                    value={newSource}
-                    onChange={(e) => setNewSource(e.target.value)}
-                    className="min-w-0 w-full rounded-lg border border-white/20 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
-                  >
-                    {LANDFILL_ZONE_EXCAVATION_SPECS.map((z) => (
-                      <option key={`src_z${z.zoneIdx}`} value={`landfill:${z.zoneIdx}`}>
-                        {lang === 'id'
-                          ? `Ambil: ${z.labelId} (${z.strataLabelId})`
-                          : `From: ${z.labelEn} (${z.strataLabelEn})`}
-                      </option>
-                    ))}
-                    <option value={`staging:${CENTRAL_STAGING_PILE_ID}`}>
-                      {lang === 'id' ? 'Ambil: Gudang Antara Pusat' : 'From: Central Staging Yard'}
-                    </option>
-                    {STATION_CATALOG.map((st) => (
-                      <option key={`src_${st.id}`} value={`machine_out:${st.id}`}>
-                        {lang === 'id' ? `Out: ${st.nameId}` : `Out: ${st.nameEn}`}
-                      </option>
-                    ))}
-                  </select>
-                  <ArrowRight className="mx-auto hidden h-4 w-4 text-slate-400 sm:block" />
-                  <select
-                    value={newDest}
-                    onChange={(e) => setNewDest(e.target.value)}
-                    className="min-w-0 w-full rounded-lg border border-white/20 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
-                  >
-                    <option value="offtaker:pengepul_besar">
-                      {lang === 'id' ? 'Jual: Pengepul / Offtaker' : 'Sell: Collector / Offtaker'}
-                    </option>
-                    <option value={`staging:${CENTRAL_STAGING_PILE_ID}`}>
-                      {lang === 'id' ? 'Simpan: Gudang Antara Pusat' : 'Store: Central Staging Yard'}
-                    </option>
-                    {STATION_CATALOG.map((st) => (
-                      <option key={`dst_${st.id}`} value={`machine_in:${st.id}`}>
-                        {lang === 'id' ? `In: ${st.nameId}` : `In: ${st.nameEn}`}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={handleCreateRoute}
-                    className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-black text-slate-950 transition hover:bg-emerald-400"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    {lang === 'id' ? 'Tambah' : 'Add'}
-                  </button>
-                </div>
-
-                {/* Educational Presets */}
-                <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-slate-400">
-                    <Sparkles className="h-3 w-3 text-amber-300" />
-                    {lang === 'id' ? 'Preset Edukatif:' : 'Educational Presets:'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onApplyPreset('pet_chain')}
-                    className="rounded-md border border-sky-400/40 bg-sky-500/15 px-2 py-1 text-[11px] font-bold text-sky-200 transition hover:bg-sky-500/25"
-                  >
-                    {lang === 'id' ? 'Rantai PET Lengkap' : 'Full PET Chain'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onApplyPreset('organic_bsf_biofuel')}
-                    className="rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2 py-1 text-[11px] font-bold text-emerald-200 transition hover:bg-emerald-500/25"
-                  >
-                    {lang === 'id' ? 'Organik BSF → Biodiesel' : 'Organic BSF → Biodiesel'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Route List */}
-              {routes.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-white/15 py-6 text-center text-xs text-slate-400">
-                  {lang === 'id'
-                    ? 'Belum ada rute aktif. Tambah rute di atas atau pilih Preset Edukatif.'
-                    : 'No active routes yet. Create one above or load an Educational Preset.'}
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {routes.map((route, idx) => {
-                    const assigned = countAssigned(idx);
-                    return (
-                      <div
-                        key={route.routeId}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/15 bg-slate-900/60 px-3 py-2"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-bold text-white">
-                            {describePortRef(route.source, lang)} →{' '}
-                            {describePortRef(route.destination, lang)}
-                          </div>
-                          <div className="text-[10px] text-slate-400">
-                            {lang === 'id' ? 'Min angkut' : 'Min haul'}: {route.minDispatchKg} kg
-                            {route.materialFilter.length > 0
-                              ? ` • ${route.materialFilter.join(', ')}`
-                              : ''}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => onAdjustRouteWorkers(idx, -1)}
-                            disabled={assigned <= 0}
-                            className="h-6 w-6 rounded bg-white/10 text-xs font-black text-white disabled:opacity-35"
-                          >
-                            -
-                          </button>
-                          <span className="min-w-[2.2rem] text-center font-mono text-xs font-bold text-amber-300">
-                            {assigned}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => onAdjustRouteWorkers(idx, 1)}
-                            disabled={flexPoolCount <= 0}
-                            className="h-6 w-6 rounded bg-white/10 text-xs font-black text-white disabled:opacity-35"
-                          >
-                            +
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onRemoveRoute(idx)}
-                            className="ml-1 rounded p-1 text-rose-300 transition hover:bg-rose-500/20"
-                            aria-label={lang === 'id' ? 'Hapus rute' : 'Remove route'}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </>
+            <ProductionDagStudio
+              lang={lang}
+              rupiah={rupiah}
+              world={world}
+              workers={workers}
+              routes={routes}
+              initialClusterFilter={initialClusterFilter}
+              onAddRoute={onAddRoute}
+              onRemoveRoute={onRemoveRoute}
+              onAdjustRouteWorkers={onAdjustRouteWorkers}
+              onApplyPreset={onApplyPreset}
+              onUnlockOrUpgradeStation={onUnlockOrUpgradeStation}
+              onSetStationMode={onSetStationMode}
+              onRetrievePort={onRetrievePort}
+            />
           ) : (
             <>
               {/* Hire Worker Bar */}

@@ -15,6 +15,7 @@ export * from './ecs/machineSystem';
 export * from './ecs/navGraph';
 export * from './ecs/logisticsSystem';
 export * from './ecs/workerSystem';
+export * from './ecs/productionDag';
 export * from './nguliCargo';
 export * from './weatherSystem';
 export * from './offtakerContracts';

@@ -9,6 +9,7 @@ export {
 } from './assetRegistry';
 export {
   GameScene,
+  type ActiveMandorHub,
   type ActiveStationPort,
   type GameSceneCallbacks,
   type GameSceneOptions,

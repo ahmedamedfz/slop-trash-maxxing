@@ -12,6 +12,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { STATION_CLUSTERS } from '../sim/config/stationCatalog';
+import { POS_MANDOR_BOOTH_DEF } from '../sim/ecs/productionDag';
 import { UI_THEME } from './theme';
 
 export interface DebugOverlayProps {
@@ -38,6 +39,7 @@ const SIM_SPEED_OPTIONS = [1, 4, 10] as const;
 
 const TELEPORTS: ReadonlyArray<{ label: string; x: number; z: number }> = [
   { label: 'ZONA 1', x: -452, z: -32 },
+  { label: 'Pos Mandor', x: POS_MANDOR_BOOTH_DEF.x - 2, z: POS_MANDOR_BOOTH_DEF.z },
   { label: 'Lapak', x: -502, z: 54 },
   { label: 'Singgah', x: -476, z: 52 },
   { label: 'Warung', x: -514, z: 22 },

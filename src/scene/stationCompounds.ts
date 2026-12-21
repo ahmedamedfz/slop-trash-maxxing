@@ -8,6 +8,7 @@ import {
   type StationClusterId,
   type StationId,
 } from '../sim/config/stationCatalog';
+import { CLUSTER_KIOSK_DEFS, POS_MANDOR_BOOTH_DEF } from '../sim/ecs/productionDag';
 import type { FacilityEcsWorld, MachineRunStatus, SerializedFacilityWorld } from '../sim/ecs/types';
 
 const _dummy = new THREE.Object3D();
@@ -182,6 +183,38 @@ function createAccLv5Geometry(): THREE.BufferGeometry {
   const b = createPartBuilder();
   b.box(1.8, 0.1, 1.1, -0.8, 4.9, -0.2, '#1d4ed8', -0.2, 0, 0);
   b.cyl(0.18, 0.24, 0.75, 8, 1.4, 5.05, 0.6, '#f59e0b');
+  return b.build();
+}
+
+function createPosMandorBoothGeometry(): THREE.BufferGeometry {
+  const b = createPartBuilder();
+  // Concrete slab & half-brick walls
+  b.box(4.2, 0.16, 3.2, 0, 0.08, 0, '#64748b');
+  b.box(4.0, 1.1, 0.2, 0, 0.63, -1.45, '#94a3b8');
+  b.box(0.2, 1.1, 2.8, -1.95, 0.63, -0.1, '#94a3b8');
+  b.box(0.2, 1.1, 2.8, 1.95, 0.63, -0.1, '#94a3b8');
+  // 4 wood corner posts
+  b.box(0.14, 2.7, 0.14, -1.95, 1.43, -1.45, '#92400e');
+  b.box(0.14, 2.7, 0.14, 1.95, 1.43, -1.45, '#92400e');
+  b.box(0.14, 2.7, 0.14, -1.95, 1.43, 1.45, '#92400e');
+  b.box(0.14, 2.7, 0.14, 1.95, 1.43, 1.45, '#92400e');
+  // Sloped corrugated roof + yellow fascia signboard
+  b.box(4.6, 0.12, 3.6, 0, 2.85, 0, '#cbd5e1', -0.12, 0, 0);
+  b.box(2.4, 0.45, 0.08, 0, 2.55, 1.65, '#facc15');
+  // Wood desk + cyan blueprint monitor + blue water gallon + yellow/black portal barrier
+  b.box(1.8, 0.8, 0.7, 0, 0.56, -0.45, '#b45309');
+  b.box(0.9, 0.55, 0.08, 0, 1.25, -0.5, '#38bdf8');
+  b.cyl(0.22, 0.22, 0.52, 8, 1.3, 1.2, -0.6, '#0ea5e9');
+  b.box(2.2, 0.14, 0.14, -1.6, 1.05, 1.4, '#facc15');
+  return b.build();
+}
+
+function createClusterKioskGeometry(): THREE.BufferGeometry {
+  const b = createPartBuilder();
+  b.box(1.1, 0.12, 0.9, 0, 0.06, 0, '#475569');
+  b.box(0.55, 1.5, 0.45, 0, 0.82, 0, '#1e293b');
+  b.box(0.85, 0.58, 0.08, 0, 1.55, 0.18, '#38bdf8', -0.35, 0, 0);
+  b.box(1.3, 0.08, 1.1, 0, 2.25, 0, '#ffffff', -0.15, 0, 0);
   return b.build();
 }
 
@@ -417,6 +450,37 @@ export class StationCompoundsManager {
     this.materials.push(atlas.mat);
     this.textures.push(atlas.texture);
     this.group.add(atlas.mesh);
+
+    // 7. Pos Mandor Utama Booth (1 draw call)
+    const mandorGeo = createPosMandorBoothGeometry();
+    this.geometries.push(mandorGeo);
+    const mandorMesh = new THREE.Mesh(mandorGeo, sharedMat);
+    mandorMesh.position.set(POS_MANDOR_BOOTH_DEF.x, 0, POS_MANDOR_BOOTH_DEF.z);
+    mandorMesh.rotation.y = POS_MANDOR_BOOTH_DEF.yaw;
+    mandorMesh.castShadow = true;
+    mandorMesh.receiveShadow = true;
+    this.group.add(mandorMesh);
+
+    // 8. 6 Cluster Gate Kiosks (1 InstancedMesh draw call)
+    const kioskGeo = createClusterKioskGeometry();
+    this.geometries.push(kioskGeo);
+    const kioskInst = new THREE.InstancedMesh(kioskGeo, sharedMat, CLUSTER_KIOSK_DEFS.length);
+    kioskInst.castShadow = true;
+    kioskInst.receiveShadow = true;
+    kioskInst.frustumCulled = false;
+    for (let i = 0; i < CLUSTER_KIOSK_DEFS.length; i++) {
+      const k = CLUSTER_KIOSK_DEFS[i];
+      _dummy.position.set(k.x, 0, k.z);
+      _dummy.rotation.set(0, k.yaw, 0);
+      _dummy.scale.set(1, 1, 1);
+      _dummy.updateMatrix();
+      kioskInst.setMatrixAt(i, _dummy.matrix);
+      _tmpCol.set(STATION_CLUSTERS[k.clusterId].accentHex);
+      kioskInst.setColorAt(i, _tmpCol);
+    }
+    kioskInst.instanceMatrix.needsUpdate = true;
+    if (kioskInst.instanceColor) kioskInst.instanceColor.needsUpdate = true;
+    this.group.add(kioskInst);
   }
 
   public sync(
