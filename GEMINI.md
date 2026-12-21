@@ -13,6 +13,7 @@ Dokumen ini adalah **aturan operasional wajib** bagi setiap AI Coding / Builder 
 - **Builder / Coding Agent:**
   - Mengeksekusi task secara berurutan dari [`PROJECT_CHECKLIST.md`](./PROJECT_CHECKLIST.md) mengikuti spesifikasi teknis di [`research/`](./research/README.md) dan [`docs/superpowers/specs/2026-12-15-bantar-gebang-trash-tycoon-design.md`](./docs/superpowers/specs/2026-12-15-bantar-gebang-trash-tycoon-design.md).
   - **Wajib memelihara `PROJECT_CHECKLIST.md`** di awal dan akhir setiap pekerjaan serta melampirkan Proof of Work lengkap.
+  - **WAJIB Delegasi Berpikir via `/thinking-delegation`:** Untuk seluruh urusan **per-PM-an** (prioritas, scope, review PoW), **Research & Game Design**, **Review Decision** (trade-off arsitektur/bug/balancing), **DAN Desain Aset Three.js** (struktur geometri procedural/low-poly, siluet 7 archetype stasiun, aksesoris upgrade Lv.1–5, karakter pekerja manusia bercaping, kendaraan baru, serta Pos Mandor & Kios Klaster agar selaras dengan referensi Nano Banana di `research/diagrams/` & budget `< 80` draw calls), Builder Agent **WAJIB** mendelegasikan pemikiran ke **PM & Game Researcher (Gemini)** menggunakan agent skill `/thinking-delegation` sebelum mengeksekusi desain baru atau mengambil keputusan desain sendiri.
 
 ---
 
@@ -82,4 +83,5 @@ Setiap kali Builder Agent men-submit Proof of Work (atau Owner meminta review ha
 - **Logistik Pekerja Tanpa Conveyor Belt:** `research/04-worker-logistics-no-conveyor-design.md`
 - **Roadmap Eksekusi Coding Agent (Phase A–E):** `research/05-implementation-roadmap-for-coding-agent.md`
 - **Refleksi Celah Part 1 (Tier 2.5) & Ekspansi Phase F–K:** `research/06-part1-tier25-gap-reflection-and-expansion-plan.md`
+- **Post-Playtest Overhaul, Pos Mandor Semi-Diegetic, Relayout 6 Klaster & 7 Archetype Stasiun (`Phase M1–M3`):** `research/07-post-playtest-overhaul-and-station-archetypes.md` (`research/diagrams/station_ref_01..04*.jpg`)
 - **Desain Spec Awal (Phase 1–2):** `docs/superpowers/specs/2026-12-15-bantar-gebang-trash-tycoon-design.md`

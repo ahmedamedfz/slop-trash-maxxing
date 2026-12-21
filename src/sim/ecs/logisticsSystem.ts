@@ -10,6 +10,7 @@ import {
 } from './navGraph';
 import {
   WorkerStateCode,
+  WorkerStatusReason,
   type FacilityEcsWorld,
   type LogisticsRoute,
   type PortBuffer,
@@ -106,6 +107,8 @@ export interface LandfillPileAdapter {
   queryNearbyIndices(x: number, z: number, radius: number, outIndices: number[]): number;
   getItemId(idx: number): string;
   removeItem(idx: number): { itemId: string; kg: number } | null;
+  /** Phase M1.1: Direct heightfield depletion fallback when chunk >38m from player is unloaded. */
+  depleteHeightfieldFallback?(x: number, z: number, kg: number): number;
 }
 
 // Precomputed station accepted-material lookup (zero allocation in hot-loop)
@@ -306,7 +309,9 @@ export function releaseWorkerReservations(
 // Reusable scratch variables to avoid allocations in hot-loop
 let scratchPickMatIdx = -1;
 let scratchPickQty = 0;
+let scratchPickFailReason: WorkerStatusReason = WorkerStatusReason.NONE;
 const scratchPileIndices: number[] = [];
+const scratchRouteIdleCounts = new Uint16Array(64);
 
 function canDestAcceptMaterial(ref: PortRef, materialId: string): boolean {
   if (ref.kind === 'machine_in') {
@@ -320,37 +325,53 @@ function tryPickRouteCargo(
   route: LogisticsRoute,
   carryMaxKg: number,
   pileStore?: LandfillPileAdapter,
+  routeShareCount = 1,
 ): boolean {
   scratchPickMatIdx = -1;
   scratchPickQty = 0;
+  scratchPickFailReason = WorkerStatusReason.NONE;
 
   if (!route.enabled) return false;
 
   // Compute destination unreserved free capacity
   const dstPort = resolvePortBuffer(world, route.destination);
   if (route.destination.kind === 'machine_in') {
-    if (world.machines[route.destination.stationId].level <= 0) return false;
+    if (world.machines[route.destination.stationId].level <= 0) {
+      scratchPickFailReason = WorkerStatusReason.WAITING_DEST_FULL;
+      return false;
+    }
   }
   const dstFree = dstPort
     ? Math.max(0, dstPort.maxKg - dstPort.usedKg - dstPort.reservedInKg)
-    : carryMaxKg;
+    : carryMaxKg * Math.max(1, routeShareCount);
   if (dstFree + MASS_EPSILON < route.minDispatchKg || dstFree <= MASS_EPSILON) {
+    scratchPickFailReason = WorkerStatusReason.WAITING_DEST_FULL;
     return false;
   }
 
-  const maxHaul = Math.min(carryMaxKg, dstFree);
+  // Phase M1.1: Share remaining destination capacity proportionally among workers on same route
+  // so Worker #1 does not monopolize dstPort.reservedInKg and starve #2, #3, #4!
+  const sharedCap =
+    routeShareCount > 1 && dstPort
+      ? Math.max(route.minDispatchKg, dstFree / routeShareCount)
+      : dstFree;
+  const maxHaul = Math.min(carryMaxKg, dstFree, sharedCap);
 
-  // Case A: Landfill zone source (ZONA 1 front toe)
+  // Case A: Landfill zone source (ZONA 1-5)
   if (route.source.kind === 'landfill_zone') {
+    const zSpec = getLandfillZoneSpec(route.source.zoneIdx);
     const filter =
       route.materialFilter.length > 0 ? route.materialFilter : route.source.targetItemIds;
-    if (filter.length === 0) return false;
+    if (filter.length === 0) {
+      scratchPickFailReason = WorkerStatusReason.WAITING_SOURCE_EMPTY;
+      return false;
+    }
 
     if (pileStore) {
       scratchPileIndices.length = 0;
       const found = pileStore.queryNearbyIndices(
-        LANDFILL_ZONA1_POS_X,
-        LANDFILL_ZONA1_POS_Z,
+        zSpec.anchorX,
+        zSpec.anchorZ,
         24,
         scratchPileIndices,
       );
@@ -367,6 +388,21 @@ function tryPickRouteCargo(
           return true;
         }
       }
+
+      // Phase M1.1: Chunk >38m away from player is unloaded -> fall back to heightfield strata!
+      if (found === 0 && pileStore.depleteHeightfieldFallback) {
+        for (let i = 0; i < filter.length; i++) {
+          const matId = filter[i];
+          if (!canDestAcceptMaterial(route.destination, matId)) continue;
+          const mIdx = MATERIAL_INDEX_BY_ID[matId];
+          if (mIdx === undefined) continue;
+          scratchPickMatIdx = mIdx;
+          scratchPickQty = maxHaul;
+          return true;
+        }
+      }
+
+      scratchPickFailReason = WorkerStatusReason.WAITING_SOURCE_EMPTY;
       return false;
     }
 
@@ -380,14 +416,19 @@ function tryPickRouteCargo(
       scratchPickQty = maxHaul;
       return true;
     }
+    scratchPickFailReason = WorkerStatusReason.WAITING_SOURCE_EMPTY;
     return false;
   }
 
   // Case B: PortBuffer source (machine_out or staging_pile)
   const srcPort = resolvePortBuffer(world, route.source);
-  if (!srcPort) return false;
+  if (!srcPort) {
+    scratchPickFailReason = WorkerStatusReason.WAITING_SOURCE_EMPTY;
+    return false;
+  }
   const unreservedTotal = srcPort.usedKg - srcPort.reservedOutKg;
   if (unreservedTotal + MASS_EPSILON < route.minDispatchKg || unreservedTotal <= MASS_EPSILON) {
+    scratchPickFailReason = WorkerStatusReason.WAITING_SOURCE_EMPTY;
     return false;
   }
 
@@ -405,6 +446,7 @@ function tryPickRouteCargo(
       scratchPickQty = Math.min(maxHaul, avail);
       return true;
     }
+    scratchPickFailReason = WorkerStatusReason.WAITING_SOURCE_EMPTY;
     return false;
   }
 
@@ -421,6 +463,7 @@ function tryPickRouteCargo(
     return true;
   }
 
+  scratchPickFailReason = WorkerStatusReason.WAITING_SOURCE_EMPTY;
   return false;
 }
 
@@ -448,6 +491,19 @@ export function dispatchIdleWorkers(
   const routeCount = routes.length;
   const warungNode = navGraph.nodeIndexById[LANDMARK_NODE_IDS.warung] ?? 0;
 
+  // Precompute IDLE worker count per assigned route in O(N) once per tick
+  const maxTrackedRoutes = Math.min(routeCount, scratchRouteIdleCounts.length);
+  for (let r = 0; r < maxTrackedRoutes; r++) {
+    scratchRouteIdleCounts[r] = 0;
+  }
+  for (let i = 0; i < count; i++) {
+    if (!workers.alive[i] || workers.state[i] !== WorkerStateCode.IDLE) continue;
+    const assigned = workers.assignedRouteIdx[i];
+    if (assigned >= 0 && assigned < maxTrackedRoutes) {
+      scratchRouteIdleCounts[assigned] += 1;
+    }
+  }
+
   for (let i = 0; i < count; i++) {
     if (!workers.alive[i]) continue;
     if (workers.state[i] !== WorkerStateCode.IDLE) continue;
@@ -455,6 +511,7 @@ export function dispatchIdleWorkers(
     // 1. Stamina check -> rest at Warung Kopi
     if (workers.stamina[i] < WORKER_REST_STAMINA_THRESHOLD) {
       workers.state[i] = WorkerStateCode.RESTING;
+      workers.statusReason[i] = WorkerStatusReason.RESTING;
       workers.actionTimerSec[i] = 4.0;
       workers.activeRouteIdx[i] = -1;
       workers.curNode[i] = findNearestNavNode(navGraph, workers.x[i], workers.z[i]);
@@ -465,19 +522,27 @@ export function dispatchIdleWorkers(
       continue;
     }
 
-    if (routeCount === 0) continue;
+    if (routeCount === 0) {
+      workers.statusReason[i] = WorkerStatusReason.NONE;
+      continue;
+    }
 
     const assigned = workers.assignedRouteIdx[i];
     const carryMax = workers.carryMaxKg[i];
     let chosenRouteIdx = -1;
     let chosenMatIdx = -1;
     let chosenQty = 0;
+    let failReason: WorkerStatusReason = WorkerStatusReason.NONE;
 
     if (assigned >= 0 && assigned < routeCount) {
-      if (tryPickRouteCargo(world, routes[assigned], carryMax, pileStore)) {
+      const shareCount =
+        assigned < maxTrackedRoutes ? Math.max(1, scratchRouteIdleCounts[assigned]) : 1;
+      if (tryPickRouteCargo(world, routes[assigned], carryMax, pileStore, shareCount)) {
         chosenRouteIdx = assigned;
         chosenMatIdx = scratchPickMatIdx;
         chosenQty = scratchPickQty;
+      } else {
+        failReason = scratchPickFailReason;
       }
     } else {
       // Flexible Pool: choose highest priority (lowest number 1..5) valid route
@@ -485,25 +550,30 @@ export function dispatchIdleWorkers(
       for (let r = 0; r < routeCount; r++) {
         const route = routes[r];
         if (!route.enabled || route.priority >= bestPriority) continue;
-        if (tryPickRouteCargo(world, route, carryMax, pileStore)) {
+        if (tryPickRouteCargo(world, route, carryMax, pileStore, 1)) {
           bestPriority = route.priority;
           chosenRouteIdx = r;
           chosenMatIdx = scratchPickMatIdx;
           chosenQty = scratchPickQty;
           if (bestPriority === 1) break;
+        } else if (failReason === WorkerStatusReason.NONE) {
+          failReason = scratchPickFailReason;
         }
       }
     }
 
     if (chosenRouteIdx === -1 || chosenMatIdx === -1 || chosenQty <= MASS_EPSILON) {
+      workers.statusReason[i] = failReason;
       continue;
     }
 
     const route = routes[chosenRouteIdx];
     const matDef = chosenMatIdx >= 0 && chosenMatIdx < MATERIAL_LIST.length ? MATERIAL_LIST[chosenMatIdx] : undefined;
-    if (matDef && matDef.group === 'E' && !options?.workerPpeUnlocked) {
-      // Phase G2: Refuse toxic Group E B3 route until Worker PPE is purchased
+    const hasIndividualHazmatPpe = workers.ppeLevel[i] >= 3 || Boolean(options?.workerPpeUnlocked);
+    if (matDef && matDef.group === 'E' && !hasIndividualHazmatPpe) {
+      // Phase G2 + M1.4: Refuse toxic Group E B3 route until individual Worker Hazmat PPE (Lv.3) is equipped
       workers.state[i] = WorkerStateCode.HAZMAT_REFUSAL;
+      workers.statusReason[i] = WorkerStatusReason.NO_HAZMAT_PPE;
       workers.activeRouteIdx[i] = chosenRouteIdx;
       workers.actionTimerSec[i] = 10.0;
       workers.dirtyMask[i] = 1;
@@ -522,9 +592,12 @@ export function dispatchIdleWorkers(
     workers.reroutedToStaging[i] = 0;
     workers.curNode[i] = findNearestNavNode(navGraph, workers.x[i], workers.z[i]);
     workers.destNode[i] = resolvePortNavNode(navGraph, route.source);
-    workers.targetX[i] = srcAnchor.x;
-    workers.targetZ[i] = srcAnchor.z;
+    // Light deterministic stagger so multi-worker convoys don't overlap on the exact same pixel
+    const staggerIdx = (i % 5) - 2;
+    workers.targetX[i] = srcAnchor.x + staggerIdx * 0.65;
+    workers.targetZ[i] = srcAnchor.z + ((i % 3) - 1) * 0.55;
     workers.state[i] = WorkerStateCode.MOVE_TO_SOURCE;
+    workers.statusReason[i] = WorkerStatusReason.NONE;
     workers.dirtyMask[i] = 1;
     dispatched += 1;
   }

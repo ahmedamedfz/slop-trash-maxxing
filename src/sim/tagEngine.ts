@@ -50,8 +50,11 @@ const HOOK_NEARBY_RADIUS_STEP = 0.55;
 const MAGNET_NEARBY_RADIUS_STEP = 1.35;
 const DIRTY_SELL_MULTIPLIER = 0.4; // -60% penalty for unwashed Dirty items
 
-export function getVehicleCapacityMultiplier(tools: Record<ToolId, number>): number {
+export function getVehicleCapacityMultiplier(tools: Partial<Record<ToolId, number>>): number {
+  if ((tools.mini_dump_truck ?? 0) >= 1) return 20;
+  if ((tools.pickup_truck ?? 0) >= 1) return 10;
   if ((tools.motor_cart ?? 0) >= 1) return 5;
+  if ((tools.cargo_bike ?? 0) >= 1) return 3.5;
   if ((tools.handcart ?? 0) >= 1) return 2.5;
   return 1;
 }
@@ -79,9 +82,13 @@ export function getBagUsedCount(state: GameState, bagId: BagId): number {
 }
 
 export function getPlayerMoveSpeed(state: GameState): number {
-  const bootsBonus = (state.tools.safety_boots ?? 0) * 0.25;
-  const motorBonus = (state.tools.motor_cart ?? 0) >= 1 ? 0.5 : 0;
-  let speed = BASE_MOVE_SPEED * (1 + bootsBonus + motorBonus);
+  const bootsLevel = Math.min(3, state.tools.safety_boots ?? 0);
+  const bootsBonus = bootsLevel * 0.2; // +20% / +40% / +60%
+  let speed = BASE_MOVE_SPEED * (1 + bootsBonus);
+  if ((state.tools.mini_dump_truck ?? 0) >= 1) speed = Math.max(speed, 32);
+  else if ((state.tools.pickup_truck ?? 0) >= 1) speed = Math.max(speed, 26);
+  else if ((state.tools.motor_cart ?? 0) >= 1) speed = Math.max(speed, 18);
+  else if ((state.tools.cargo_bike ?? 0) >= 1) speed = Math.max(speed, 12);
   if (state.player.exhaustedTimerSec > 0) {
     speed *= EXHAUSTED_SPEED_MULTIPLIER;
   }

@@ -55,6 +55,9 @@ export class PlayerCharacterMesh {
   private readonly handcartCargo: THREE.Group;
   private readonly motorCartGroup: THREE.Group;
   private readonly motorCartCargo: THREE.Group;
+  private readonly cargoBikeMesh: THREE.Mesh;
+  private readonly pickupTruckMesh: THREE.Mesh;
+  private readonly miniDumpTruckMesh: THREE.Mesh;
 
   // Materials updated dynamically
   private readonly vestMat: THREE.MeshStandardMaterial;
@@ -392,6 +395,73 @@ export class PlayerCharacterMesh {
 
     this.motorCartGroup.visible = false;
     this.group.add(this.motorCartGroup);
+
+    // Phase M1.3: Merged 1-draw-call distinctive vehicles (PM Three.js asset spec)
+    const buildMergedVehicle = (
+      parts: Array<{ geo: THREE.BufferGeometry; color: string; x: number; y: number; z: number; rx?: number }>,
+    ): THREE.Mesh => {
+      const prepared: THREE.BufferGeometry[] = [];
+      for (let i = 0; i < parts.length; i++) {
+        const p = parts[i];
+        const g = p.geo.toNonIndexed();
+        if (p.rx) g.rotateX(p.rx);
+        g.translate(p.x, p.y, p.z);
+        if (!g.getAttribute('normal')) g.computeVertexNormals();
+        const vCount = g.getAttribute('position').count;
+        if (!g.getAttribute('uv')) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vCount * 2), 2));
+        _tmpColor.set(p.color);
+        const cols = new Float32Array(vCount * 3);
+        for (let v = 0; v < vCount; v++) {
+          cols[v * 3] = _tmpColor.r;
+          cols[v * 3 + 1] = _tmpColor.g;
+          cols[v * 3 + 2] = _tmpColor.b;
+        }
+        g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+        prepared.push(g);
+      }
+      const merged = mergeGeometries(prepared, false);
+      for (let i = 0; i < prepared.length; i++) prepared[i].dispose();
+      const mat = this.trackMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.68 }));
+      const mesh = new THREE.Mesh(this.trackGeo(merged!), mat);
+      mesh.castShadow = true;
+      mesh.visible = false;
+      this.group.add(mesh);
+      return mesh;
+    };
+
+    // 1. Cargo Bike / Onthel Sampah (black frame, front wood box, 2 thin wheels)
+    this.cargoBikeMesh = buildMergedVehicle([
+      { geo: new THREE.BoxGeometry(0.14, 0.14, 1.7), color: '#1e293b', x: 0, y: 0.45, z: 0.25 },
+      { geo: new THREE.BoxGeometry(0.75, 0.08, 0.08), color: '#cbd5e1', x: 0, y: 0.96, z: 0.45 },
+      { geo: new THREE.BoxGeometry(0.82, 0.52, 0.85), color: '#b45309', x: 0, y: 0.62, z: 0.88 },
+      { geo: new THREE.CylinderGeometry(0.32, 0.32, 0.08, 12), color: '#0f172a', x: 0, y: 0.32, z: -0.52, rx: Math.PI / 2 },
+      { geo: new THREE.CylinderGeometry(0.32, 0.32, 0.08, 12), color: '#0f172a', x: 0, y: 0.32, z: 1.02, rx: Math.PI / 2 },
+    ]);
+
+    // 2. Pickup Truck (white L300/GranMax cab, dark windshield, open steel bed, 4 wheels)
+    this.pickupTruckMesh = buildMergedVehicle([
+      { geo: new THREE.BoxGeometry(1.75, 1.25, 1.35), color: '#f1f5f9', x: 0, y: 1.02, z: 0.95 },
+      { geo: new THREE.BoxGeometry(1.55, 0.52, 0.14), color: '#1e293b', x: 0, y: 1.28, z: 1.60 },
+      { geo: new THREE.BoxGeometry(1.72, 0.68, 2.3), color: '#cbd5e1', x: 0, y: 0.78, z: -1.15 },
+      { geo: new THREE.BoxGeometry(1.54, 0.12, 2.1), color: '#334155', x: 0, y: 1.08, z: -1.15 },
+      { geo: new THREE.CylinderGeometry(0.36, 0.36, 0.22, 12), color: '#0f172a', x: -0.88, y: 0.36, z: 0.95, rx: Math.PI / 2 },
+      { geo: new THREE.CylinderGeometry(0.36, 0.36, 0.22, 12), color: '#0f172a', x: 0.88, y: 0.36, z: 0.95, rx: Math.PI / 2 },
+      { geo: new THREE.CylinderGeometry(0.36, 0.36, 0.22, 12), color: '#0f172a', x: -0.88, y: 0.36, z: -1.55, rx: Math.PI / 2 },
+      { geo: new THREE.CylinderGeometry(0.36, 0.36, 0.22, 12), color: '#0f172a', x: 0.88, y: 0.36, z: -1.55, rx: Math.PI / 2 },
+    ]);
+
+    // 3. Mini Dump Truck / Truk Engkel TPA (industrial yellow cab, black grille, tall steel dump bed)
+    this.miniDumpTruckMesh = buildMergedVehicle([
+      { geo: new THREE.BoxGeometry(1.95, 1.48, 1.45), color: '#eab308', x: 0, y: 1.18, z: 1.15 },
+      { geo: new THREE.BoxGeometry(1.75, 0.56, 0.16), color: '#1e293b', x: 0, y: 1.44, z: 1.85 },
+      { geo: new THREE.BoxGeometry(1.4, 0.38, 0.12), color: '#0f172a', x: 0, y: 0.72, z: 1.86 },
+      { geo: new THREE.BoxGeometry(1.95, 0.95, 2.7), color: '#475569', x: 0, y: 1.02, z: -1.15 },
+      { geo: new THREE.BoxGeometry(1.85, 0.22, 2.55), color: '#f59e0b', x: 0, y: 1.54, z: -1.15 },
+      { geo: new THREE.CylinderGeometry(0.42, 0.42, 0.28, 12), color: '#0f172a', x: -0.96, y: 0.42, z: 1.15, rx: Math.PI / 2 },
+      { geo: new THREE.CylinderGeometry(0.42, 0.42, 0.28, 12), color: '#0f172a', x: 0.96, y: 0.42, z: 1.15, rx: Math.PI / 2 },
+      { geo: new THREE.CylinderGeometry(0.42, 0.42, 0.28, 12), color: '#0f172a', x: -0.96, y: 0.42, z: -1.65, rx: Math.PI / 2 },
+      { geo: new THREE.CylinderGeometry(0.42, 0.42, 0.28, 12), color: '#0f172a', x: 0.96, y: 0.42, z: -1.65, rx: Math.PI / 2 },
+    ]);
   }
 
   /** Builds a colorful multi-chunk cargo mound inside a cart bed (1 InstancedMesh = 1 draw call). */
@@ -635,11 +705,17 @@ export class PlayerCharacterMesh {
     // Bare-hands starter bottle visibility
     this.starterBottle.visible = unlockedBagCount === 0 && totalUsed > 0;
 
-    // Diegetic Cart Cargo Pile: visibly rises & swells inside cart bed as inventory fills
+    // Diegetic Cart / Vehicle Progression: only highest unlocked vehicle is visible
     const totalFillRatio = totalCap > 0 ? Math.min(1, totalUsed / totalCap) : 0;
-    const hasMotorCart = state.tools.motor_cart > 0;
-    const hasHandcart = state.tools.handcart > 0 && !hasMotorCart;
+    const hasDumpTruck = (state.tools.mini_dump_truck ?? 0) > 0;
+    const hasPickup = (state.tools.pickup_truck ?? 0) > 0 && !hasDumpTruck;
+    const hasMotorCart = (state.tools.motor_cart ?? 0) > 0 && !hasDumpTruck && !hasPickup;
+    const hasCargoBike = (state.tools.cargo_bike ?? 0) > 0 && !hasDumpTruck && !hasPickup && !hasMotorCart;
+    const hasHandcart = (state.tools.handcart ?? 0) > 0 && !hasDumpTruck && !hasPickup && !hasMotorCart && !hasCargoBike;
 
+    this.miniDumpTruckMesh.visible = hasDumpTruck;
+    this.pickupTruckMesh.visible = hasPickup;
+    this.cargoBikeMesh.visible = hasCargoBike;
     this.handcartGroup.visible = hasHandcart;
     if (hasHandcart) {
       this.handcartCargo.visible = totalUsed > 0;
@@ -662,7 +738,7 @@ export class PlayerCharacterMesh {
       }
     }
 
-    // Physical carriedCargo mesh (bale/drum/sack visibly hoisted on shoulder or inside cart bed!)
+    // Physical carriedCargo mesh (bale/drum/sack visibly hoisted on shoulder or inside vehicle bed!)
     const cargo = state.player.carriedCargo;
     if (cargo && cargo.kg > 0.01) {
       const matDef = MATERIAL_BY_ID[cargo.materialId];
@@ -671,11 +747,20 @@ export class PlayerCharacterMesh {
       }
       const scaleMult = Math.min(1.45, Math.max(0.75, 0.75 + cargo.kg / 60));
       this.carriedCargoMesh.scale.set(scaleMult, scaleMult, scaleMult);
-      if (hasMotorCart) {
-        this.carriedCargoMesh.position.set(0, 0.85, 1.05);
+      if (hasDumpTruck) {
+        this.carriedCargoMesh.position.set(0, 1.35, -1.25);
+        this.carriedCargoMesh.rotation.set(0, 0, 0);
+      } else if (hasPickup) {
+        this.carriedCargoMesh.position.set(0, 1.05, -1.25);
+        this.carriedCargoMesh.rotation.set(0, 0, 0);
+      } else if (hasMotorCart) {
+        this.carriedCargoMesh.position.set(0, 0.85, -1.55);
+        this.carriedCargoMesh.rotation.set(0, 0, 0);
+      } else if (hasCargoBike) {
+        this.carriedCargoMesh.position.set(0, 0.82, 0.88);
         this.carriedCargoMesh.rotation.set(0, 0, 0);
       } else if (hasHandcart) {
-        this.carriedCargoMesh.position.set(0, 0.76, 0.92);
+        this.carriedCargoMesh.position.set(0, 0.76, -1.42);
         this.carriedCargoMesh.rotation.set(0, 0, 0);
       } else {
         // Bare-handed "nguli": hoisted high on right shoulder with slight wobble

@@ -1,4 +1,5 @@
 import { MATERIAL_BY_ID } from '../config/materialCatalog';
+import { RECIPES_BY_STATION_ID } from '../config/recipeCatalog';
 import {
   STATION_BY_ID,
   STATION_CATALOG,
@@ -180,6 +181,16 @@ export function createInitialFacilityWorld(): FacilityEcsWorld {
   for (const def of STATION_CATALOG) {
     const inPos = getStationPortWorldPos(def.id, 'in');
     const outPos = getStationPortWorldPos(def.id, 'out');
+    const allowedSet = new Set<string>();
+    const stationRecipes = RECIPES_BY_STATION_ID[def.id] ?? [];
+    for (let r = 0; r < stationRecipes.length; r++) {
+      const inputs = stationRecipes[r].inputs;
+      for (let k = 0; k < inputs.length; k++) {
+        allowedSet.add(inputs[k].materialId);
+      }
+    }
+    const allowedMaterialIds = Array.from(allowedSet);
+
     machines[def.id] = {
       stationId: def.id,
       level: 0,
@@ -199,6 +210,7 @@ export function createInitialFacilityWorld(): FacilityEcsWorld {
         usedKg: 0,
         reservedOutKg: 0,
         reservedInKg: 0,
+        allowedMaterialIds,
         stacks: {},
         visualDirty: false,
       },
@@ -369,7 +381,17 @@ export function hydrateFacilityWorld(
         m.totalSec = Math.max(0, snap.totalSec);
       }
       if (snap.inStacks && typeof snap.inStacks === 'object') {
-        m.inbound.stacks = cloneCleanStacks(snap.inStacks);
+        const cleaned = cloneCleanStacks(snap.inStacks);
+        const allowed = m.inbound.allowedMaterialIds;
+        if (allowed && allowed.length > 0) {
+          for (const [matId, kg] of Object.entries(cleaned)) {
+            if (!allowed.includes(matId)) {
+              addMassToPort(world.stagingPiles[CENTRAL_STAGING_PILE_ID].buffer, matId, kg);
+              delete cleaned[matId];
+            }
+          }
+        }
+        m.inbound.stacks = cleaned;
         recomputePortUsedKg(m.inbound);
         m.inbound.visualDirty = true;
       }

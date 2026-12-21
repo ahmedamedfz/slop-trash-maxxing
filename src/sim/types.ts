@@ -35,7 +35,10 @@ export type ToolId =
   | 'sorting_hook'
   | 'hand_magnet'
   | 'handcart'
+  | 'cargo_bike'
   | 'motor_cart'
+  | 'pickup_truck'
+  | 'mini_dump_truck'
   | 'respirator_mask'
   | 'hazmat_suit'
   | 'apd_full';
@@ -390,6 +393,9 @@ export type SimAction =
   | { type: 'BUY_HEALING'; healingId: HealingItemId }
   | { type: 'DEPOSIT_PORT'; portId: string; materialId: string; kg: number }
   | { type: 'PICKUP_PORT'; portId: string; materialId: string; kg: number }
+  | { type: 'RETRIEVE_PORT'; portId: string; materialId: string; kg: number }
+  | { type: 'DROP_CARGO' }
+  | { type: 'USE_OJEK_FAST_TRAVEL'; costRp: number }
   | { type: 'SELL_AT_OFFTAKER'; materialId: string; kg: number }
   | { type: 'SET_STATION_MODE'; stationId: StationId; mode: string }
   | { type: 'BUY_STATION_UPGRADE'; stationId: StationId }

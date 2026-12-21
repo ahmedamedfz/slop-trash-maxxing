@@ -6,25 +6,25 @@ import {
   removeMassFromPort,
 } from './facilityWorld';
 import {
-  LANDFILL_ZONA1_POS_X,
-  LANDFILL_ZONA1_POS_Z,
-  WARUNG_POS_X,
-  WARUNG_POS_Z,
-  dispatchIdleWorkers,
-  resolvePortAnchor,
-  resolvePortBuffer,
-  resolvePortNavNode,
-  type LandfillPileAdapter,
-} from './logisticsSystem';
-import {
   LANDMARK_NODE_IDS,
   findNearestNavNode,
   getNextWaypoint,
   type StaticRoadNavGraph,
 } from './navGraph';
 import {
+  WARUNG_POS_X,
+  WARUNG_POS_Z,
+  dispatchIdleWorkers,
+  getLandfillZoneSpec,
+  resolvePortAnchor,
+  resolvePortBuffer,
+  resolvePortNavNode,
+  type LandfillPileAdapter,
+} from './logisticsSystem';
+import {
   WORKER_VEHICLE_SPECS,
   WorkerStateCode,
+  WorkerStatusReason,
   WorkerVehicleTier,
   type FacilityEcsWorld,
   type LogisticsRoute,
@@ -58,6 +58,8 @@ export interface WorkerTransferContext {
   underpaid?: boolean;
   /** Phase G3: Speed multiplier for non-motor workers (0.8 during HUJAN_DERAS_BEKASI). */
   nonMotorSpeedMult?: number;
+  /** Phase M1.1: Optional callback invoked when a worker completes an offtaker sale (syncs contracts). */
+  onOfftakerSale?: (materialId: string, kg: number) => void;
   /** Mutable accumulators written directly to avoid per-tick object allocations. */
   deltaRupiah: number;
   deltaClearedKg: number;
@@ -69,6 +71,33 @@ export interface SpawnWorkerOptions {
   z?: number;
   assignedRouteIdx?: number;
   stamina?: number;
+  ppeLevel?: number;
+}
+
+export const WORKER_PPE_COSTS: Readonly<Record<number, number>> = {
+  1: 12_000,
+  2: 28_000,
+  3: 65_000,
+  4: 110_000,
+};
+
+export const WORKER_LOCAL_NAMES: readonly string[] = [
+  'Kang Ujang',
+  'Bang Mamat',
+  'Mas Agus',
+  'Pak Slamet',
+  'Kang Dedi',
+  'Bang Jali',
+  'Mas Eko',
+  'Pak Hendra',
+  'Kang Asep',
+  'Bang Rudi',
+  'Mas Wahyu',
+  'Pak Suryo',
+];
+
+export function getWorkerDisplayName(idx: number): string {
+  return `${WORKER_LOCAL_NAMES[idx % WORKER_LOCAL_NAMES.length]} #${idx + 1}`;
 }
 
 // Reusable scratch array for PhysicalPileStore landfill queries (zero per-tick allocation)
@@ -115,6 +144,8 @@ export function createWorkerSoAStore(capacity = 256): WorkerSoAStore {
     targetX: new Float32Array(safeCap),
     targetZ: new Float32Array(safeCap),
     whistleBuffSec: new Float32Array(safeCap),
+    ppeLevel: new Uint8Array(safeCap),
+    statusReason: new Uint8Array(safeCap),
     dirtyMask: new Uint8Array(safeCap),
   };
 }
@@ -131,8 +162,10 @@ export function spawnWorker(
   store.alive[idx] = 1;
   store.state[idx] = WorkerStateCode.IDLE;
   store.vehicleTier[idx] = tier;
-  store.x[idx] = options.x ?? -414;
-  store.z[idx] = options.z ?? 314;
+  const staggerX = ((idx % 5) - 2) * 0.9;
+  const staggerZ = ((Math.floor(idx / 5) % 4) - 1.5) * 0.9;
+  store.x[idx] = options.x ?? (-414 + staggerX);
+  store.z[idx] = options.z ?? (314 + staggerZ);
   store.facingYaw[idx] = 0;
   store.speed[idx] = spec.speedMps;
   store.stamina[idx] = options.stamina ?? 100;
@@ -150,6 +183,8 @@ export function spawnWorker(
   store.targetX[idx] = store.x[idx];
   store.targetZ[idx] = store.z[idx];
   store.whistleBuffSec[idx] = 0;
+  store.ppeLevel[idx] = Math.max(0, Math.min(4, Math.floor(options.ppeLevel ?? 0)));
+  store.statusReason[idx] = WorkerStatusReason.NONE;
   store.dirtyMask[idx] = 1;
   store.count += 1;
   return idx;
@@ -243,8 +278,15 @@ export function stepWorkerLocomotion(
     const dz = wz - zs[i];
     const distSq = dx * dx + dz * dz;
     let effSpeed = speed[i];
+    const ppe = store.ppeLevel[i];
+    if (ppe >= 2) effSpeed *= 1.18;
+    else if (ppe >= 1) effSpeed *= 1.1;
     if (whistleBuff[i] > 0) effSpeed *= WHISTLE_SPEED_MULT;
-    if (tier[i] !== WorkerVehicleTier.MOTOR_CART && nonMotorSpeedMult !== 1.0) {
+    if (
+      tier[i] !== WorkerVehicleTier.MOTOR_CART &&
+      tier[i] !== WorkerVehicleTier.PICKUP_MINI &&
+      nonMotorSpeedMult !== 1.0
+    ) {
       effSpeed *= nonMotorSpeedMult;
     }
     const stepDist = effSpeed * dtSec;
@@ -279,7 +321,8 @@ export function stepWorkerLocomotion(
     dirty[i] = 1;
 
     if (st !== WorkerStateCode.RESTING) {
-      const nextStam = stamina[i] - stepDist * STAMINA_DRAIN_PER_METER;
+      const drainMult = store.ppeLevel[i] >= 4 ? 0.5 : 1.0;
+      const nextStam = stamina[i] - stepDist * STAMINA_DRAIN_PER_METER * drainMult;
       stamina[i] = nextStam > 0 ? nextStam : 0;
     }
   }
@@ -352,11 +395,12 @@ export function stepWorkerTransfers(
       continue;
     }
 
-    // 1d. HAZMAT_REFUSAL (refuses Group E B3 until Worker PPE is purchased)
+    // 1d. HAZMAT_REFUSAL (refuses Group E B3 until individual PPE Lv.3 or global override)
     if (st === WorkerStateCode.HAZMAT_REFUSAL) {
-      if (ctx.workerPpeUnlocked) {
+      if (store.ppeLevel[i] >= 3 || ctx.workerPpeUnlocked) {
         store.activeRouteIdx[i] = -1;
         store.state[i] = WorkerStateCode.IDLE;
+        store.statusReason[i] = WorkerStatusReason.NONE;
         store.dirtyMask[i] = 1;
       }
       continue;
@@ -389,11 +433,12 @@ export function stepWorkerTransfers(
       let pickedKg = 0;
       if (matDef) {
         if (route.source.kind === 'landfill_zone') {
+          const zSpec = getLandfillZoneSpec(route.source.zoneIdx);
           if (ctx.pileStore) {
             scratchLandfillIndices.length = 0;
             const found = ctx.pileStore.queryNearbyIndices(
-              LANDFILL_ZONA1_POS_X,
-              LANDFILL_ZONA1_POS_Z,
+              zSpec.anchorX,
+              zSpec.anchorZ,
               24,
               scratchLandfillIndices,
             );
@@ -405,6 +450,14 @@ export function stepWorkerTransfers(
                 pickedKg += removed.kg;
                 ctx.deltaClearedKg += removed.kg;
               }
+            }
+            if (pickedKg <= MASS_EPSILON && ctx.pileStore.depleteHeightfieldFallback) {
+              pickedKg = ctx.pileStore.depleteHeightfieldFallback(
+                zSpec.anchorX,
+                zSpec.anchorZ,
+                reservedQty,
+              );
+              ctx.deltaClearedKg += pickedKg;
             }
           } else {
             pickedKg = reservedQty;
@@ -505,6 +558,7 @@ export function stepWorkerTransfers(
               ? (ctx.dailySurgeMultiplier ?? 1)
               : 1;
           ctx.deltaRupiah += Math.round(carryKg * matDef.marketRpPerKg * surgeMult);
+          ctx.onOfftakerSale?.(matDef.id, carryKg);
           store.carryMaterialIdx[i] = -1;
           store.carryKg[i] = 0;
           store.reservedQtyKg[i] = 0;
@@ -699,6 +753,7 @@ export function serializeLogisticsState(
       z: workers.z[i],
       stamina: workers.stamina[i],
       assignedRouteIdx: workers.assignedRouteIdx[i],
+      ppeLevel: workers.ppeLevel[i],
     });
   }
   return {
@@ -722,6 +777,7 @@ export function hydrateLogisticsState(
       materialFilter: [...serialized.routes[r].materialFilter],
     });
   }
+  const fallbackPpe = serialized.workerPpeUnlocked ? 3 : 0;
   for (let i = 0; i < serialized.workers.length; i++) {
     const w = serialized.workers[i];
     spawnWorker(workers, {
@@ -730,7 +786,37 @@ export function hydrateLogisticsState(
       z: w.z,
       stamina: w.stamina,
       assignedRouteIdx: w.assignedRouteIdx,
+      ppeLevel: w.ppeLevel ?? fallbackPpe,
     });
   }
   return { workers, routes };
+}
+
+export function upgradeWorkerPpe(
+  store: WorkerSoAStore,
+  workerIdx: number,
+  nextLevel: number,
+): boolean {
+  if (workerIdx < 0 || workerIdx >= store.count || !store.alive[workerIdx]) return false;
+  const clamped = Math.max(0, Math.min(4, Math.floor(nextLevel)));
+  if (clamped <= store.ppeLevel[workerIdx]) return false;
+  store.ppeLevel[workerIdx] = clamped;
+  if (clamped >= 3 && store.state[workerIdx] === WorkerStateCode.HAZMAT_REFUSAL) {
+    store.state[workerIdx] = WorkerStateCode.IDLE;
+    store.statusReason[workerIdx] = WorkerStatusReason.NONE;
+  }
+  store.dirtyMask[workerIdx] = 1;
+  return true;
+}
+
+export function giveWorkerCoffee(store: WorkerSoAStore, workerIdx: number): boolean {
+  if (workerIdx < 0 || workerIdx >= store.count || !store.alive[workerIdx]) return false;
+  store.stamina[workerIdx] = 100;
+  if (store.state[workerIdx] === WorkerStateCode.SLACKING_WARUNG) {
+    store.state[workerIdx] = WorkerStateCode.IDLE;
+    store.statusReason[workerIdx] = WorkerStatusReason.NONE;
+    store.actionTimerSec[workerIdx] = 0;
+  }
+  store.dirtyMask[workerIdx] = 1;
+  return true;
 }

@@ -16,12 +16,14 @@ import { LANDFILL_ZONE_EXCAVATION_SPECS } from '../sim/ecs/logisticsSystem';
 import {
   WORKER_VEHICLE_SPECS,
   WorkerStateCode,
+  WorkerStatusReason,
   WorkerVehicleTier,
   type FacilityEcsWorld,
   type LogisticsRoute,
   type PortRef,
   type WorkerSoAStore,
 } from '../sim/ecs/types';
+import { WORKER_PPE_COSTS, getWorkerDisplayName } from '../sim/ecs/workerSystem';
 import type { Language } from '../sim/types';
 import { formatRupiah } from '../i18n';
 import { UI_THEME } from './theme';
@@ -45,6 +47,7 @@ export const VEHICLE_UPGRADE_COSTS: Readonly<Record<WorkerVehicleTier, number>> 
   [WorkerVehicleTier.HANDCART]: 15_000,
   [WorkerVehicleTier.PALLET_JACK]: 45_000,
   [WorkerVehicleTier.MOTOR_CART]: 120_000,
+  [WorkerVehicleTier.PICKUP_MINI]: 250_000,
 };
 
 function tierLabel(tier: WorkerVehicleTier, lang: Language): string {
@@ -57,6 +60,8 @@ function tierLabel(tier: WorkerVehicleTier, lang: Language): string {
       return lang === 'id' ? 'Troli Karung (150 kg)' : 'Pallet Jack (150 kg)';
     case WorkerVehicleTier.MOTOR_CART:
       return lang === 'id' ? 'Becak Motor (350 kg)' : 'Motor Cart (350 kg)';
+    case WorkerVehicleTier.PICKUP_MINI:
+      return lang === 'id' ? 'Pick-up Mini (600 kg)' : 'Mini Pick-up (600 kg)';
   }
 }
 
@@ -80,6 +85,9 @@ export interface WorkerLogisticsModalProps {
   /** Phase G2: Worker PPE upgrade (allows hauling Group E B3 without HAZMAT_REFUSAL). */
   workerPpeUnlocked?: boolean;
   onUnlockWorkerPpe?: () => void;
+  /** M1.4: Per-worker PPE upgrade & bulk upgrade. */
+  onUpgradeWorkerPpe?: (workerIdx: number) => void;
+  onUpgradeAllWorkersPpe?: () => void;
   /** Phase G2: Peluit Mandor ([V]) trigger & remaining cooldown. */
   whistleCooldownSec?: number;
   onTriggerWhistle?: () => void;
@@ -152,6 +160,8 @@ export function WorkerLogisticsModal({
   onSetShowRoutes,
   workerPpeUnlocked = false,
   onUnlockWorkerPpe,
+  onUpgradeWorkerPpe,
+  onUpgradeAllWorkersPpe,
   whistleCooldownSec = 0,
   onTriggerWhistle,
 }: WorkerLogisticsModalProps) {
@@ -460,19 +470,24 @@ export function WorkerLogisticsModal({
                 <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2">
                   <div>
                     <div className="text-[11px] font-black text-rose-200">
-                      {lang === 'id' ? 'APD Pekerja (B3)' : 'Worker PPE (Hazmat)'}
+                      {lang === 'id' ? 'APD Pekerja (Lv.1–4)' : 'Worker PPE (Lv.1–4)'}
                     </div>
                     <div className="text-[10px] text-slate-300">
-                      {workerPpeUnlocked
-                        ? lang === 'id'
-                          ? 'Aktif — B3 aman diangkut'
-                          : 'Active — Hazmat unlocked'
-                        : lang === 'id'
-                          ? 'Cegah HAZMAT_REFUSAL'
-                          : 'Prevents HAZMAT_REFUSAL'}
+                      {lang === 'id'
+                        ? 'Lv.3 Hazmat buka ZONA 5 (B3)'
+                        : 'Lv.3 Hazmat unlocks ZONE 5 (B3)'}
                     </div>
                   </div>
-                  {workerPpeUnlocked ? (
+                  {onUpgradeAllWorkersPpe ? (
+                    <button
+                      type="button"
+                      disabled={workers.count === 0}
+                      onClick={onUpgradeAllWorkersPpe}
+                      className="rounded-lg bg-rose-400 px-2.5 py-1 text-[10px] font-black text-slate-950 transition hover:bg-rose-300 disabled:opacity-40"
+                    >
+                      {lang === 'id' ? 'Upgrade Massal' : 'Upgrade All'}
+                    </button>
+                  ) : workerPpeUnlocked ? (
                     <span className="rounded bg-emerald-500/25 px-2 py-0.5 text-[10px] font-black text-emerald-300">
                       ON
                     </span>
@@ -517,21 +532,27 @@ export function WorkerLogisticsModal({
                 {Array.from({ length: workers.count }).map((_, i) => {
                   const tier = workers.vehicleTier[i] as WorkerVehicleTier;
                   const nextTier =
-                    tier < WorkerVehicleTier.MOTOR_CART
+                    tier < WorkerVehicleTier.PICKUP_MINI
                       ? ((tier + 1) as WorkerVehicleTier)
                       : null;
                   const upgradeCost = nextTier !== null ? VEHICLE_UPGRADE_COSTS[nextTier] : 0;
+                  const ppeLvl = workers.ppeLevel[i];
+                  const nextPpeCost = WORKER_PPE_COSTS[ppeLvl + 1];
+                  const reason = workers.statusReason[i];
                   const spec = WORKER_VEHICLE_SPECS[tier];
                   return (
                     <div
                       key={i}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-900/60 px-3 py-2 text-xs"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-900/60 px-3 py-2 text-xs"
                     >
-                      <div>
+                      <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5 font-bold text-white">
                           <span>
-                            {lang === 'id' ? `Pekerja #${i + 1}` : `Worker #${i + 1}`} —{' '}
+                            {getWorkerDisplayName(i)} —{' '}
                             <span className="text-amber-300">{tierLabel(tier, lang)}</span>
+                          </span>
+                          <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-300">
+                            APD Lv.{ppeLvl}
                           </span>
                           {workers.state[i] === WorkerStateCode.SLACKING_WARUNG && (
                             <span className="rounded bg-amber-500/25 px-1.5 py-0.5 text-[9px] font-black text-amber-200">
@@ -552,8 +573,23 @@ export function WorkerLogisticsModal({
                         <div className="text-[10px] text-slate-400">
                           {lang === 'id' ? 'Stamina' : 'Stamina'}: {Math.round(workers.stamina[i])}% •{' '}
                           {spec.speedMps} m/s
+                          {reason === WorkerStatusReason.WAITING_DEST_FULL &&
+                            (lang === 'id' ? ' • Menunggu ruang input' : ' • Waiting dest space')}
+                          {reason === WorkerStatusReason.WAITING_SOURCE_EMPTY &&
+                            (lang === 'id' ? ' • Menunggu stok sumber' : ' • Waiting source')}
                         </div>
                       </div>
+                      <div className="flex items-center gap-1.5">
+                        {nextPpeCost !== undefined && onUpgradeWorkerPpe && (
+                          <button
+                            type="button"
+                            onClick={() => onUpgradeWorkerPpe(i)}
+                            disabled={rupiah < nextPpeCost}
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2 py-1 text-[10px] font-bold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-35"
+                          >
+                            APD Lv.{ppeLvl + 1} ({formatRupiah(nextPpeCost)})
+                          </button>
+                        )}
                       {nextTier !== null ? (
                         <button
                           type="button"
@@ -568,6 +604,7 @@ export function WorkerLogisticsModal({
                           MAX
                         </span>
                       )}
+                      </div>
                     </div>
                   );
                 })}

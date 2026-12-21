@@ -54,14 +54,14 @@ describe('tagEngine', () => {
       const state = createInitialState();
       expect(getPlayerMoveSpeed(state)).toBeCloseTo(8.2, 5);
 
-      state.tools.safety_boots = 2; // +50%
-      expect(getPlayerMoveSpeed(state)).toBeCloseTo(8.2 * 1.5, 5);
+      state.tools.safety_boots = 2; // +40% (M1.3 Lv.1-3 scaling: +20%/+40%/+60%)
+      expect(getPlayerMoveSpeed(state)).toBeCloseTo(8.2 * 1.4, 5);
 
-      state.tools.motor_cart = 1; // +50%
-      expect(getPlayerMoveSpeed(state)).toBeCloseTo(8.2 * 2.0, 5);
+      state.tools.motor_cart = 1; // 18.0 m/s motor cart speed
+      expect(getPlayerMoveSpeed(state)).toBeCloseTo(18.0, 5);
 
       state.player.exhaustedTimerSec = 1.5;
-      expect(getPlayerMoveSpeed(state)).toBeCloseTo(8.2 * 2.0 * 0.35, 5);
+      expect(getPlayerMoveSpeed(state)).toBeCloseTo(18.0 * 0.35, 5);
     });
 
     it('computes pickup radius with sorting_hook and Metallic hand_magnet bonus', () => {

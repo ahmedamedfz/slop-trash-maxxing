@@ -143,8 +143,20 @@ export const WorkerVehicleTier = {
   HANDCART: 1,    // 60 kg, 5.5 m/s
   PALLET_JACK: 2, // 150 kg, 6.0 m/s
   MOTOR_CART: 3,  // 350 kg, 9.5 m/s
+  PICKUP_MINI: 4, // 600 kg, 13.5 m/s
 } as const;
 export type WorkerVehicleTier = (typeof WorkerVehicleTier)[keyof typeof WorkerVehicleTier];
+
+export const WorkerStatusReason = {
+  NONE: 0,
+  WAITING_DEST_FULL: 1,
+  WAITING_SOURCE_EMPTY: 2,
+  NO_HAZMAT_PPE: 3,
+  RESTING: 4,
+  SLACKING: 5,
+  FLAT_TIRE: 6,
+} as const;
+export type WorkerStatusReason = (typeof WorkerStatusReason)[keyof typeof WorkerStatusReason];
 
 export interface WorkerVehicleSpec {
   carryMaxKg: number;
@@ -156,6 +168,7 @@ export const WORKER_VEHICLE_SPECS: Readonly<Record<WorkerVehicleTier, WorkerVehi
   [WorkerVehicleTier.HANDCART]: { carryMaxKg: 60, speedMps: 5.5 },
   [WorkerVehicleTier.PALLET_JACK]: { carryMaxKg: 150, speedMps: 6.0 },
   [WorkerVehicleTier.MOTOR_CART]: { carryMaxKg: 350, speedMps: 9.5 },
+  [WorkerVehicleTier.PICKUP_MINI]: { carryMaxKg: 600, speedMps: 13.5 },
 };
 
 /**
@@ -188,6 +201,10 @@ export interface WorkerSoAStore {
   targetZ: Float32Array;
   /** Remaining Peluit Mandor (+25% speed) buff duration in seconds. */
   whistleBuffSec: Float32Array;
+  /** Phase M1.4: Individual worker PPE level (0=Base, 1=Gloves+Boots, 2=Respirator, 3=Hazmat, 4=Pro). */
+  ppeLevel: Uint8Array;
+  /** Phase M1.1: Clear queue/wait reason code for UI & 3D interaction card. */
+  statusReason: Uint8Array;
   /** Dirty bitmask for RenderSyncBridge (only update moved InstancedMesh entries). */
   dirtyMask: Uint8Array;
 }
@@ -198,6 +215,7 @@ export interface SerializedWorkerSnapshot {
   z: number;
   stamina: number;
   assignedRouteIdx: number;
+  ppeLevel?: number;
 }
 
 export interface SerializedLogisticsState {

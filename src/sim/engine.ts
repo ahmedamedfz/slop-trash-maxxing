@@ -296,7 +296,10 @@ function createInitialTools(): Record<ToolId, number> {
     sorting_hook: 0,
     hand_magnet: 0,
     handcart: 0,
+    cargo_bike: 0,
     motor_cart: 0,
+    pickup_truck: 0,
+    mini_dump_truck: 0,
     respirator_mask: 0,
     hazmat_suit: 0,
     apd_full: 0,
@@ -1292,6 +1295,61 @@ export function dispatchAction(
             kg: movedKg,
           },
         ],
+      };
+    }
+
+    case 'RETRIEVE_PORT': {
+      const world = hydrateFacilityWorld(state.facilityWorld);
+      const port = getPortById(world, action.portId);
+      if (!port) {
+        return { state, events: [] };
+      }
+      const movedKg = removeMassFromPort(port, action.materialId, action.kg);
+      if (movedKg <= 0) {
+        return { state, events: [] };
+      }
+      return {
+        state: {
+          ...state,
+          facilityWorld: serializeFacilityWorld(world),
+        },
+        events: [
+          {
+            type: 'PORT_PICKED_UP',
+            portId: action.portId,
+            materialId: action.materialId,
+            kg: movedKg,
+          },
+        ],
+      };
+    }
+
+    case 'DROP_CARGO': {
+      if (!state.player.carriedCargo) {
+        return { state, events: [] };
+      }
+      return {
+        state: {
+          ...state,
+          player: { ...state.player, carriedCargo: null },
+        },
+        events: [],
+      };
+    }
+
+    case 'USE_OJEK_FAST_TRAVEL': {
+      const isFree =
+        (state.tools.pickup_truck ?? 0) >= 1 || (state.tools.mini_dump_truck ?? 0) >= 1;
+      const fee = isFree ? 0 : Math.max(0, Math.round(action.costRp));
+      if (state.rupiah < fee) {
+        return { state, events: [] };
+      }
+      return {
+        state: {
+          ...state,
+          rupiah: state.rupiah - fee,
+        },
+        events: [],
       };
     }
 

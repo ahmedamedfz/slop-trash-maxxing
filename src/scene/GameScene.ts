@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DEFAULT_WORLD_TUNING } from '../sim/config/gameConfig';
 import {
   STATION_CATALOG,
@@ -15,6 +16,11 @@ import {
   type QualityPreset,
   type WorldTuningConfig,
 } from '../sim/types';
+import {
+  OJEK_PANGKALAN_STOPS,
+  isPointOnAsphaltRoad,
+  type OjekPangkalanStop,
+} from '../sim/worldLayout';
 import { FacilitiesManager } from './facilities';
 import { HlodZoneProxyManager } from './hlodProxy';
 import { LandfillZoneBackdrop } from './mountain';
@@ -37,6 +43,8 @@ export interface GameSceneCallbacks {
   onPlayerMove: (x: number, z: number) => void;
   onActivePadChange: (padId: PadId | null) => void;
   onActiveStationPortChange?: (port: ActiveStationPort | null) => void;
+  onActiveOjekStopChange?: (stop: OjekPangkalanStop | null) => void;
+  onNearbyWorkerChange?: (workerIdx: number | null) => void;
   onInspectDepthTeaser: () => void;
   onTriggerSinkTrap?: (hasSharpInCell: boolean, depthMeters: number) => void;
 }
@@ -328,6 +336,8 @@ export class GameScene {
   private moveReportAccum = 0;
   private activePadId: PadId | null = null;
   private activeStationPortId: string | null = null;
+  private activeOjekStopId: string | null = null;
+  private nearbyWorkerIdx: number | null = null;
 
   // Input state
   private readonly keysDown = new Set<string>();
@@ -487,6 +497,42 @@ export class GameScene {
 
     this.facilities = new FacilitiesManager(this.textures);
     this.scene.add(this.facilities.group);
+
+    // 4 Physical Pangkalan Ojek Fast-Travel Posts (1 single InstancedMesh draw call)
+    {
+      const postPole = new THREE.CylinderGeometry(0.11, 0.13, 2.7, 7);
+      postPole.translate(0, 1.35, 0);
+      const postBoard = new THREE.BoxGeometry(1.15, 0.65, 0.14);
+      postBoard.translate(0, 2.45, 0);
+      const postBase = new THREE.BoxGeometry(2.2, 0.12, 1.6);
+      postBase.translate(0, 0.06, 0);
+      const mergedOjekGeo = mergeGeometries([postBase, postPole, postBoard], false);
+      postPole.dispose();
+      postBoard.dispose();
+      postBase.dispose();
+      const ojekMat = new THREE.MeshStandardMaterial({
+        color: '#16a34a',
+        roughness: 0.6,
+        metalness: 0.15,
+      });
+      const ojekInst = new THREE.InstancedMesh(
+        mergedOjekGeo,
+        ojekMat,
+        OJEK_PANGKALAN_STOPS.length,
+      );
+      ojekInst.castShadow = true;
+      ojekInst.receiveShadow = true;
+      const m4 = new THREE.Matrix4();
+      for (let i = 0; i < OJEK_PANGKALAN_STOPS.length; i++) {
+        const stop = OJEK_PANGKALAN_STOPS[i];
+        m4.makeTranslation(stop.x, 0, stop.z);
+        ojekInst.setMatrixAt(i, m4);
+      }
+      ojekInst.instanceMatrix.needsUpdate = true;
+      this.scene.add(ojekInst);
+      this.envGeometries.push(mergedOjekGeo);
+      this.envMaterials.push(ojekMat);
+    }
 
     this.portProps = new PortPropsInstancedManager();
     this.scene.add(this.portProps.group);
@@ -1070,22 +1116,46 @@ export class GameScene {
       this.targetZ = null;
       this.moveMarker.visible = false;
     } else {
-      // Calculate speed with gear modifiers, dirty drag, and exhaustion slowdown
+      // Calculate speed with vehicle tier, safety_boots Lv.1-3, asphalt bonus, sprint, dirty drag, and exhaustion slowdown
       let speed = 7.2;
       if (state) {
-        if (state.tools.safety_boots > 0 || state.tools.apd_full > 0) {
-          speed *= 1.25;
+        const tools = state.tools;
+        if ((tools.mini_dump_truck ?? 0) > 0) {
+          speed = 32.0;
+        } else if ((tools.pickup_truck ?? 0) > 0) {
+          speed = 26.0;
+        } else if ((tools.motor_cart ?? 0) > 0) {
+          speed = 18.0;
+        } else if ((tools.cargo_bike ?? 0) > 0) {
+          speed = 12.0;
+        } else {
+          const bootsLvl = Math.max(tools.safety_boots ?? 0, (tools.apd_full ?? 0) > 0 ? 1 : 0);
+          const bootsMult =
+            bootsLvl >= 3 ? 1.6 : bootsLvl === 2 ? 1.4 : bootsLvl === 1 ? 1.2 : 1.0;
+          speed *= bootsMult;
         }
-        if (state.tools.motor_cart > 0) {
-          speed *= 1.5;
+
+        // +20% paved asphalt haul road bonus
+        if (isPointOnAsphaltRoad(this.playerX, this.playerZ)) {
+          speed *= 1.2;
         }
+
+        // [Shift] Sprint (+35% when stamina > 8 and not exhausted)
+        if (
+          (this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight')) &&
+          state.player.stamina > 8 &&
+          state.player.exhaustedTimerSec <= 0
+        ) {
+          speed *= 1.35;
+        }
+
         if (state.player.exhaustedTimerSec > 0) {
           speed *= 0.35;
         } else if ((state.player.dirtyFeedbackTimerSec ?? 0) > 0) {
           speed *= 0.72;
         }
         // Physical "nguli" encumbrance penalty (-45% speed when hauling >= 15 kg without cart)
-        speed *= computeNguliEncumbrance(state.player.carriedCargo, state.tools).speedMultiplier;
+        speed *= computeNguliEncumbrance(state.player.carriedCargo, tools).speedMultiplier;
         speed *= this.debugSpeedMult;
       }
 
@@ -1170,10 +1240,11 @@ export class GameScene {
       ).call(this.pileStore, this.playerX, this.playerZ, 0.95, minY);
     }
 
-    // Roll Terjeblos sink-trap chance when moving over deep loose trash
+    // Roll Terjeblos sink-trap chance when moving over deep loose trash (Mini Dump Truck is immune)
     if (
       state &&
       !isTrapped &&
+      (state.tools.mini_dump_truck ?? 0) <= 0 &&
       movedDist > 0.004 &&
       (state.player.sinkCooldownSec ?? 0) <= 0 &&
       this.callbacks.onTriggerSinkTrap
@@ -1249,6 +1320,49 @@ export class GameScene {
       if (nextPortId !== this.activeStationPortId) {
         this.activeStationPortId = nextPortId;
         this.callbacks.onActiveStationPortChange(foundPort);
+      }
+    }
+
+    // Check proximity to 4 physical Pangkalan Ojek Fast-Travel stops
+    if (this.callbacks.onActiveOjekStopChange) {
+      let foundOjek: OjekPangkalanStop | null = null;
+      let bestOjekDistSq = 3.8 * 3.8;
+      for (let i = 0; i < OJEK_PANGKALAN_STOPS.length; i++) {
+        const stop = OJEK_PANGKALAN_STOPS[i];
+        const dx = this.playerX - stop.x;
+        const dz = this.playerZ - stop.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq <= bestOjekDistSq) {
+          bestOjekDistSq = dSq;
+          foundOjek = stop;
+        }
+      }
+      const nextOjekId = foundOjek ? foundOjek.id : null;
+      if (nextOjekId !== this.activeOjekStopId) {
+        this.activeOjekStopId = nextOjekId;
+        this.callbacks.onActiveOjekStopChange(foundOjek);
+      }
+    }
+
+    // Check 3D proximity to active workers (radius 3.0m) for [F] worker interaction
+    if (this.callbacks.onNearbyWorkerChange) {
+      let foundWorkerIdx: number | null = null;
+      if (this.liveWorkers && this.liveWorkers.count > 0) {
+        let bestWorkerDistSq = 3.0 * 3.0;
+        for (let i = 0; i < this.liveWorkers.count; i++) {
+          if (this.liveWorkers.alive[i] !== 1) continue;
+          const dx = this.playerX - this.liveWorkers.x[i];
+          const dz = this.playerZ - this.liveWorkers.z[i];
+          const dSq = dx * dx + dz * dz;
+          if (dSq <= bestWorkerDistSq) {
+            bestWorkerDistSq = dSq;
+            foundWorkerIdx = i;
+          }
+        }
+      }
+      if (foundWorkerIdx !== this.nearbyWorkerIdx) {
+        this.nearbyWorkerIdx = foundWorkerIdx;
+        this.callbacks.onNearbyWorkerChange(foundWorkerIdx);
       }
     }
   }

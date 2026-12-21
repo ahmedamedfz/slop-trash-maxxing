@@ -27,10 +27,13 @@ export function computeNguliEncumbrance(
   cargo: CarriedCargo | null | undefined,
   tools: Partial<Record<ToolId, number>>,
 ): NguliEncumbranceStats {
+  const hasDump = (tools.mini_dump_truck ?? 0) >= 1;
+  const hasPickup = (tools.pickup_truck ?? 0) >= 1;
   const hasMotorCart = (tools.motor_cart ?? 0) >= 1;
+  const hasBike = (tools.cargo_bike ?? 0) >= 1;
   const hasHandcart = (tools.handcart ?? 0) >= 1;
-  const hasCart = hasMotorCart || hasHandcart;
-  const maxCargoKg = hasMotorCart ? 350 : hasHandcart ? 120 : 35;
+  const hasCart = hasDump || hasPickup || hasMotorCart || hasBike || hasHandcart;
+  const maxCargoKg = hasDump ? 1200 : hasPickup ? 700 : hasMotorCart ? 350 : hasBike ? 200 : hasHandcart ? 120 : 35;
 
   if (!cargo || cargo.kg <= 0) {
     return {
@@ -47,8 +50,8 @@ export function computeNguliEncumbrance(
     return {
       isHeavy,
       hasCart,
-      speedMultiplier: hasMotorCart ? 1.15 : 1.0,
-      fatigueMultiplier: hasMotorCart ? 0.6 : hasHandcart ? 0.85 : 1.0,
+      speedMultiplier: hasDump || hasPickup ? 1.0 : hasMotorCart ? 1.1 : 1.0,
+      fatigueMultiplier: hasDump || hasPickup ? 0.0 : hasMotorCart ? 0.6 : hasBike ? 0.75 : hasHandcart ? 0.85 : 1.0,
       maxCargoKg,
     };
   }

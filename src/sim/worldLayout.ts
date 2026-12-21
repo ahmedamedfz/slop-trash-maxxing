@@ -450,3 +450,59 @@ export function sampleZoneElevation(x: number, z: number): ZoneElevationSample {
 
   return { height: bestHeight, zoneIdx: bestZoneIdx };
 }
+
+/** Zero-allocation check whether world (x, z) lies on paved asphalt haul road (+1m shoulder). */
+export function isPointOnAsphaltRoad(x: number, z: number): boolean {
+  for (let rIdx = 0; rIdx < ROAD_POLYLINES.length; rIdx++) {
+    const road = ROAD_POLYLINES[rIdx];
+    const r = road.halfWidth + 1.0;
+    const rSq = r * r;
+    for (let s = 0; s < road.pts.length - 1; s++) {
+      const [ax, az] = road.pts[s];
+      const [bx, bz] = road.pts[s + 1];
+      if (pointToSegmentDistSq(x, z, ax, az, bx, bz) <= rSq) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export interface OjekPangkalanStop {
+  id: 'ojek_gerbang' | 'ojek_singgah' | 'ojek_klaster3' | 'ojek_klaster6';
+  nameId: string;
+  nameEn: string;
+  x: number;
+  z: number;
+}
+
+export const OJEK_PANGKALAN_STOPS: readonly OjekPangkalanStop[] = [
+  {
+    id: 'ojek_gerbang',
+    nameId: 'Pangkalan Ojek Gerbang / Lapak',
+    nameEn: 'Gate & Scrapyard Ojek Post',
+    x: -512,
+    z: 46,
+  },
+  {
+    id: 'ojek_singgah',
+    nameId: 'Pangkalan Ojek Tempat Singgah',
+    nameEn: 'Rest Hub Ojek Post',
+    x: -489,
+    z: 44,
+  },
+  {
+    id: 'ojek_klaster3',
+    nameId: 'Pangkalan Ojek Klaster Tengah',
+    nameEn: 'Mid-Corridor Ojek Post',
+    x: -446,
+    z: 190,
+  },
+  {
+    id: 'ojek_klaster6',
+    nameId: 'Pangkalan Ojek Klaster 6 Lab Hijau',
+    nameEn: 'Green Tech Lab Ojek Post',
+    x: -380,
+    z: 300,
+  },
+] as const;

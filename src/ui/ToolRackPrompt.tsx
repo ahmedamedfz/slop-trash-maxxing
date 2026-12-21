@@ -36,9 +36,16 @@ const RACK_BAGS: readonly BagId[] = [
 ];
 
 const RACK_TOOLS_MAP: Record<Exclude<ToolRackId, 'rack_bags'>, readonly ToolId[]> = {
-  rack_ppe: ['rubber_gloves', 'cutproof_gloves', 'safety_boots', 'apd_full'],
+  rack_ppe: [
+    'rubber_gloves',
+    'cutproof_gloves',
+    'safety_boots',
+    'respirator_mask',
+    'hazmat_suit',
+    'apd_full',
+  ],
   rack_tools: ['sorting_hook', 'hand_magnet'],
-  rack_carts: ['handcart', 'motor_cart'],
+  rack_carts: ['handcart', 'cargo_bike', 'motor_cart', 'pickup_truck', 'mini_dump_truck'],
 };
 
 interface RackEntry {

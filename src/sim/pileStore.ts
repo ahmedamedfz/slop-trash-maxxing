@@ -1995,5 +1995,10 @@ export function createPileStoreLandfillAdapter(pile: PhysicalPileStore): Landfil
       if (!removed) return null;
       return { itemId: removed.itemId, kg: removed.weightKg };
     },
+    depleteHeightfieldFallback: (x, z, kg) => {
+      // Phase M1.1: When chunk >38m from player is unloaded, workers still excavate
+      // directly from DepletableHeightfield so ZONA 1-5 routes never stall!
+      return pile.heightfield.removeMassAt(x, z, kg).removedKg;
+    },
   };
 }

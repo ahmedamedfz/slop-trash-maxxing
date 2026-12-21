@@ -4,35 +4,46 @@ import {
   ArrowUpCircle,
   BookOpen,
   Bot,
+  Coffee,
   Coins,
-  Cog,
   Hammer,
+  MapPin,
   PackageCheck,
+  RotateCcw,
   Scale,
-  Sparkles,
+  Shield,
+  Trash2,
+  Truck,
+  User,
   Wrench,
 } from 'lucide-react';
-import { MACHINE_DEFS, getMachineHopperCapacity } from '../sim/config/machines';
 import { MATERIAL_BY_ID } from '../sim/config/materialCatalog';
 import { RECIPES_BY_STATION_ID } from '../sim/config/recipeCatalog';
 import {
-  LEGACY_MACHINE_TO_STATION,
   STATION_BY_ID,
   type StationId,
 } from '../sim/config/stationCatalog';
 import { WASTE_BY_ID } from '../sim/config/wasteCatalog';
 import type { ActiveStationPort } from '../scene/GameScene';
-import type { FacilityEcsWorld } from '../sim/ecs/types';
+import {
+  WORKER_VEHICLE_SPECS,
+  WorkerStateCode,
+  WorkerStatusReason,
+  type FacilityEcsWorld,
+  type LogisticsRoute,
+  type WorkerSoAStore,
+  type WorkerVehicleTier,
+} from '../sim/ecs/types';
+import { WORKER_PPE_COSTS, getWorkerDisplayName } from '../sim/ecs/workerSystem';
+import { OJEK_PANGKALAN_STOPS, type OjekPangkalanStop } from '../sim/worldLayout';
 import type {
-  ComposterMode,
   GameState,
   Language,
-  MachineId,
   PadId,
   SimAction,
   WasteGroup,
 } from '../sim/types';
-import { formatGroupShort, formatRupiah, formatTag, getTranslations } from '../i18n';
+import { formatGroupShort, formatRupiah, getTranslations } from '../i18n';
 import { UI_THEME } from './theme';
 
 export interface ContextualTrayProps {
@@ -40,16 +51,28 @@ export interface ContextualTrayProps {
   lang: Language;
   activePad: PadId | null;
   activeStationPort?: ActiveStationPort | null;
+  activeOjekStop?: OjekPangkalanStop | null;
+  nearbyWorkerIdx?: number | null;
   onDispatch: (action: SimAction) => void;
   onOpenEncyclopedia?: () => void;
   onOpenWorkers?: () => void;
   liveFacilityWorld?: FacilityEcsWorld | null;
+  liveWorkers?: WorkerSoAStore | null;
+  liveRoutes?: readonly LogisticsRoute[] | null;
   onPickupPort?: (portId: string, materialId: string, kg: number) => void;
+  onRetrievePort?: (portId: string, materialId: string, kg: number) => void;
+  onDropCargo?: () => void;
   onUnlockOrUpgradeStation?: (stationId: StationId) => void;
   onDepositCargoToPort?: (portId: string) => void;
   onDepositInventoryToStation?: (stationId: StationId) => void;
   onSetStationMode?: (stationId: StationId, mode: string) => void;
   onSellCarriedCargo?: () => void;
+  onUseOjekFastTravel?: (stop: OjekPangkalanStop, costRp: number) => void;
+  onGiveWorkerCoffee?: (workerIdx: number) => void;
+  onPatchWorkerTire?: (workerIdx: number) => void;
+  onUpgradeWorkerPpe?: (workerIdx: number) => void;
+  onUpgradeWorkerVehicle?: (workerIdx: number) => void;
+  onChangeWorkerRoute?: (workerIdx: number, routeId: number) => void;
   /** Phase G1: Manual [E] nguli effort (+60% speed) on active/processing station. */
   onNguliBoost?: (stationId: StationId) => void;
   nguliBoostActive?: boolean;
@@ -139,60 +162,33 @@ function computeLapakPreview(state: GameState): LapakPreview {
   return { cleanCount, cleanRp, dirtyCount, dirtyRp, rejectedCount, byGroup };
 }
 
-function countMatchingItemsForMachine(
-  state: GameState,
-  machineId: MachineId,
-  composterMode: ComposterMode,
-): { totalCount: number; itemNames: string[] } {
-  const def = MACHINE_DEFS[machineId];
-  let totalCount = 0;
-  const itemNames: string[] = [];
-
-  for (const entry of Object.values(state.inventory)) {
-    if (entry.count <= 0) continue;
-    const item = WASTE_BY_ID[entry.itemId];
-    if (!item) continue;
-
-    const hasRequired = def.requireAnyTags.some((tag) => item.tags.includes(tag));
-    const hasExcluded = def.excludeTags.some((tag) => item.tags.includes(tag));
-    if (!hasRequired || hasExcluded) continue;
-
-    const hasRecipe = item.recipes.some(
-      (r) =>
-        r.machineId === machineId &&
-        (machineId !== 'composter' || !r.mode || r.mode === composterMode),
-    );
-    if (!hasRecipe) continue;
-
-    const usableCount =
-      machineId === 'washer' && item.tags.includes('Dirty')
-        ? Math.max(0, entry.count - entry.washedCount)
-        : entry.count;
-
-    if (usableCount > 0) {
-      totalCount += usableCount;
-      itemNames.push(item.id);
-    }
-  }
-
-  return { totalCount, itemNames };
-}
-
 export function ContextualTray({
   state,
   lang,
   activePad,
   activeStationPort,
+  activeOjekStop,
+  nearbyWorkerIdx,
   onDispatch,
   onOpenEncyclopedia,
   onOpenWorkers,
   liveFacilityWorld,
+  liveWorkers,
+  liveRoutes,
   onPickupPort,
+  onRetrievePort,
+  onDropCargo,
   onUnlockOrUpgradeStation,
   onDepositCargoToPort,
   onDepositInventoryToStation,
   onSetStationMode,
   onSellCarriedCargo,
+  onUseOjekFastTravel,
+  onGiveWorkerCoffee,
+  onPatchWorkerTire,
+  onUpgradeWorkerPpe,
+  onUpgradeWorkerVehicle,
+  onChangeWorkerRoute,
   onNguliBoost,
   nguliBoostActive,
 }: ContextualTrayProps) {
@@ -359,31 +355,57 @@ export function ContextualTray({
 
             {/* Green Input Actions */}
             {activeStationPort.direction === 'in' && (
-              <div className="flex flex-wrap gap-1.5">
-                {cargo && onDepositCargoToPort && (
-                  <button
-                    type="button"
-                    onClick={() => onDepositCargoToPort(m.inbound.portId)}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-black text-slate-950 transition hover:bg-emerald-400"
-                  >
-                    <Keycap />
-                    <span>
-                      {lang === 'id'
-                        ? `Setor Kargo (${cargo.kg.toFixed(1)} kg)`
-                        : `Deposit Cargo (${cargo.kg.toFixed(1)} kg)`}
-                    </span>
-                  </button>
-                )}
-                {onDepositInventoryToStation && (
-                  <button
-                    type="button"
-                    onClick={() => onDepositInventoryToStation(stDef.id)}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 transition hover:bg-emerald-500/30"
-                  >
-                    <ArrowRight className="h-3.5 w-3.5" />
-                    <span>{lang === 'id' ? 'Setor dari Tas' : 'Deposit from Bag'}</span>
-                  </button>
-                )}
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {cargo && onDepositCargoToPort && (
+                    <button
+                      type="button"
+                      onClick={() => onDepositCargoToPort(m.inbound.portId)}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-black text-slate-950 transition hover:bg-emerald-400"
+                    >
+                      <Keycap />
+                      <span>
+                        {lang === 'id'
+                          ? `Setor Kargo (${cargo.kg.toFixed(1)} kg)`
+                          : `Deposit Cargo (${cargo.kg.toFixed(1)} kg)`}
+                      </span>
+                    </button>
+                  )}
+                  {onDepositInventoryToStation && (
+                    <button
+                      type="button"
+                      onClick={() => onDepositInventoryToStation(stDef.id)}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 transition hover:bg-emerald-500/30"
+                    >
+                      <ArrowRight className="h-3.5 w-3.5" />
+                      <span>{lang === 'id' ? 'Setor dari Tas' : 'Deposit from Bag'}</span>
+                    </button>
+                  )}
+                </div>
+                {/* Kuras / Retrieve Input Port */}
+                {onRetrievePort &&
+                  Object.entries(m.inbound.stacks)
+                    .filter(([, kg]) => kg > 0.01)
+                    .map(([matId, kg]) => {
+                      const mat = MATERIAL_BY_ID[matId];
+                      const takeKg = Math.min(kg, 25);
+                      return (
+                        <button
+                          key={`ret_${matId}`}
+                          type="button"
+                          disabled={Boolean(cargo)}
+                          onClick={() => onRetrievePort(m.inbound.portId, matId, takeKg)}
+                          className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 text-[11px] font-bold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-40"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span>
+                            {lang === 'id' ? 'Kuras Input:' : 'Retrieve:'}{' '}
+                            {mat ? (lang === 'id' ? mat.nameId : mat.nameEn) : matId} (
+                            {takeKg.toFixed(1)} kg)
+                          </span>
+                        </button>
+                      );
+                    })}
               </div>
             )}
 
@@ -467,6 +489,249 @@ export function ContextualTray({
       </section>
     );
   }
+  // M1.4: 3D Worker Proximity [F] Interaction Card
+  if (
+    nearbyWorkerIdx !== null &&
+    nearbyWorkerIdx !== undefined &&
+    liveWorkers &&
+    liveWorkers.alive[nearbyWorkerIdx] === 1
+  ) {
+    const wIdx = nearbyWorkerIdx;
+    const wName = getWorkerDisplayName(wIdx);
+    const fsm = liveWorkers.state[wIdx];
+    const reason = liveWorkers.statusReason[wIdx];
+    const stamina = Math.round(liveWorkers.stamina[wIdx]);
+    const ppeLvl = liveWorkers.ppeLevel[wIdx];
+    const vTier = liveWorkers.vehicleTier[wIdx] as WorkerVehicleTier;
+    const vSpec = WORKER_VEHICLE_SPECS[vTier];
+    const routeIdx = liveWorkers.assignedRouteIdx[wIdx];
+    const route = routeIdx >= 0 ? liveRoutes?.[routeIdx] : undefined;
+    const isFlat = fsm === WorkerStateCode.CART_FLAT_TIRE;
+    const nextPpeCost = WORKER_PPE_COSTS[ppeLvl + 1];
+    const nextVehicleCost =
+      vTier === 0 ? 12_000 : vTier === 1 ? 35_000 : vTier === 2 ? 95_000 : vTier === 3 ? 210_000 : null;
+    const reasonText =
+      reason === WorkerStatusReason.WAITING_DEST_FULL
+        ? lang === 'id'
+          ? 'Menunggu ruang input tujuan'
+          : 'Waiting for dest input space'
+        : reason === WorkerStatusReason.WAITING_SOURCE_EMPTY
+          ? lang === 'id'
+            ? 'Menunggu stok sumber'
+            : 'Waiting for source stock'
+          : reason === WorkerStatusReason.NO_HAZMAT_PPE
+            ? lang === 'id'
+              ? 'Butuh APD Lv.3 (Hazmat) untuk ZONA 5!'
+              : 'Needs PPE Lv.3 (Hazmat) for ZONE 5!'
+            : reason === WorkerStatusReason.FLAT_TIRE
+              ? lang === 'id'
+                ? 'Ban Bocor! Perlu Tambal Ban'
+                : 'Flat Tire! Needs Patch'
+              : reason === WorkerStatusReason.RESTING
+                ? lang === 'id'
+                  ? 'Sedang istirahat pulihkan stamina'
+                  : 'Resting to recover stamina'
+                : reason === WorkerStatusReason.SLACKING
+                  ? lang === 'id'
+                    ? 'Lagi ngaso / ngelamun (Kasih Kopi!)'
+                    : 'Slacking (Give Coffee!)'
+                  : lang === 'id'
+                    ? 'Aktif mengangkut logistik'
+                    : 'Actively hauling logistics';
+
+    return (
+      <section
+        className={`pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl border border-emerald-400/50 p-3.5 sm:bottom-5 ${UI_THEME.cardSurface}`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/25 text-emerald-300 ring-1 ring-emerald-400/40">
+              <User className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-1.5">
+                <h3 className="text-sm font-extrabold text-white">{wName}</h3>
+                <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+                  APD Lv.{ppeLvl}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-300">{reasonText}</p>
+            </div>
+          </div>
+          <span className="font-mono text-[11px] font-bold text-emerald-300">{stamina}% STA</span>
+        </div>
+
+        <div className="mt-2 rounded-xl border border-white/10 bg-slate-900/75 px-2.5 py-1.5 text-[11px] text-slate-200">
+          <div className="flex items-center justify-between gap-2">
+            <span>
+              {lang === 'id' ? 'Kendaraan:' : 'Vehicle:'}{' '}
+              <strong className="text-amber-300">
+                Tier {vTier} ({vSpec.carryMaxKg} kg · {vSpec.speedMps} m/s)
+              </strong>
+            </span>
+            <span className="font-mono text-[10px] text-sky-300">
+              {route ? route.label : lang === 'id' ? 'Tanpa Rute' : 'Unassigned'}
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-2.5 flex flex-wrap gap-1.5">
+          {onGiveWorkerCoffee && (
+            <button
+              type="button"
+              disabled={state.rupiah < 2500}
+              onClick={() => onGiveWorkerCoffee(wIdx)}
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl bg-amber-400 px-2.5 py-1.5 text-[11px] font-black text-slate-950 transition hover:bg-amber-300 disabled:opacity-40"
+            >
+              <Keycap />
+              <Coffee className="h-3.5 w-3.5" />
+              <span>{lang === 'id' ? 'Kasih Kopi (Rp 2.500)' : 'Give Coffee (Rp 2,500)'}</span>
+            </button>
+          )}
+          {isFlat && onPatchWorkerTire && (
+            <button
+              type="button"
+              onClick={() => onPatchWorkerTire(wIdx)}
+              className="inline-flex items-center gap-1 rounded-xl bg-rose-500 px-2.5 py-1.5 text-[11px] font-black text-white transition hover:bg-rose-400"
+            >
+              <Wrench className="h-3.5 w-3.5" />
+              <span>{lang === 'id' ? 'Tambal Ban' : 'Patch Tire'}</span>
+            </button>
+          )}
+        </div>
+
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          {nextPpeCost !== undefined && onUpgradeWorkerPpe && (
+            <button
+              type="button"
+              disabled={state.rupiah < nextPpeCost}
+              onClick={() => onUpgradeWorkerPpe(wIdx)}
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-1.5 text-[11px] font-bold text-emerald-200 transition hover:bg-emerald-500/30 disabled:opacity-40"
+            >
+              <Shield className="h-3.5 w-3.5" />
+              <span>
+                {lang === 'id' ? `APD Lv.${ppeLvl + 1}` : `PPE Lv.${ppeLvl + 1}`} (
+                {formatRupiah(nextPpeCost, lang)})
+              </span>
+            </button>
+          )}
+          {nextVehicleCost !== null && onUpgradeWorkerVehicle && (
+            <button
+              type="button"
+              disabled={state.rupiah < nextVehicleCost}
+              onClick={() => onUpgradeWorkerVehicle(wIdx)}
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-sky-400/40 bg-sky-500/20 px-2.5 py-1.5 text-[11px] font-bold text-sky-200 transition hover:bg-sky-500/30 disabled:opacity-40"
+            >
+              <Truck className="h-3.5 w-3.5" />
+              <span>
+                {lang === 'id' ? 'Naik Kendaraan' : 'Upgrade Vehicle'} (
+                {formatRupiah(nextVehicleCost, lang)})
+              </span>
+            </button>
+          )}
+        </div>
+
+        {liveRoutes && liveRoutes.length > 0 && onChangeWorkerRoute && (
+          <div className="mt-2 flex items-center gap-1.5">
+            <span className="text-[10px] font-bold text-slate-400">
+              {lang === 'id' ? 'Rute:' : 'Route:'}
+            </span>
+            <select
+              value={routeIdx}
+              onChange={(e) => onChangeWorkerRoute(wIdx, Number(e.target.value))}
+              className="flex-1 rounded-lg border border-white/15 bg-slate-900 px-2 py-1 text-[11px] text-white"
+            >
+              <option value={-1}>{lang === 'id' ? '— Pool Fleksibel —' : '— Flexible Pool —'}</option>
+              {liveRoutes.map((r, rIdx) => (
+                <option key={r.routeId} value={rIdx}>
+                  {r.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  // M1.3: Physical Pangkalan Ojek Fast Travel Card
+  if (activeOjekStop && onUseOjekFastTravel) {
+    const hasFreePass =
+      (state.tools.pickup_truck ?? 0) > 0 || (state.tools.mini_dump_truck ?? 0) > 0;
+    const feeRp = hasFreePass ? 0 : 2000;
+    return (
+      <section
+        className={`pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl border border-emerald-400/50 p-3.5 sm:bottom-5 ${UI_THEME.cardSurface}`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/25 text-emerald-300">
+              <MapPin className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-extrabold text-white">
+                {lang === 'id' ? activeOjekStop.nameId : activeOjekStop.nameEn}
+              </h3>
+              <p className="text-[11px] text-slate-300">
+                {hasFreePass
+                  ? lang === 'id'
+                    ? 'Gratis Fast Travel (Pemilik Pick-up / Dump Truck)'
+                    : 'Free Fast Travel (Pick-up / Dump Truck Owner)'
+                  : lang === 'id'
+                    ? 'Ojek Pangkalan Antar-Klaster · Rp 2.000 / trip'
+                    : 'Inter-Cluster Ojek Fast Travel · Rp 2,000 / trip'}
+              </p>
+            </div>
+          </div>
+        </div>
+        <div className="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          {OJEK_PANGKALAN_STOPS.filter((s) => s.id !== activeOjekStop.id).map((dest) => (
+            <button
+              key={dest.id}
+              type="button"
+              disabled={!hasFreePass && state.rupiah < feeRp}
+              onClick={() => onUseOjekFastTravel(dest, feeRp)}
+              className="flex items-center justify-between gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-2 text-left text-[11px] font-bold text-emerald-100 transition hover:bg-emerald-500/30 disabled:opacity-40"
+            >
+              <span className="truncate">{lang === 'id' ? dest.nameId : dest.nameEn}</span>
+              <span className="shrink-0 font-mono text-[10px] text-amber-300">
+                {feeRp === 0 ? 'GRATIS' : 'Rp 2rb'}
+              </span>
+            </button>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
+  // Emergency Drop Cargo pill when player is holding carriedCargo away from any port
+  if (state.player.carriedCargo && onDropCargo && (!activePad || isToolRackPad(activePad) || activePad === 'warung_p3k')) {
+    const cargo = state.player.carriedCargo;
+    const mat = MATERIAL_BY_ID[cargo.materialId];
+    return (
+      <section
+        className={`pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-sm -translate-x-1/2 rounded-2xl border border-amber-400/45 px-3 py-2.5 sm:bottom-5 ${UI_THEME.cardSurface}`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0 text-xs font-bold text-amber-200">
+            {lang === 'id' ? 'Memanggul:' : 'Carrying:'}{' '}
+            <span className="text-white">
+              {mat ? (lang === 'id' ? mat.nameId : mat.nameEn) : cargo.materialId} ({cargo.kg.toFixed(1)} kg)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onDropCargo}
+            className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-rose-500/85 px-2.5 py-1.5 text-[11px] font-black text-white transition hover:bg-rose-400"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>{lang === 'id' ? 'Turunkan Kargo' : 'Drop Cargo'}</span>
+          </button>
+        </div>
+      </section>
+    );
+  }
+
   if (!activePad || isToolRackPad(activePad) || activePad === 'warung_p3k') return null;
 
   const dict = getTranslations(lang);
@@ -709,277 +974,6 @@ export function ContextualTray({
     );
   }
 
-  // 3. Tier 2 Processing Machines ('washer' | 'composter' | 'crusher' | 'thrift' | 'press_rdf')
-  const machineId = activePad as MachineId;
-  const def = MACHINE_DEFS[machineId];
-  const machine = state.machines[machineId];
-  const machineName = lang === 'id' ? def.nameId : def.nameEn;
-  const machineDesc = lang === 'id' ? def.descId : def.descEn;
-
-  // Locked Machine Unlock Card
-  if (machine.level === 0) {
-    const buildCost = def.upgradeCostsRp[0] ?? 0;
-    const canAfford = state.rupiah >= buildCost;
-
-    return (
-      <section
-        className={`pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl p-3.5 sm:bottom-5 ${UI_THEME.cardBorder} ${UI_THEME.cardSurface}`}
-      >
-        <div className="flex items-start gap-2.5">
-          <div
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl"
-            style={{ backgroundColor: `${def.accentHex}33`, border: `1px solid ${def.accentHex}88` }}
-          >
-            <Hammer className="h-5 w-5" style={{ color: def.accentHex }} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
-              {dict.machineLockedTitle}
-            </div>
-            <h3 className="text-sm font-extrabold text-white">{machineName}</h3>
-            <p className="mt-0.5 text-xs leading-snug text-slate-300">{machineDesc}</p>
-            <div className="mt-1.5 flex flex-wrap gap-1">
-              {def.requireAnyTags.map((tag) => (
-                <span
-                  key={tag}
-                  className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-slate-200"
-                >
-                  {formatTag(lang, tag)}
-                </span>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          disabled={!canAfford}
-          onClick={() => onDispatch({ type: 'BUY_MACHINE_UPGRADE', machineId })}
-          className="mt-3 flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl border border-emerald-300/60 bg-gradient-to-b from-emerald-500 to-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow-lg transition active:scale-95 hover:from-emerald-400 hover:to-emerald-500 disabled:cursor-not-allowed disabled:border-white/10 disabled:from-slate-800 disabled:to-slate-900 disabled:text-slate-400"
-        >
-          <Keycap active={canAfford} />
-          <Wrench className="h-4 w-4" />
-          <span>
-            {dict.build} ({formatRupiah(buildCost, lang)})
-          </span>
-        </button>
-      </section>
-    );
-  }
-
-  // Active Machine (Lv.1..Lv.5)
-  const hopperCap = getMachineHopperCapacity(machineId, machine.level);
-  const composterMode: ComposterMode = machine.mode ?? 'compost';
-  const matching = countMatchingItemsForMachine(state, machineId, composterMode);
-  const headItem = machine.queue[0];
-  const progressPct =
-    headItem && headItem.totalSec > 0
-      ? Math.max(0, Math.min(100, (1 - headItem.remainingSec / headItem.totalSec) * 100))
-      : 0;
-  const hopperFull = machine.queue.length >= hopperCap;
-  const washerChainActive =
-    machineId === 'washer' &&
-    (state.machines.thrift.level > 0 || state.machines.press_rdf.level > 0);
-
-  const isMaxLevel = machine.level >= def.maxLevel;
-  const nextUpgradeCost = !isMaxLevel ? (def.upgradeCostsRp[machine.level] ?? null) : null;
-  const canAffordUpgrade = nextUpgradeCost !== null && state.rupiah >= nextUpgradeCost;
-
-  const canDeposit = matching.totalCount > 0 && !hopperFull;
-  const hasPendingPayout = machine.pendingPayoutRp > 0;
-
-  return (
-    <section
-      className={`pointer-events-auto fixed bottom-4 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 rounded-3xl p-3 sm:bottom-5 sm:p-3.5 ${UI_THEME.cardBorder} ${UI_THEME.cardSurface}`}
-    >
-      {/* Header + Inline Upgrade */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <div
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
-            style={{ backgroundColor: `${def.accentHex}33`, border: `1px solid ${def.accentHex}88` }}
-          >
-            <Cog
-              className={`h-4 w-4 ${headItem ? 'animate-spin' : ''}`}
-              style={{ color: def.accentHex, animationDuration: '3s' }}
-            />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <h3 className="truncate text-sm font-extrabold leading-tight text-white">
-                {machineName}
-              </h3>
-              <span className="shrink-0 rounded-full bg-white/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
-                {dict.levelShort}
-                {machine.level}
-              </span>
-            </div>
-            <div className="text-[11px] text-slate-300">
-              {dict.machineQueueLabel}:{' '}
-              <span className="font-mono font-bold text-white">
-                {machine.queue.length}/{hopperCap}
-              </span>{' '}
-              · {headItem ? dict.machineProcessing : dict.machineIdle}
-            </div>
-          </div>
-        </div>
-
-        {/* Compact Upgrade Pill */}
-        {isMaxLevel ? (
-          <span className="shrink-0 rounded-xl bg-emerald-500/20 px-2 py-1 text-[10px] font-extrabold text-emerald-300">
-            {dict.maxed}
-          </span>
-        ) : (
-          <button
-            type="button"
-            disabled={!canAffordUpgrade}
-            onClick={() => onDispatch({ type: 'BUY_MACHINE_UPGRADE', machineId })}
-            className="flex shrink-0 cursor-pointer items-center gap-1 rounded-xl border border-amber-300/45 bg-amber-400/20 px-2 py-1.5 text-[10px] font-extrabold text-amber-200 transition active:scale-95 hover:bg-amber-400/30 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-slate-900 disabled:text-slate-500"
-          >
-            {!hasPendingPayout && !canDeposit && <Keycap active={canAffordUpgrade} />}
-            <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
-            <span>
-              {dict.machineUpgradeShort} ({formatRupiah(nextUpgradeCost ?? 0, lang)})
-            </span>
-          </button>
-        )}
-      </div>
-
-      {/* Queue progress bar */}
-      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-        <div
-          className="h-full rounded-full transition-all duration-150"
-          style={{ width: `${progressPct}%`, backgroundColor: def.accentHex }}
-        />
-      </div>
-
-      {/* Composter Mode Toggle */}
-      {machineId === 'composter' && (
-        <div className="mt-2.5 grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-900/90 p-1">
-          <button
-            type="button"
-            onClick={() => onDispatch({ type: 'SET_COMPOSTER_MODE', mode: 'compost' })}
-            className={`cursor-pointer rounded-xl px-2.5 py-1.5 text-left transition ${
-              composterMode === 'compost'
-                ? 'bg-emerald-500 text-slate-950 shadow'
-                : 'text-slate-300 hover:bg-white/5'
-            }`}
-          >
-            <div className="text-[11px] font-extrabold">{dict.composterModeCompost}</div>
-            <div
-              className={`text-[10px] ${
-                composterMode === 'compost' ? 'text-emerald-950/80' : 'text-slate-400'
-              }`}
-            >
-              {dict.composterModeCompostSub}
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onDispatch({ type: 'SET_COMPOSTER_MODE', mode: 'maggot' })}
-            className={`cursor-pointer rounded-xl px-2.5 py-1.5 text-left transition ${
-              composterMode === 'maggot'
-                ? 'bg-amber-400 text-slate-950 shadow'
-                : 'text-slate-300 hover:bg-white/5'
-            }`}
-          >
-            <div className="text-[11px] font-extrabold">{dict.composterModeMaggot}</div>
-            <div
-              className={`text-[10px] ${
-                composterMode === 'maggot' ? 'text-amber-950/80' : 'text-slate-400'
-              }`}
-            >
-              {dict.composterModeMaggotSub}
-            </div>
-          </button>
-        </div>
-      )}
-
-      {/* Primary [F] Action Buttons */}
-      <div className="mt-2.5 flex flex-col gap-1.5">
-        {hasPendingPayout && (
-          <button
-            type="button"
-            onClick={() => onDispatch({ type: 'COLLECT_MACHINE', machineId })}
-            className="flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-2xl border border-amber-300/70 bg-gradient-to-b from-amber-400 to-amber-500 px-3 py-2 text-xs font-extrabold text-slate-950 shadow-lg transition active:scale-95"
-          >
-            <Keycap />
-            <Coins className="h-4 w-4" />
-            <span>
-              {dict.machineCollectBtn} (+{formatRupiah(machine.pendingPayoutRp, lang)})
-            </span>
-          </button>
-        )}
-
-        <button
-          type="button"
-          disabled={!canDeposit}
-          onClick={() => onDispatch({ type: 'DEPOSIT_MACHINE', machineId })}
-          className="flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-2xl border border-white/20 px-3 py-2 text-xs font-extrabold text-white shadow-lg transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-45"
-          style={{
-            backgroundColor: canDeposit ? def.accentHex : 'rgb(30 41 59)',
-          }}
-        >
-          {!hasPendingPayout && canDeposit && <Keycap />}
-          <ArrowRight className="h-4 w-4" />
-          <span>
-            {hopperFull
-              ? dict.machineHopperFull
-              : matching.totalCount > 0
-                ? `${dict.machineDepositBtn} (${matching.totalCount})`
-                : dict.machineNoMatchingItems}
-          </span>
-        </button>
-      </div>
-
-      {/* Physical I/O Port Status (Phase B/E live ECS bridge) */}
-      {(() => {
-        const stationId = LEGACY_MACHINE_TO_STATION[machineId];
-        const ecsMachine = liveFacilityWorld?.machines[stationId];
-        if (!ecsMachine || ecsMachine.level <= 0) return null;
-        const outEntries = Object.entries(ecsMachine.outbound.stacks).filter(([, kg]) => kg > 0.01);
-        return (
-          <div className="mt-2 rounded-xl border border-white/15 bg-slate-900/70 px-2.5 py-2 text-[10px]">
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <span className="font-mono font-bold text-emerald-300">
-                IN {ecsMachine.inbound.usedKg.toFixed(1)}/{ecsMachine.inbound.maxKg} kg
-              </span>
-              <span className="font-mono font-bold text-orange-300">
-                OUT {ecsMachine.outbound.usedKg.toFixed(1)}/{ecsMachine.outbound.maxKg} kg
-              </span>
-              {ecsMachine.status === 'OUTPUT_BLOCKED' && (
-                <span className="inline-flex items-center gap-1 rounded bg-amber-500/25 px-1.5 py-0.5 font-black text-amber-300">
-                  <AlertTriangle className="h-3 w-3" />
-                  OUTPUT_BLOCKED
-                </span>
-              )}
-            </div>
-            {outEntries.length > 0 && onPickupPort && (
-              <div className="mt-1.5 flex flex-wrap gap-1">
-                {outEntries.map(([matId, kg]) => (
-                  <button
-                    key={matId}
-                    type="button"
-                    onClick={() => onPickupPort(ecsMachine.outbound.portId, matId, kg)}
-                    className="rounded border border-orange-400/40 bg-orange-500/15 px-2 py-0.5 font-bold text-orange-200 transition hover:bg-orange-500/25"
-                  >
-                    {lang === 'id' ? 'Ambil' : 'Take'} {matId} ({kg.toFixed(1)} kg)
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        );
-      })()}
-
-      {/* Auto-sell / Washer auto-chain note */}
-      <div className="mt-2 flex items-center gap-1.5 text-[10px] text-slate-300">
-        <Sparkles className="h-3 w-3 shrink-0 text-sky-300" />
-        <span>
-          {washerChainActive ? dict.machineWasherAutoChainNote : dict.machineAutoSellNote}
-        </span>
-      </div>
-    </section>
-  );
+  // Legacy 5-machine pads were unified into 27-station StationCompoundsManager in Phase F0/M1.1
+  return null;
 }

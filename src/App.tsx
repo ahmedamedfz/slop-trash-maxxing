@@ -17,10 +17,14 @@ import {
   BAG_DEFS,
   BAG_IDS,
   DEFAULT_GAME_CONFIG,
-  MACHINE_DEFS,
   MILESTONES,
   PHASE1_ACTIVE_WASTE,
+  RECIPES_BY_STATION_ID,
+  STATION_BY_ID,
   WASTE_BY_ID,
+  WORKER_PPE_COSTS,
+  WorkerStateCode,
+  WorkerVehicleTier,
   addMassToPort,
   addRoute,
   applyOfflineClockCatchup,
@@ -35,6 +39,8 @@ import {
   getNearbyTrashFromPile,
   getNearbyTrashItems,
   getPortById,
+  getWorkerDisplayName,
+  giveWorkerCoffee,
   hydrateFacilityWorld,
   hydrateLogisticsState,
   removeRoute,
@@ -47,6 +53,7 @@ import {
   stepMachines,
   stepSimulation,
   stepWorkerLogistics,
+  upgradeWorkerPpe,
   upgradeWorkerVehicle,
   applyBatchImpact,
   applyDailyWorkerWages,
@@ -64,6 +71,7 @@ import {
   WHISTLE_COOLDOWN_SEC,
   MATERIAL_BY_ID,
   STATION_CATALOG,
+  type OjekPangkalanStop,
   type OfftakerContract,
   type StationId,
   type WeatherKind,
@@ -75,7 +83,6 @@ import {
   type GameState,
   type Language,
   type LogisticsRoute,
-  type MachineId,
   type MilestoneDef,
   type PadId,
   type QualityPreset,
@@ -85,7 +92,6 @@ import {
   type ToolRackId,
   type WorkerSoAStore,
   type WorkerTransferContext,
-  type WorkerVehicleTier,
 } from './sim';
 import {
   CompactHud,
@@ -129,14 +135,6 @@ const RACK_IDS: ReadonlySet<PadId> = new Set<PadId>([
   'rack_carts',
 ]);
 
-const MACHINE_PAD_IDS: ReadonlySet<PadId> = new Set<PadId>([
-  'washer',
-  'composter',
-  'crusher',
-  'thrift',
-  'press_rdf',
-]);
-
 const RACK_BAG_ORDER: readonly BagId[] = [
   'bag_plastic',
   'bag_paper_textile',
@@ -146,17 +144,20 @@ const RACK_BAG_ORDER: readonly BagId[] = [
 ];
 
 const RACK_TOOL_ORDER: Record<Exclude<ToolRackId, 'rack_bags'>, readonly ToolId[]> = {
-  rack_ppe: ['rubber_gloves', 'cutproof_gloves', 'safety_boots', 'apd_full'],
+  rack_ppe: [
+    'rubber_gloves',
+    'cutproof_gloves',
+    'safety_boots',
+    'respirator_mask',
+    'hazmat_suit',
+    'apd_full',
+  ],
   rack_tools: ['sorting_hook', 'hand_magnet'],
-  rack_carts: ['handcart', 'motor_cart'],
+  rack_carts: ['handcart', 'cargo_bike', 'motor_cart', 'pickup_truck', 'mini_dump_truck'],
 };
 
 function isToolRack(pad: PadId | null): pad is ToolRackId {
   return pad !== null && RACK_IDS.has(pad);
-}
-
-function isMachinePad(pad: PadId | null): pad is MachineId {
-  return pad !== null && MACHINE_PAD_IDS.has(pad);
 }
 
 function getRackEntryCount(rackId: ToolRackId): number {
@@ -192,6 +193,8 @@ export default function App() {
   const [workersModalOpen, setWorkersModalOpen] = useState<boolean>(false);
   const [logisticsRevision, setLogisticsRevision] = useState<number>(0);
   const [activeStationPort, setActiveStationPort] = useState<ActiveStationPort | null>(null);
+  const [activeOjekStop, setActiveOjekStop] = useState<OjekPangkalanStop | null>(null);
+  const [nearbyWorkerIdx, setNearbyWorkerIdx] = useState<number | null>(null);
   const [debugOpen, setDebugOpen] = useState<boolean>(false);
   const [debugUnlimitedMoney, setDebugUnlimitedMoney] = useState<boolean>(false);
   const [debugMoveSpeedMult, setDebugMoveSpeedMult] = useState<number>(1);
@@ -572,6 +575,12 @@ export default function App() {
       onActiveStationPortChange: (port) => {
         setActiveStationPort(port);
       },
+      onActiveOjekStopChange: (stop) => {
+        setActiveOjekStop(stop);
+      },
+      onNearbyWorkerChange: (idx) => {
+        setNearbyWorkerIdx(idx);
+      },
       onTriggerSinkTrap: (hasSharpInCell, depthMeters) => {
         handleDispatch({ type: 'TRIGGER_SINK_TRAP', hasSharpInCell, depthMeters });
       },
@@ -688,6 +697,14 @@ export default function App() {
         ctx.workerPpeUnlocked = workerPpeRef.current;
         ctx.underpaid = underpaidRef.current;
         ctx.nonMotorSpeedMult = wMod.nonMotorWorkerSpeedMult;
+        ctx.onOfftakerSale = (materialId, kg) => {
+          const cRes = recordContractDelivery([activeContractRef.current], materialId, kg);
+          if (cRes.next[0]) setActiveContract(cRes.next[0]);
+          if (cRes.bonusRp > 0) {
+            ctx.deltaRupiah += cRes.bonusRp;
+            playMilestone();
+          }
+        };
         stepWorkerLogistics(liveWorld, liveWorkers, liveRoutes, navGraph, dtSec, ctx);
         ecsRp += ctx.deltaRupiah;
         ecsClearedKg += ctx.deltaClearedKg;
@@ -997,24 +1014,198 @@ export default function App() {
       return;
     }
 
-    // 5. Tier 2 Machine Pad
-    if (isMachinePad(activePad)) {
-      const mState = current.machines[activePad];
-      if (mState.level === 0) {
-        const cost = MACHINE_DEFS[activePad].upgradeCostsRp[0];
-        if (current.rupiah >= cost) {
-          handleDispatch({ type: 'BUY_MACHINE_UPGRADE', machineId: activePad });
-        } else {
-          playReject();
-          pushToast(t(langRef.current, 'shopNotEnoughRp'), 'warn');
-        }
-      } else {
-        handleDispatch({ type: 'DEPOSIT_MACHINE', machineId: activePad });
+    // 5. Nearby 3D Worker [F] Quick Action (Patch Flat Tire or Give Coffee)
+    if (
+      nearbyWorkerIdx !== null &&
+      workersRef.current &&
+      workersRef.current.alive[nearbyWorkerIdx] === 1
+    ) {
+      const wIdx = nearbyWorkerIdx;
+      if (workersRef.current.state[wIdx] === WorkerStateCode.CART_FLAT_TIRE) {
+        repairWorkerFlatTire(workersRef.current, current.player.x, current.player.z);
+        playUpgrade();
+        pushToast(
+          langRef.current === 'id'
+            ? `Ban ${getWorkerDisplayName(wIdx)} ditambal!`
+            : `${getWorkerDisplayName(wIdx)}'s tire patched!`,
+          'success',
+        );
+        setLogisticsRevision((r) => r + 1);
+      } else if (current.rupiah >= 2500 && giveWorkerCoffee(workersRef.current, wIdx)) {
+        const next: GameState = {
+          ...current,
+          rupiah: current.rupiah - 2500,
+          logisticsState: serializeLogisticsState(workersRef.current, routesRef.current),
+        };
+        stateRef.current = next;
+        setGameState(next);
+        playPickup();
+        pushToast(
+          langRef.current === 'id'
+            ? `${getWorkerDisplayName(wIdx)} dikasih kopi (+stamina & bangun)!`
+            : `Gave coffee to ${getWorkerDisplayName(wIdx)}!`,
+          'success',
+        );
+        setLogisticsRevision((r) => r + 1);
       }
       return;
     }
 
-    // 6. Manual [F] Trash Pickup from Proximity List
+    // 6. All 27 Stations + Central Staging Port [F] Interaction
+    if (activeStationPort && facilityWorldRef.current) {
+      const liveW = facilityWorldRef.current;
+      const cargo = current.player.carriedCargo;
+      if (activeStationPort.kind === 'staging') {
+        const port = getPortById(liveW, activeStationPort.portId);
+        if (port && cargo) {
+          const movedKg = addMassToPort(port, cargo.materialId, cargo.kg);
+          if (movedKg > 0) {
+            const remain = cargo.kg - movedKg;
+            const next: GameState = {
+              ...current,
+              player: {
+                ...current.player,
+                carriedCargo: remain > 0.01 ? { materialId: cargo.materialId, kg: remain } : null,
+              },
+              facilityWorld: serializeFacilityWorld(liveW),
+            };
+            stateRef.current = next;
+            setGameState(next);
+            playPickup();
+            sceneRef.current?.setFacilityRuntime(liveW, workersRef.current, routesRef.current);
+            setLogisticsRevision((r) => r + 1);
+          }
+        }
+        return;
+      }
+
+      const stId = activeStationPort.stationId;
+      const m = liveW.machines[stId];
+      if (m.level <= 0) {
+        stateRef.current = { ...current, facilityWorld: serializeFacilityWorld(liveW) };
+        handleDispatch({ type: 'BUY_STATION_UPGRADE', stationId: stId });
+        const nextW = hydrateFacilityWorld(stateRef.current.facilityWorld);
+        facilityWorldRef.current = nextW;
+        sceneRef.current?.setFacilityRuntime(nextW, workersRef.current, routesRef.current);
+        setLogisticsRevision((r) => r + 1);
+        return;
+      }
+
+      if (activeStationPort.direction === 'in') {
+        if (cargo) {
+          if (!stationAcceptsMaterial(stId, cargo.materialId)) {
+            const accepted = Array.from(
+              new Set(
+                (RECIPES_BY_STATION_ID[stId] ?? []).flatMap((r) =>
+                  r.inputs.map((i) => MATERIAL_BY_ID[i.materialId]?.nameId ?? i.materialId),
+                ),
+              ),
+            ).join(', ');
+            playReject();
+            pushToast(
+              langRef.current === 'id'
+                ? `Ditolak! ${STATION_BY_ID[stId].nameId} hanya menerima: ${accepted}`
+                : `Rejected! ${STATION_BY_ID[stId].nameEn} only accepts: ${accepted}`,
+              'warn',
+            );
+            return;
+          }
+          const movedKg = addMassToPort(m.inbound, cargo.materialId, cargo.kg);
+          if (movedKg > 0) {
+            const remain = cargo.kg - movedKg;
+            const next: GameState = {
+              ...current,
+              player: {
+                ...current.player,
+                carriedCargo: remain > 0.01 ? { materialId: cargo.materialId, kg: remain } : null,
+              },
+              facilityWorld: serializeFacilityWorld(liveW),
+            };
+            stateRef.current = next;
+            setGameState(next);
+            playPickup();
+            sceneRef.current?.setFacilityRuntime(liveW, workersRef.current, routesRef.current);
+            setLogisticsRevision((r) => r + 1);
+          } else {
+            playReject();
+            pushToast(langRef.current === 'id' ? 'Hopper input penuh!' : 'Input hopper full!', 'info');
+          }
+          return;
+        }
+        // Deposit matching items from bag if not carrying physical cargo
+        const nextInv = { ...current.inventory };
+        let totalMoved = 0;
+        for (const itemId of Object.keys(nextInv)) {
+          const entry = nextInv[itemId];
+          if (!entry || entry.count <= 0 || !stationAcceptsMaterial(stId, itemId)) continue;
+          const mat = MATERIAL_BY_ID[itemId];
+          if (!mat) continue;
+          const movedKg = addMassToPort(m.inbound, itemId, entry.count * mat.unitWeightKg);
+          if (movedKg > 0.001) {
+            const unitsMoved = Math.min(entry.count, Math.ceil(movedKg / mat.unitWeightKg));
+            const left = entry.count - unitsMoved;
+            if (left <= 0) delete nextInv[itemId];
+            else nextInv[itemId] = { ...entry, count: left, washedCount: Math.min(entry.washedCount, left) };
+            totalMoved += movedKg;
+          }
+        }
+        if (totalMoved > 0) {
+          const next: GameState = {
+            ...current,
+            inventory: nextInv,
+            facilityWorld: serializeFacilityWorld(liveW),
+          };
+          stateRef.current = next;
+          setGameState(next);
+          playPickup();
+          sceneRef.current?.setFacilityRuntime(liveW, workersRef.current, routesRef.current);
+          setLogisticsRevision((r) => r + 1);
+        } else {
+          pushToast(
+            langRef.current === 'id'
+              ? 'Tidak ada item cocok di tas untuk stasiun ini.'
+              : 'No matching bag items for this station.',
+            'info',
+          );
+        }
+        return;
+      }
+
+      // Output pad: hoist first available output stack to carriedCargo
+      if (!cargo) {
+        const outEntries = Object.entries(m.outbound.stacks).filter(([, kg]) => kg > 0.01);
+        if (outEntries.length > 0) {
+          const [matId, availKg] = outEntries[0];
+          const mat = MATERIAL_BY_ID[matId];
+          const pickKg = Math.min(availKg, Math.max(mat?.unitWeightKg ?? 25, 25));
+          stateRef.current = { ...current, facilityWorld: serializeFacilityWorld(liveW) };
+          const res = dispatchAction(stateRef.current, {
+            type: 'PICKUP_PORT',
+            portId: m.outbound.portId,
+            materialId: matId,
+            kg: pickKg,
+          });
+          const pickedEvt = res.events.find((e) => e.type === 'PORT_PICKED_UP');
+          const pickedKg = pickedEvt && 'kg' in pickedEvt ? pickedEvt.kg : 0;
+          if (pickedKg > 0) {
+            const next: GameState = {
+              ...res.state,
+              player: { ...res.state.player, carriedCargo: { materialId: matId, kg: pickedKg } },
+            };
+            stateRef.current = next;
+            setGameState(next);
+            const nextW = hydrateFacilityWorld(next.facilityWorld);
+            facilityWorldRef.current = nextW;
+            playPickup();
+            sceneRef.current?.setFacilityRuntime(nextW, workersRef.current, routesRef.current);
+            setLogisticsRevision((r) => r + 1);
+          }
+        }
+      }
+      return;
+    }
+
+    // 7. Manual [F] Trash Pickup from Proximity List
     const selected = nearbyCandidates[clampedPickupIdx];
     if (selected) {
       handleDispatch({ type: 'PICK_TRASH', uid: selected.node.uid });
@@ -1022,12 +1213,14 @@ export default function App() {
   }, [
     activePad,
     activeRackId,
+    activeStationPort,
     clampedPickupIdx,
     clampedRackIdx,
     clampedWarungIdx,
     handleDispatch,
     isWarungActive,
     nearbyCandidates,
+    nearbyWorkerIdx,
     pushToast,
   ]);
 
@@ -1437,6 +1630,8 @@ export default function App() {
         lang={lang}
         activePad={activePad}
         activeStationPort={activeStationPort}
+        activeOjekStop={activeOjekStop}
+        nearbyWorkerIdx={nearbyWorkerIdx}
         onDispatch={handleDispatch}
         onOpenEncyclopedia={() => setEncyclopediaOpen(true)}
         onOpenWorkers={() => {
@@ -1452,6 +1647,8 @@ export default function App() {
           }
         }}
         liveFacilityWorld={facilityWorldRef.current}
+        liveWorkers={workersRef.current}
+        liveRoutes={routesRef.current}
         onUnlockOrUpgradeStation={(stationId) => {
           if (facilityWorldRef.current) {
             stateRef.current = {
@@ -1481,8 +1678,27 @@ export default function App() {
           if (!liveW || !cargo) return;
           const port = getPortById(liveW, portId);
           if (!port || port.direction === 'out') return;
+          const stId = portId.endsWith(':in') ? (portId.slice(0, -3) as StationId) : null;
+          if (stId && STATION_BY_ID[stId] && !stationAcceptsMaterial(stId, cargo.materialId)) {
+            const accepted = Array.from(
+              new Set(
+                (RECIPES_BY_STATION_ID[stId] ?? []).flatMap((r) =>
+                  r.inputs.map((i) => MATERIAL_BY_ID[i.materialId]?.nameId ?? i.materialId),
+                ),
+              ),
+            ).join(', ');
+            playReject();
+            pushToast(
+              lang === 'id'
+                ? `Ditolak! ${STATION_BY_ID[stId].nameId} hanya menerima: ${accepted}`
+                : `Rejected! ${STATION_BY_ID[stId].nameEn} only accepts: ${accepted}`,
+              'warn',
+            );
+            return;
+          }
           const movedKg = addMassToPort(port, cargo.materialId, cargo.kg);
           if (movedKg <= 0) {
+            playReject();
             pushToast(
               lang === 'id' ? 'Hopper input penuh!' : 'Input hopper is full!',
               'info',
@@ -1502,6 +1718,118 @@ export default function App() {
           setGameState(next);
           playPickup();
           sceneRef.current?.setFacilityRuntime(liveW, workersRef.current, routesRef.current);
+          setLogisticsRevision((r) => r + 1);
+        }}
+        onRetrievePort={(portId, materialId, kg) => {
+          if (stateRef.current.player.carriedCargo) {
+            pushToast(
+              lang === 'id'
+                ? 'Sedang memanggul kargo! Turunkan atau setor dulu.'
+                : 'Already carrying cargo!',
+              'info',
+            );
+            return;
+          }
+          if (facilityWorldRef.current) {
+            stateRef.current = {
+              ...stateRef.current,
+              facilityWorld: serializeFacilityWorld(facilityWorldRef.current),
+            };
+          }
+          const res = dispatchAction(stateRef.current, { type: 'RETRIEVE_PORT', portId, materialId, kg });
+          const evt = res.events.find((e) => e.type === 'PORT_PICKED_UP');
+          const pickedKg = evt && 'kg' in evt ? evt.kg : 0;
+          if (pickedKg <= 0) return;
+          stateRef.current = res.state;
+          setGameState(res.state);
+          const nextW = hydrateFacilityWorld(res.state.facilityWorld);
+          facilityWorldRef.current = nextW;
+          playPickup();
+          sceneRef.current?.setFacilityRuntime(nextW, workersRef.current, routesRef.current);
+          setLogisticsRevision((r) => r + 1);
+        }}
+        onDropCargo={() => {
+          handleDispatch({ type: 'DROP_CARGO' });
+          pushToast(lang === 'id' ? 'Kargo diturunkan.' : 'Cargo dropped.', 'info');
+        }}
+        onUseOjekFastTravel={(stop, costRp) => {
+          if (stateRef.current.rupiah < costRp) return;
+          handleDispatch({ type: 'USE_OJEK_FAST_TRAVEL', costRp });
+          sceneRef.current?.teleportPlayer(stop.x, stop.z);
+          playUpgrade();
+          pushToast(
+            lang === 'id' ? `Ojek tiba di ${stop.nameId}` : `Arrived at ${stop.nameEn}`,
+            'success',
+          );
+        }}
+        onGiveWorkerCoffee={(wIdx) => {
+          if (!workersRef.current || stateRef.current.rupiah < 2500) return;
+          if (!giveWorkerCoffee(workersRef.current, wIdx)) return;
+          const next: GameState = {
+            ...stateRef.current,
+            rupiah: stateRef.current.rupiah - 2500,
+            logisticsState: serializeLogisticsState(workersRef.current, routesRef.current),
+          };
+          stateRef.current = next;
+          setGameState(next);
+          playPickup();
+          setLogisticsRevision((r) => r + 1);
+        }}
+        onPatchWorkerTire={() => {
+          if (!workersRef.current) return;
+          repairWorkerFlatTire(
+            workersRef.current,
+            stateRef.current.player.x,
+            stateRef.current.player.z,
+          );
+          playUpgrade();
+          setLogisticsRevision((r) => r + 1);
+        }}
+        onUpgradeWorkerPpe={(wIdx) => {
+          if (!workersRef.current) return;
+          const nextLvl = workersRef.current.ppeLevel[wIdx] + 1;
+          const cost = WORKER_PPE_COSTS[nextLvl];
+          if (cost === undefined || stateRef.current.rupiah < cost) return;
+          if (!upgradeWorkerPpe(workersRef.current, wIdx, nextLvl)) return;
+          const next: GameState = {
+            ...stateRef.current,
+            rupiah: stateRef.current.rupiah - cost,
+            logisticsState: serializeLogisticsState(workersRef.current, routesRef.current),
+          };
+          stateRef.current = next;
+          setGameState(next);
+          persistenceRef.current?.save(next);
+          playUpgrade();
+          setLogisticsRevision((r) => r + 1);
+        }}
+        onUpgradeWorkerVehicle={(wIdx) => {
+          if (!workersRef.current) return;
+          const curTier = workersRef.current.vehicleTier[wIdx] as WorkerVehicleTier;
+          if (curTier >= WorkerVehicleTier.PICKUP_MINI) return;
+          const nextTier = (curTier + 1) as WorkerVehicleTier;
+          const cost = VEHICLE_UPGRADE_COSTS[nextTier];
+          if (stateRef.current.rupiah < cost) return;
+          if (!upgradeWorkerVehicle(workersRef.current, wIdx, nextTier)) return;
+          const next: GameState = {
+            ...stateRef.current,
+            rupiah: stateRef.current.rupiah - cost,
+            logisticsState: serializeLogisticsState(workersRef.current, routesRef.current),
+          };
+          stateRef.current = next;
+          setGameState(next);
+          persistenceRef.current?.save(next);
+          playUpgrade();
+          setLogisticsRevision((r) => r + 1);
+        }}
+        onChangeWorkerRoute={(wIdx, routeIdx) => {
+          if (!workersRef.current) return;
+          workersRef.current.assignedRouteIdx[wIdx] = routeIdx;
+          const next: GameState = {
+            ...stateRef.current,
+            logisticsState: serializeLogisticsState(workersRef.current, routesRef.current),
+          };
+          stateRef.current = next;
+          setGameState(next);
           setLogisticsRevision((r) => r + 1);
         }}
         onDepositInventoryToStation={(stationId) => {
@@ -1688,6 +2016,57 @@ export default function App() {
         onSetShowRoutes={(visible) => sceneRef.current?.setShowLogisticsRoutes(visible)}
         workerPpeUnlocked={workerPpeUnlocked}
         whistleCooldownSec={whistleCooldownUi}
+        onUpgradeWorkerPpe={(wIdx) => {
+          if (!workersRef.current) return;
+          const nextLvl = workersRef.current.ppeLevel[wIdx] + 1;
+          const cost = WORKER_PPE_COSTS[nextLvl];
+          if (cost === undefined || stateRef.current.rupiah < cost) return;
+          if (!upgradeWorkerPpe(workersRef.current, wIdx, nextLvl)) return;
+          const next: GameState = {
+            ...stateRef.current,
+            rupiah: stateRef.current.rupiah - cost,
+            logisticsState: serializeLogisticsState(workersRef.current, routesRef.current),
+          };
+          stateRef.current = next;
+          setGameState(next);
+          persistenceRef.current?.save(next);
+          playUpgrade();
+          setLogisticsRevision((r) => r + 1);
+        }}
+        onUpgradeAllWorkersPpe={() => {
+          if (!workersRef.current) return;
+          let rp = stateRef.current.rupiah;
+          let upgraded = 0;
+          for (let i = 0; i < workersRef.current.count; i++) {
+            const nextLvl = workersRef.current.ppeLevel[i] + 1;
+            const cost = WORKER_PPE_COSTS[nextLvl];
+            if (cost !== undefined && rp >= cost && upgradeWorkerPpe(workersRef.current, i, nextLvl)) {
+              rp -= cost;
+              upgraded++;
+            }
+          }
+          if (upgraded === 0) {
+            pushToast(
+              lang === 'id' ? 'Saldo kurang atau semua pekerja sudah APD maksimal.' : 'Insufficient funds or all workers max PPE.',
+              'info',
+            );
+            return;
+          }
+          const next: GameState = {
+            ...stateRef.current,
+            rupiah: rp,
+            logisticsState: serializeLogisticsState(workersRef.current, routesRef.current),
+          };
+          stateRef.current = next;
+          setGameState(next);
+          persistenceRef.current?.save(next);
+          playUpgrade();
+          pushToast(
+            lang === 'id' ? `Upgrade APD massal untuk ${upgraded} pekerja!` : `Bulk PPE upgraded for ${upgraded} workers!`,
+            'success',
+          );
+          setLogisticsRevision((r) => r + 1);
+        }}
         onUnlockWorkerPpe={() => {
           if (workerPpeRef.current || stateRef.current.rupiah < WORKER_PPE_COST_RP) return;
           workerPpeRef.current = true;
@@ -2004,11 +2383,14 @@ export default function App() {
             tools: {
               rubber_gloves: 1,
               cutproof_gloves: 1,
-              safety_boots: 2,
+              safety_boots: 3,
               sorting_hook: 3,
               hand_magnet: 3,
               handcart: 1,
+              cargo_bike: 1,
               motor_cart: 1,
+              pickup_truck: 1,
+              mini_dump_truck: 1,
               respirator_mask: 1,
               hazmat_suit: 1,
               apd_full: 1,
